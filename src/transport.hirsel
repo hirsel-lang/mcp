@@ -1,0 +1,63 @@
+// Channel-based MCP Transport abstraction and InMemoryTransport linked pair.
+// Mirrors @modelcontextprotocol/core-internal InMemoryTransport and Transport contract.
+pub type TransportError: key + send = Closed | Timeout
+
+pub type TransportChannel: send {
+    tx: Sender[types.JsonRpcMessage],
+    rx: Receiver[types.JsonRpcMessage],
+}
+
+// Creates a linked pair of bidirectional in-memory transports (client_transport, server_transport).
+pub fn in_memory_pair(capacity: u64) -> (TransportChannel, TransportChannel) {
+    let cap = if capacity == 0 {
+        64u64
+    } else {
+        capacity
+    }
+    let (c_to_s_tx, c_to_s_rx): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) =
+        channel.new(cap)
+    let (s_to_c_tx, s_to_c_rx): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) =
+        channel.new(cap)
+    let client_end = TransportChannel(tx: take c_to_s_tx, rx: take s_to_c_rx)
+    let server_end = TransportChannel(tx: take s_to_c_tx, rx: take c_to_s_rx)
+    (take client_end, take server_end)
+}
+
+pub fn send(
+    tr: TransportChannel,
+    take msg: types.JsonRpcMessage,
+) -> Result[(), TransportError] waits {
+    match channel.send(tr.tx, take msg) {
+        Ok(()) => Ok(()),
+        Error(_) => Error(Closed),
+    }
+}
+
+pub fn receive(tr: TransportChannel) -> Result[types.JsonRpcMessage, TransportError] waits {
+    match channel.receive(tr.rx) {
+        Ok(take msg) => Ok(take msg),
+        Error(_) => Error(Closed),
+    }
+}
+
+pub fn receive_until(
+    tr: TransportChannel,
+    until: Until,
+) -> Result[types.JsonRpcMessage, TransportError] waits {
+    match channel.receive_until(tr.rx, until) {
+        Ok(take msg) => Ok(take msg),
+        Error(Empty) => Error(Timeout),
+        Error(Closed) => Error(Closed),
+    }
+}
+
+pub fn try_receive(tr: TransportChannel) -> Option[types.JsonRpcMessage] {
+    match channel.try_receive(tr.rx) {
+        Ok(take msg) => Some(take msg),
+        Error(_) => None,
+    }
+}
+
+pub fn close(take tr: TransportChannel) {
+    drop(take tr)
+}

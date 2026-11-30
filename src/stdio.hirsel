@@ -1,0 +1,168 @@
+// Stdio framing (ReadBuffer, serialize/deserialize) and stream helpers.
+// Mirrors @modelcontextprotocol/core-internal shared/stdio.ts.
+pub type StdioError: send = BufferOverflow(u64) | SchemaError(String) | ReadFailed(String)
+    | WriteFailed(String) | Eof
+
+pub type ReadBuffer: send {
+    buf: Bytes,
+    max_buffer_size: u64,
+}
+
+pub fn read_buffer_new() -> ReadBuffer {
+    read_buffer_with_max_size(constants.STDIO_DEFAULT_MAX_BUFFER_SIZE)
+}
+
+pub fn read_buffer_with_max_size(max_size: u64) -> ReadBuffer {
+    ReadBuffer(buf: list.new(), max_buffer_size: max_size)
+}
+
+pub fn read_buffer_clear(mut rb: ReadBuffer) {
+    list.clear(mut rb.buf)
+}
+
+pub fn read_buffer_len(rb: ReadBuffer) -> u64 {
+    list.len(rb.buf)
+}
+
+pub fn read_buffer_append(mut rb: ReadBuffer, chunk: Bytes) -> Result[(), StdioError] {
+    let new_size = list.len(rb.buf) + list.len(chunk)
+    if new_size > rb.max_buffer_size {
+        list.clear(mut rb.buf)
+        return Error(BufferOverflow(rb.max_buffer_size))
+    }
+    list.append(mut rb.buf, chunk)
+    Ok(())
+}
+
+fn find_newline(buf: Bytes) -> Option[u64] {
+    let len = list.len(buf)
+    let mut i: u64 = 0
+    while i < len {
+        if buf[i] == b'\n' {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+pub fn deserialize_message(line: String) -> Result[types.JsonRpcMessage, types.WireDecodeError] {
+    types.decode_message(line)
+}
+
+pub fn serialize_message(msg: types.JsonRpcMessage) -> String {
+    let mut out = types.encode_message(msg)
+    string.push(mut out, "\n")
+    take out
+}
+
+// Reads the next complete JSON-RPC message from the buffer.
+// Matches TS SDK ReadBuffer.readMessage():
+// - Splits on `\n` and strips a trailing `\r`.
+// - Skips lines that fail JSON syntax parsing (e.g. stray debug logs on stdout).
+// - Returns Error(SchemaError(...)) for valid JSON that is not a valid JSON-RPC 2.0 message.
+pub fn read_buffer_read_message(
+    mut rb: ReadBuffer,
+) -> Result[Option[types.JsonRpcMessage], StdioError] {
+    while list.len(rb.buf) > 0 {
+        let Some(nl_idx) = find_newline(rb.buf) else {
+            return Ok(None)
+        }
+        let line_end = if nl_idx > 0 && rb.buf[nl_idx - 1] == b'\r' {
+            nl_idx - 1
+        } else {
+            nl_idx
+        }
+        let mut line_bytes: Bytes = list.with_capacity(line_end)
+        if line_end > 0 {
+            list.append(mut line_bytes, list.slice(rb.buf, 0, line_end))
+        }
+        // Shift remaining bytes after '\n'
+        let remaining_start = nl_idx + 1
+        let total = list.len(rb.buf)
+        let mut rest: Bytes = list.with_capacity(total - remaining_start)
+        if remaining_start < total {
+            list.append(mut rest, list.slice(rb.buf, remaining_start, total))
+        }
+        rb.buf = take rest
+        let line = match string.from_utf8(take line_bytes) {
+            Ok(take s) => take s,
+            Error(_) => continue,
+        }
+        match deserialize_message(line) {
+            Ok(take msg) => return Ok(Some(take msg)),
+            Error(InvalidJson(_)) => continue,
+            Error(InvalidSchema(take reason)) => return Error(SchemaError(take reason)),
+        }
+    }
+    Ok(None)
+}
+
+// Writes a JSON-RPC message as newline-delimited UTF-8 to Stdout.
+pub fn write_stdout_message(out: Stdout, msg: types.JsonRpcMessage) -> Result[(),
+    StdioError] waits {
+    let line = serialize_message(msg)
+    match stdout.write(out, line) {
+        Ok(()) => Ok(()),
+        Error(_) => Error(WriteFailed(string.from("stdout write failed"))),
+    }
+}
+
+// Reads the next complete JSON-RPC message from Stdin using a ReadBuffer.
+// Returns Ok(None) on clean EOF.
+pub fn read_stdin_message(
+    input: Stdin,
+    mut rb: ReadBuffer,
+) -> Result[Option[types.JsonRpcMessage], StdioError] waits {
+    loop {
+        if let Some(take msg) = read_buffer_read_message(mut rb)? {
+            return Ok(Some(take msg))
+        }
+        let mut chunk: Bytes = list.with_capacity(4096)
+        match stdin.read(input, mut chunk, Never) {
+            Ok(0) => return Ok(None),
+            Ok(_) => read_buffer_append(mut rb, chunk)?,
+            Error(_) => return Error(ReadFailed(string.from("stdin read failed"))),
+        }
+    }
+}
+
+// Writes all bytes to a WriteHalf pipe (e.g. child process stdin).
+pub fn write_pipe_message(
+    mut writer: WriteHalf,
+    msg: types.JsonRpcMessage,
+) -> Result[(), StdioError] waits {
+    let line = serialize_message(msg)
+    let data = string.as_bytes(line)
+    let end = list.len(data)
+    let mut at: u64 = 0
+    while at < end {
+        match host.send_pair(mut writer, list.slice(data, at, end), b"", Never) {
+            Ok(0) => return Error(WriteFailed(string.from("pipe closed during write"))),
+            Ok(n) => {
+                at += n
+            },
+            Error(_) => return Error(WriteFailed(string.from("pipe write failed"))),
+        }
+    }
+    Ok(())
+}
+
+// Reads the next JSON-RPC message from a ReadHalf pipe (e.g. child process stdout).
+// Returns Ok(None) on clean EOF.
+pub fn read_pipe_message(
+    mut reader: ReadHalf,
+    mut rb: ReadBuffer,
+) -> Result[Option[types.JsonRpcMessage], StdioError] waits {
+    loop {
+        if let Some(take msg) = read_buffer_read_message(mut rb)? {
+            return Ok(Some(take msg))
+        }
+        let mut chunk: Bytes = list.with_capacity(4096)
+        match host.recv_bounded(mut reader, mut chunk, 4096, Never) {
+            Ok(0) => return Ok(None),
+            Ok(_) => read_buffer_append(mut rb, chunk)?,
+            Error(_) => return Error(ReadFailed(string.from("pipe read failed"))),
+        }
+    }
+}

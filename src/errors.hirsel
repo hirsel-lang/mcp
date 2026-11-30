@@ -1,0 +1,305 @@
+// ProtocolError (wire JSON-RPC errors) and SdkError (local SDK errors).
+// Mirrors @modelcontextprotocol/core-internal ProtocolError, ResourceNotFoundError,
+// UrlElicitationRequiredError, UnsupportedProtocolVersionError,
+// MissingRequiredClientCapabilityError, and SdkError / SdkErrorCode.
+pub type ProtocolErrorCode: key + send = ParseError | InvalidRequest | MethodNotFound
+    | InvalidParams | InternalError | ResourceNotFound | MissingRequiredClientCapability
+    | UnsupportedProtocolVersion | UrlElicitationRequired | Custom(i64)
+
+pub fn error_code_to_i64(code: ProtocolErrorCode) -> i64 {
+    match code {
+        ParseError => constants.PARSE_ERROR,
+        InvalidRequest => constants.INVALID_REQUEST,
+        MethodNotFound => constants.METHOD_NOT_FOUND,
+        InvalidParams => constants.INVALID_PARAMS,
+        InternalError => constants.INTERNAL_ERROR,
+        ResourceNotFound => constants.RESOURCE_NOT_FOUND,
+        MissingRequiredClientCapability => constants.MISSING_REQUIRED_CLIENT_CAPABILITY,
+        UnsupportedProtocolVersion => constants.UNSUPPORTED_PROTOCOL_VERSION,
+        UrlElicitationRequired => constants.URL_ELICITATION_REQUIRED,
+        Custom(n) => n,
+    }
+}
+
+pub fn error_code_from_i64(n: i64) -> ProtocolErrorCode {
+    if n == constants.PARSE_ERROR {
+        ParseError
+    } else if n == constants.INVALID_REQUEST {
+        InvalidRequest
+    } else if n == constants.METHOD_NOT_FOUND {
+        MethodNotFound
+    } else if n == constants.INVALID_PARAMS {
+        InvalidParams
+    } else if n == constants.INTERNAL_ERROR {
+        InternalError
+    } else if n == constants.RESOURCE_NOT_FOUND {
+        ResourceNotFound
+    } else if n == constants.MISSING_REQUIRED_CLIENT_CAPABILITY {
+        MissingRequiredClientCapability
+    } else if n == constants.UNSUPPORTED_PROTOCOL_VERSION {
+        UnsupportedProtocolVersion
+    } else if n == constants.URL_ELICITATION_REQUIRED {
+        UrlElicitationRequired
+    } else {
+        Custom(n)
+    }
+}
+
+pub type ProtocolErrorDetail: send = Generic | ResourceNotFoundDetail(uri: String)
+    | UrlElicitationRequiredDetail(elicitations: List[json_value.JsonValue])
+    | UnsupportedProtocolVersionDetail(requested: String, supported: List[String])
+    | MissingRequiredClientCapabilityDetail(required_capabilities: json_value.JsonValue)
+
+pub type ProtocolError: send {
+    code: i64,
+    message: String,
+    data: Option[json_value.JsonValue],
+    detail: ProtocolErrorDetail,
+}
+
+pub fn protocol_error(code: ProtocolErrorCode, message: String) -> ProtocolError {
+    ProtocolError(
+        code: error_code_to_i64(code),
+        message: string.from(message),
+        data: None,
+        detail: Generic,
+    )
+}
+
+pub fn protocol_error_with_data(
+    code: ProtocolErrorCode,
+    message: String,
+    take data: json_value.JsonValue,
+) -> ProtocolError {
+    from_wire_error(error_code_to_i64(code), message, Some(take data))
+}
+
+// Per MCP spec 2026-07-28 MUST & TS SDK ResourceNotFoundError:
+// Wire code is -32602 (InvalidParams) with data `{ "uri": uri }`.
+pub fn resource_not_found(uri: String) -> ProtocolError {
+    let mut msg = string.from("Resource not found: ")
+    string.push(mut msg, uri)
+    resource_not_found_message(uri, msg)
+}
+
+pub fn resource_not_found_message(uri: String, message: String) -> ProtocolError {
+    let mut data_obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut data_obj, "uri", uri)
+    ProtocolError(
+        code: constants.INVALID_PARAMS,
+        message: string.from(message),
+        data: Some(Object(take data_obj)),
+        detail: ResourceNotFoundDetail(uri: string.from(uri)),
+    )
+}
+
+pub fn unsupported_protocol_version(
+    requested: String,
+    supported: List[String],
+) -> ProtocolError {
+    let mut msg = string.from("Unsupported protocol version: ")
+    string.push(mut msg, requested)
+    let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(supported))
+    for v in supported {
+        list.push(mut arr, json_value.from_str(v))
+    }
+    let mut data_obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut data_obj, "requested", requested)
+    json_value.obj_set(mut data_obj, "supported", Array(take arr))
+    ProtocolError(
+        code: constants.UNSUPPORTED_PROTOCOL_VERSION,
+        message: take msg,
+        data: Some(Object(take data_obj)),
+        detail: UnsupportedProtocolVersionDetail(
+            requested: string.from(requested),
+            supported: json_value.clone_string_list(supported),
+        ),
+    )
+}
+
+pub fn missing_required_client_capability(
+    take required_capabilities: json_value.JsonValue,
+    message: String,
+) -> ProtocolError {
+    let mut data_obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set(
+        mut data_obj,
+        "requiredCapabilities",
+        json_value.clone_value(required_capabilities),
+    )
+    ProtocolError(
+        code: constants.MISSING_REQUIRED_CLIENT_CAPABILITY,
+        message: string.from(message),
+        data: Some(Object(take data_obj)),
+        detail: MissingRequiredClientCapabilityDetail(
+            required_capabilities: take required_capabilities,
+        ),
+    )
+}
+
+pub fn url_elicitation_required(
+    take elicitations: List[json_value.JsonValue],
+    message: String,
+) -> ProtocolError {
+    let mut data_obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set(
+        mut data_obj,
+        "elicitations",
+        Array(json_value.clone_array(elicitations)),
+    )
+    ProtocolError(
+        code: constants.URL_ELICITATION_REQUIRED,
+        message: string.from(message),
+        data: Some(Object(take data_obj)),
+        detail: UrlElicitationRequiredDetail(elicitations: take elicitations),
+    )
+}
+
+// Mirrors TS SDK `ProtocolError.fromError(code, message, data)` exactly.
+pub fn from_wire_error(
+    code: i64,
+    message: String,
+    take data: Option[json_value.JsonValue],
+) -> ProtocolError {
+    let detail = classify_error_detail(code, data)
+    ProtocolError(
+        code: code,
+        message: string.from(message),
+        data: take data,
+        detail: take detail,
+    )
+}
+
+fn classify_error_detail(
+    code: i64,
+    data: Option[json_value.JsonValue],
+) -> ProtocolErrorDetail {
+    let Some(data_val) = view data else {
+        return Generic
+    }
+    let Some(obj) = json_value.as_object(data_val) else {
+        return Generic
+    }
+    if code == constants.URL_ELICITATION_REQUIRED {
+        if let Some(elicits_val) = map.get(obj, "elicitations") {
+            if let Some(elicits) = json_value.as_array(elicits_val) {
+                return UrlElicitationRequiredDetail(
+                    elicitations: json_value.clone_array(elicits),
+                )
+            }
+        }
+    }
+    if code == constants.UNSUPPORTED_PROTOCOL_VERSION {
+        if let Some(req_str) = json_value.obj_get_str(obj, "requested") {
+            if let Some(sup_val) = map.get(obj, "supported") {
+                if let Some(sup_arr) = json_value.as_array(sup_val) {
+                    let mut sup_list: List[String] = list.with_capacity(list.len(sup_arr))
+                    let mut all_strings = true
+                    for item in sup_arr {
+                        match json_value.as_str(item) {
+                            Some(s) => list.push(mut sup_list, string.from(s)),
+                            None => {
+                                all_strings = false
+                                break
+                            },
+                        }
+                    }
+                    if all_strings {
+                        return UnsupportedProtocolVersionDetail(
+                            requested: take req_str,
+                            supported: take sup_list,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    // Resource not found is recognised on BOTH -32602 (when data is exactly `{ uri: string }`)
+    // and legacy -32002 (when `data.uri` is a string, regardless of other keys).
+    if code == constants.INVALID_PARAMS || code == constants.RESOURCE_NOT_FOUND {
+        if let Some(uri_str) = json_value.obj_get_str(obj, "uri") {
+            if code == constants.RESOURCE_NOT_FOUND || map.len(obj) == 1 {
+                return ResourceNotFoundDetail(uri: take uri_str)
+            }
+        }
+    }
+    if code == constants.MISSING_REQUIRED_CLIENT_CAPABILITY {
+        if let Some(req_caps) = map.get(obj, "requiredCapabilities") {
+            match json_value.as_object(req_caps) {
+                Some(_) => {
+                    return MissingRequiredClientCapabilityDetail(
+                        required_capabilities: json_value.clone_value(req_caps),
+                    )
+                },
+                None => {},
+            }
+        }
+    }
+    Generic
+}
+
+pub fn clone_protocol_error(err: ProtocolError) -> ProtocolError {
+    let cloned_data = match err.data {
+        Some(v) => Some(json_value.clone_value(v)),
+        None => None,
+    }
+    from_wire_error(err.code, err.message, take cloned_data)
+}
+
+pub fn is_resource_not_found(err: ProtocolError) -> bool {
+    match err.detail {
+        ResourceNotFoundDetail(uri: _) => true,
+        _ => false,
+    }
+}
+
+pub type SdkErrorCode: key + send = NotConnected | AlreadyConnected | NotInitialized
+    | CapabilityNotSupported | RequestTimeout | ConnectionClosed | SendFailed | InvalidResult
+    | UnsupportedResultType | InputRequiredRoundsExceeded | ListPaginationExceeded
+    | MethodNotSupportedByProtocolVersion | EraNegotiationFailed | ClientHttpNotImplemented
+    | ClientHttpAuthentication | ClientHttpForbidden | ClientHttpUnexpectedContent
+    | ClientHttpFailedToOpenStream | ClientHttpFailedToTerminateSession
+
+pub fn sdk_error_code_str(code: SdkErrorCode) -> String {
+    match code {
+        NotConnected => string.from("NOT_CONNECTED"),
+        AlreadyConnected => string.from("ALREADY_CONNECTED"),
+        NotInitialized => string.from("NOT_INITIALIZED"),
+        CapabilityNotSupported => string.from("CAPABILITY_NOT_SUPPORTED"),
+        RequestTimeout => string.from("REQUEST_TIMEOUT"),
+        ConnectionClosed => string.from("CONNECTION_CLOSED"),
+        SendFailed => string.from("SEND_FAILED"),
+        InvalidResult => string.from("INVALID_RESULT"),
+        UnsupportedResultType => string.from("UNSUPPORTED_RESULT_TYPE"),
+        InputRequiredRoundsExceeded => string.from("INPUT_REQUIRED_ROUNDS_EXCEEDED"),
+        ListPaginationExceeded => string.from("LIST_PAGINATION_EXCEEDED"),
+        MethodNotSupportedByProtocolVersion => {
+            string.from("METHOD_NOT_SUPPORTED_BY_PROTOCOL_VERSION")
+        },
+        EraNegotiationFailed => string.from("ERA_NEGOTIATION_FAILED"),
+        ClientHttpNotImplemented => string.from("CLIENT_HTTP_NOT_IMPLEMENTED"),
+        ClientHttpAuthentication => string.from("CLIENT_HTTP_AUTHENTICATION"),
+        ClientHttpForbidden => string.from("CLIENT_HTTP_FORBIDDEN"),
+        ClientHttpUnexpectedContent => string.from("CLIENT_HTTP_UNEXPECTED_CONTENT"),
+        ClientHttpFailedToOpenStream => string.from("CLIENT_HTTP_FAILED_TO_OPEN_STREAM"),
+        ClientHttpFailedToTerminateSession => {
+            string.from("CLIENT_HTTP_FAILED_TO_TERMINATE_SESSION")
+        },
+    }
+}
+
+pub type SdkError: send {
+    code: SdkErrorCode,
+    message: String,
+    http_status: Option[u16],
+}
+
+pub fn sdk_error(code: SdkErrorCode, message: String) -> SdkError {
+    SdkError(code: code, message: string.from(message), http_status: None)
+}
+
+pub fn sdk_http_error(code: SdkErrorCode, message: String, status: u16) -> SdkError {
+    SdkError(code: code, message: string.from(message), http_status: Some(status))
+}
+
+pub type McpError: send = Protocol(ProtocolError) | Sdk(SdkError)

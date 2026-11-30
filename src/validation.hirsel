@@ -1,0 +1,226 @@
+// Tool name validation (SEP-986) and HTTP media type parsing helpers.
+// Mirrors @modelcontextprotocol/core-internal toolNameValidation.ts and mediaType.ts.
+pub type ToolNameValidationResult: send {
+    is_valid: bool,
+    warnings: List[String],
+}
+
+fn is_valid_tool_name_byte(b: u8) -> bool {
+    (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'_' ||
+        b == b'-' || b == b'.'
+}
+
+fn contains_char(xs: List[char], c: char) -> bool {
+    for x in xs {
+        if x == c {
+            return true
+        }
+    }
+    false
+}
+
+fn is_valid_tool_name_char(c: char) -> bool {
+    let n = char.to_u32(c)
+    if n > 127 {
+        return false
+    }
+    let b: u8 = int.narrow(n)
+    is_valid_tool_name_byte(b)
+}
+
+// Validates a tool name according to SEP-986 (Specify Format for Tool Names).
+// Matches TypeScript SDK's `validateToolName(name)` semantics and warnings.
+pub fn validate_tool_name(name: String) -> ToolNameValidationResult {
+    let mut warnings: List[String] = list.new()
+    let mut char_count: u64 = 0
+    let mut at: u64 = 0
+    while let Some((_, next_at)) = string.next_scalar(name, at) {
+        char_count += 1
+        at = next_at
+    }
+    if char_count == 0 {
+        list.push(mut warnings, string.from("Tool name cannot be empty"))
+        return ToolNameValidationResult(is_valid: false, warnings: take warnings)
+    }
+    if char_count > 128 {
+        let mut msg = string.from("Tool name exceeds maximum length of 128 characters (current: ")
+        string.push_u64(mut msg, char_count)
+        string.push(mut msg, ")")
+        list.push(mut warnings, take msg)
+        return ToolNameValidationResult(is_valid: false, warnings: take warnings)
+    }
+    if std.string.find(name, 0, " ") != None {
+        list.push(
+            mut warnings,
+            string.from("Tool name contains spaces, which may cause parsing issues"),
+        )
+    }
+    if std.string.find(name, 0, ",") != None {
+        list.push(
+            mut warnings,
+            string.from("Tool name contains commas, which may cause parsing issues"),
+        )
+    }
+    if std.string.starts_with(name, "-") || std.string.ends_with(name, "-") {
+        list.push(
+            mut warnings,
+            string.from(
+                "Tool name starts or ends with a dash, which may cause parsing issues in some contexts",
+            ),
+        )
+    }
+    if std.string.starts_with(name, ".") || std.string.ends_with(name, ".") {
+        list.push(
+            mut warnings,
+            string.from(
+                "Tool name starts or ends with a dot, which may cause parsing issues in some contexts",
+            ),
+        )
+    }
+    let mut invalid_chars: List[char] = list.new()
+    let mut scan: u64 = 0
+    while let Some((c, next_scan)) = string.next_scalar(name, scan) {
+        if !is_valid_tool_name_char(c) && !contains_char(invalid_chars, c) {
+            list.push(mut invalid_chars, c)
+        }
+        scan = next_scan
+    }
+    if list.len(invalid_chars) > 0 {
+        let mut msg = string.from("Tool name contains invalid characters: ")
+        let mut idx: u64 = 0
+        while idx < list.len(invalid_chars) {
+            if idx > 0 {
+                string.push(mut msg, ", ")
+            }
+            string.push(mut msg, "\"")
+            string.push_char(mut msg, invalid_chars[idx])
+            string.push(mut msg, "\"")
+            idx += 1
+        }
+        list.push(mut warnings, take msg)
+        list.push(
+            mut warnings,
+            string.from(
+                "Allowed characters are: A-Z, a-z, 0-9, underscore (_), dash (-), and dot (.)",
+            ),
+        )
+        return ToolNameValidationResult(is_valid: false, warnings: take warnings)
+    }
+    ToolNameValidationResult(is_valid: true, warnings: take warnings)
+}
+
+fn is_tchar(b: u8) -> bool {
+    (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'!' ||
+        b == b'#' || b == b'$' || b == b'%' || b == b'&' || b == b'\'' || b == b'*' || b == b'+' ||
+        b == b'-' || b == b'.' || b == b'^' || b == b'_' || b == b'`' || b == b'|' || b == b'~'
+}
+
+fn trim_ascii_whitespace(s: String) -> String {
+    let raw = string.as_bytes(s)
+    let len = list.len(raw)
+    let mut lo: u64 = 0
+    while lo < len && (raw[lo] == b' ' || raw[lo] == b'\t' || raw[lo] == b'\r' || raw[lo] ==
+        b'\n') {
+        lo += 1
+    }
+    let mut hi: u64 = len
+    while hi > lo && (raw[hi - 1] == b' ' || raw[hi - 1] == b'\t' || raw[hi - 1] == b'\r' ||
+        raw[hi - 1] == b'\n') {
+        hi -= 1
+    }
+    string.from(string.slice(s, lo, hi))
+}
+
+fn is_valid_media_essence(s: String) -> bool {
+    let raw = string.as_bytes(s)
+    let len = list.len(raw)
+    if len == 0 {
+        return false
+    }
+    let mut slash: Option[u64] = None
+    let mut i: u64 = 0
+    while i < len {
+        if raw[i] == b'/' {
+            if slash != None {
+                return false
+            }
+            slash = Some(i)
+        } else if !is_tchar(raw[i]) {
+            return false
+        }
+        i += 1
+    }
+    match slash {
+        Some(pos) => pos > 0 && pos + 1 < len,
+        None => false,
+    }
+}
+
+// Extracts the lowercased `type/subtype` media type essence from a Content-Type header.
+// Mirrors @modelcontextprotocol/core-internal `mediaTypeEssence`.
+pub fn media_type_essence(header: String) -> Option[String] {
+    if string.byte_len(header) == 0 {
+        return None
+    }
+    let head_part = match std.string.split_once(header, ";") {
+        Some((before, _)) => string.from(before),
+        None => string.from(header),
+    }
+    let mut essence = trim_ascii_whitespace(head_part)
+    string.make_ascii_lower(mut essence)
+    if !is_valid_media_essence(essence) {
+        return None
+    }
+    // Check for comma outside quoted parameter strings (joined duplicate headers).
+    let raw = string.as_bytes(header)
+    let len = list.len(raw)
+    let mut in_quotes = false
+    let mut escaped = false
+    let mut i: u64 = 0
+    while i < len {
+        let b = raw[i]
+        if in_quotes {
+            if escaped {
+                escaped = false
+            } else if b == b'\\' {
+                escaped = true
+            } else if b == b'"' {
+                in_quotes = false
+            }
+        } else if b == b'"' {
+            in_quotes = true
+        } else if b == b',' {
+            return None
+        }
+        i += 1
+    }
+    Some(take essence)
+}
+
+pub fn is_json_content_type(header: String) -> bool {
+    if header == "application/json" {
+        return true
+    }
+    match media_type_essence(header) {
+        Some(e) => e == "application/json",
+        None => false,
+    }
+}
+
+pub fn is_event_stream_content_type(header: String) -> bool {
+    if header == "text/event-stream" {
+        return true
+    }
+    match media_type_essence(header) {
+        Some(e) => e == "text/event-stream",
+        None => false,
+    }
+}
+
+pub fn header_contains_ignore_case(header: String, needle: String) -> bool {
+    let mut lower_h = string.from(header)
+    string.make_ascii_lower(mut lower_h)
+    let mut lower_n = string.from(needle)
+    string.make_ascii_lower(mut lower_n)
+    std.string.find(lower_h, 0, lower_n) != None
+}

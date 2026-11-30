@@ -1,0 +1,451 @@
+// Streamable HTTP Transport tests (unit engine + live loopback HTTP server & client).
+// Mirrors official TypeScript SDK packages/server/test/server/streamableHttp.test.ts.
+fn make_http_test_server() -> server.McpServer {
+    let mut srv = server.new(types.implementation("http-mcp-server", "1.0.0"))
+    let _ = result.unwrap(server.register_tool(
+        mut srv,
+        types.Tool(
+            name: string.from("add"),
+            title: None,
+            description: Some(string.from("Adds two integers")),
+            input_schema: types.empty_input_schema(),
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            meta: None,
+        ),
+        fn(args: Map[String, json_value.JsonValue]) -> Result[types.CallToolResult,
+            errors.ProtocolError] {
+            let a = match json_value.obj_get_i64(args, "a") {
+                Some(n) => n,
+                None => 0,
+            }
+            let b = match json_value.obj_get_i64(args, "b") {
+                Some(n) => n,
+                None => 0,
+            }
+            let mut s = string.new()
+            string.push_i64(mut s, a + b)
+            Ok(types.call_tool_text(s))
+        },
+    ))
+    let _ = result.unwrap(server.register_resource(
+        mut srv,
+        types.Resource(
+            uri: string.from("info://version"),
+            name: string.from("version"),
+            title: None,
+            description: None,
+            mime_type: Some(string.from("text/plain")),
+            size: None,
+            annotations: None,
+            icons: None,
+        ),
+        fn(uri: String) -> Result[types.ReadResourceResult, errors.ProtocolError] {
+            let mut cs: List[types.ResourceContents] = list.new()
+            list.push(
+                mut cs,
+                TextResource(
+                    uri: string.from(uri),
+                    mime_type: Some(string.from("text/plain")),
+                    text: string.from("0.1.0"),
+                ),
+            )
+            Ok(types.ReadResourceResult(contents: take cs))
+        },
+    ))
+    take srv
+}
+
+fn find_hdr(hdrs: List[(String, String)], target: String) -> Option[String] {
+    for (k, v) in hdrs {
+        if k == target {
+            return Some(string.from(v))
+        }
+    }
+    None
+}
+
+@test
+fn test_streamable_http_engine_spec_errors_and_resumability(rand_cap: Random) -> Result[(),
+    String] {
+    let mut cfg = streamable_http.default_server_config()
+    cfg.enable_resumability = true
+    cfg.retry_interval_ms = Some(1500)
+    cfg.enable_dns_rebinding_protection = true
+    list.push(mut cfg.allowed_hosts, string.from("127.0.0.1:8080"))
+    list.push(mut cfg.allowed_origins, string.from("http://127.0.0.1:8080"))
+    let mut eng = streamable_http.engine_new(make_http_test_server(), take cfg, rand_cap)
+    // 1. DNS rebinding: bad Host -> 403
+    let r_host = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("POST"),
+            accept: Some(string.from("application/json, text/event-stream")),
+            content_type: Some(string.from("application/json")),
+            host: Some(string.from("evil.example")),
+            origin: None,
+            session_id: None,
+            protocol_version: None,
+            last_event_id: None,
+            body: b"{}",
+            body_too_large: false,
+        ),
+    )
+    if r_host.status != 403 {
+        return Error(string.from("expected 403 for invalid Host"))
+    }
+    // 2. Unsupported HTTP method PUT -> 405 with Allow header
+    let r_put = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("PUT"),
+            accept: None,
+            content_type: None,
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: None,
+            session_id: None,
+            protocol_version: None,
+            last_event_id: None,
+            body: list.new(),
+            body_too_large: false,
+        ),
+    )
+    if r_put.status != 405 || find_hdr(r_put.headers, "Allow") != Some(string.from(
+        "GET, POST, DELETE")) {
+        return Error(string.from("expected 405 with Allow: GET, POST, DELETE"))
+    }
+    // 3. Missing Accept -> 406
+    let r_accept = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("POST"),
+            accept: Some(string.from("application/json")),
+            content_type: Some(string.from("application/json")),
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: None,
+            session_id: None,
+            protocol_version: None,
+            last_event_id: None,
+            body: b"{}",
+            body_too_large: false,
+        ),
+    )
+    if r_accept.status != 406 {
+        return Error(string.from("expected 406 when text/event-stream missing from Accept"))
+    }
+    // 4. Wrong Content-Type -> 415
+    let r_ct = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("POST"),
+            accept: Some(string.from("application/json, text/event-stream")),
+            content_type: Some(string.from("text/plain; a=application/json")),
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: None,
+            session_id: None,
+            protocol_version: None,
+            last_event_id: None,
+            body: b"{}",
+            body_too_large: false,
+        ),
+    )
+    if r_ct.status != 415 {
+        return Error(string.from("expected 415 for non-JSON Content-Type"))
+    }
+    // 5. Invalid JSON -> 400
+    let r_badjson = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("POST"),
+            accept: Some(string.from("application/json, text/event-stream")),
+            content_type: Some(string.from("application/json")),
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: None,
+            session_id: None,
+            protocol_version: None,
+            last_event_id: None,
+            body: b"{broken",
+            body_too_large: false,
+        ),
+    )
+    if r_badjson.status != 400 {
+        return Error(string.from("expected 400 for invalid JSON"))
+    }
+    // 6. Initialize returns 200 SSE with Mcp-Session-Id, priming event (id + retry), and message event
+    let init_body =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}}}"
+    let r_init = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("POST"),
+            accept: Some(string.from("application/json, text/event-stream")),
+            content_type: Some(string.from("application/json")),
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: Some(string.from("http://127.0.0.1:8080")),
+            session_id: None,
+            protocol_version: None,
+            last_event_id: None,
+            body: string.into_bytes(string.from(init_body)),
+            body_too_large: false,
+        ),
+    )
+    let streamable_http.HttpResponseData(status: init_status, headers: init_hdrs,
+        body: take init_body_bytes) = take r_init
+    if init_status != 200 {
+        return Error(string.from("expected 200 for initialize"))
+    }
+    let Some(sid) = find_hdr(init_hdrs, "Mcp-Session-Id") else {
+        return Error(string.from("missing Mcp-Session-Id header"))
+    }
+    let init_sse = result.unwrap(string.from_utf8(take init_body_bytes))
+    if std.string.find(init_sse, 0, "id: evt-1\nretry: 1500\ndata: \n\n") == None {
+        return Error(string.from("expected SSE priming event with retry"))
+    }
+    // 7. Re-initialize on same stateful session -> 400
+    let r_reinit = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("POST"),
+            accept: Some(string.from("application/json, text/event-stream")),
+            content_type: Some(string.from("application/json")),
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: None,
+            session_id: Some(string.from(sid)),
+            protocol_version: Some(string.from("2025-11-25")),
+            last_event_id: None,
+            body: string.into_bytes(string.from(init_body)),
+            body_too_large: false,
+        ),
+    )
+    if r_reinit.status != 400 {
+        return Error(string.from("expected 400 on re-initialize"))
+    }
+    // 8. Missing session ID on non-init -> 400; wrong session ID -> 404
+    let ping_body = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}"
+    let r_nosid = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("POST"),
+            accept: Some(string.from("application/json, text/event-stream")),
+            content_type: Some(string.from("application/json")),
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: None,
+            session_id: None,
+            protocol_version: Some(string.from("2025-11-25")),
+            last_event_id: None,
+            body: string.into_bytes(string.from(ping_body)),
+            body_too_large: false,
+        ),
+    )
+    if r_nosid.status != 400 {
+        return Error(string.from("expected 400 for missing session id"))
+    }
+    let r_badsid = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("POST"),
+            accept: Some(string.from("application/json, text/event-stream")),
+            content_type: Some(string.from("application/json")),
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: None,
+            session_id: Some(string.from("wrong-id")),
+            protocol_version: Some(string.from("2025-11-25")),
+            last_event_id: None,
+            body: string.into_bytes(string.from(ping_body)),
+            body_too_large: false,
+        ),
+    )
+    if r_badsid.status != 404 {
+        return Error(string.from("expected 404 for wrong session id"))
+    }
+    // 9. Unsupported MCP-Protocol-Version header -> 400
+    let r_badpv = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("POST"),
+            accept: Some(string.from("application/json, text/event-stream")),
+            content_type: Some(string.from("application/json")),
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: None,
+            session_id: Some(string.from(sid)),
+            protocol_version: Some(string.from("1999-01-01")),
+            last_event_id: None,
+            body: string.into_bytes(string.from(ping_body)),
+            body_too_large: false,
+        ),
+    )
+    if r_badpv.status != 400 {
+        return Error(string.from("expected 400 for unsupported MCP-Protocol-Version"))
+    }
+    // 10. GET with Last-Event-ID replays event after priming evt-1
+    let r_replay = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("GET"),
+            accept: Some(string.from("text/event-stream")),
+            content_type: None,
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: None,
+            session_id: Some(string.from(sid)),
+            protocol_version: Some(string.from("2025-11-25")),
+            last_event_id: Some(string.from("evt-1")),
+            body: list.new(),
+            body_too_large: false,
+        ),
+    )
+    let streamable_http.HttpResponseData(status: replay_status, headers: _,
+        body: take replay_body_bytes) = take r_replay
+    if replay_status != 200 {
+        return Error(string.from("expected 200 on Last-Event-ID replay"))
+    }
+    let replay_body = result.unwrap(string.from_utf8(take replay_body_bytes))
+    if std.string.find(replay_body, 0, "id: evt-2\n") == None {
+        return Error(string.from("expected evt-2 in replay stream"))
+    }
+    // 11. DELETE terminates session -> subsequent POST gets 404
+    let r_del = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("DELETE"),
+            accept: None,
+            content_type: None,
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: None,
+            session_id: Some(string.from(sid)),
+            protocol_version: Some(string.from("2025-11-25")),
+            last_event_id: None,
+            body: list.new(),
+            body_too_large: false,
+        ),
+    )
+    if r_del.status != 200 {
+        return Error(string.from("expected 200 on DELETE"))
+    }
+    let r_after = streamable_http.handle_http_request(
+        mut eng,
+        streamable_http.HttpRequestData(
+            method: string.from("POST"),
+            accept: Some(string.from("application/json, text/event-stream")),
+            content_type: Some(string.from("application/json")),
+            host: Some(string.from("127.0.0.1:8080")),
+            origin: None,
+            session_id: Some(string.from(sid)),
+            protocol_version: Some(string.from("2025-11-25")),
+            last_event_id: None,
+            body: string.into_bytes(string.from(ping_body)),
+            body_too_large: false,
+        ),
+    )
+    if r_after.status != 404 {
+        return Error(string.from("expected 404 after DELETE"))
+    }
+    Ok(())
+}
+
+@test
+fn test_live_streamable_http_sse_and_json_modes(
+    net_cap: Net,
+    clock_cap: Clock,
+    tasks_cap: Tasks,
+    rand_cap: Random,
+) -> Result[(), String] waits {
+    // Part A: SSE mode (default)
+    let mut cfg_sse = streamable_http.default_server_config()
+    cfg_sse.enable_json_response = false
+    cfg_sse.enable_resumability = true
+    let loopback = Addr(ip: result.unwrap(std.net.parse_ip(b"127.0.0.1")), port: 0)
+    let running_sse = result.unwrap(streamable_http.start_server(
+        net_cap,
+        loopback,
+        clock_cap,
+        tasks_cap,
+        rand_cap,
+        make_http_test_server(),
+        take cfg_sse,
+    ))
+    let mut cl = streamable_http.http_client_new(
+        net_cap,
+        clock_cap,
+        running_sse.addr,
+        "127.0.0.1",
+        "/mcp",
+        types.implementation("http-test-client", "1.0.0"),
+        types.empty_client_capabilities(),
+    )
+    let init_res = match streamable_http.http_client_connect(mut cl) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("HTTP SSE connect failed")),
+    }
+    if init_res.server_info.name != "http-mcp-server" {
+        return Error(string.from("wrong HTTP server name"))
+    }
+    if cl.session_id == None {
+        return Error(string.from("expected Mcp-Session-Id to be captured"))
+    }
+    if let Error(_) = streamable_http.http_client_ping(mut cl) {
+        return Error(string.from("HTTP ping failed"))
+    }
+    let mut add_args: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_i64(mut add_args, "a", 19)
+    json_value.obj_set_i64(mut add_args, "b", 23)
+    let call_res = match streamable_http.http_client_call_tool(mut cl, "add", Some(take add_args)) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("HTTP SSE call_tool failed")),
+    }
+    match call_res.content[0] {
+        TextContent(text: t, annotations: _) => {
+            if t != "42" {
+                return Error(string.from("expected 42 from add tool"))
+            }
+        },
+        _ => return Error(string.from("expected TextContent")),
+    }
+    if let Error(_) = streamable_http.http_client_terminate_session(mut cl) {
+        return Error(string.from("terminate_session failed"))
+    }
+    streamable_http.stop_server(take running_sse)
+    // Part B: JSON response mode + stateless
+    let mut cfg_json = streamable_http.default_server_config()
+    cfg_json.stateful = false
+    cfg_json.enable_json_response = true
+    let running_json = result.unwrap(streamable_http.start_server(
+        net_cap,
+        loopback,
+        clock_cap,
+        tasks_cap,
+        rand_cap,
+        make_http_test_server(),
+        take cfg_json,
+    ))
+    let mut cl2 = streamable_http.http_client_new(
+        net_cap,
+        clock_cap,
+        running_json.addr,
+        "127.0.0.1",
+        "/mcp",
+        types.implementation("http-json-client", "1.0.0"),
+        types.empty_client_capabilities(),
+    )
+    let _ = match streamable_http.http_client_connect(mut cl2) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("HTTP JSON connect failed")),
+    }
+    if cl2.session_id != None {
+        return Error(string.from("stateless server must not set Mcp-Session-Id"))
+    }
+    let rr = match streamable_http.http_client_read_resource(mut cl2, "info://version") {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("HTTP JSON read_resource failed")),
+    }
+    match rr.contents[0] {
+        TextResource(uri: _, mime_type: _, text: t) => {
+            if t != "0.1.0" {
+                return Error(string.from("wrong resource text over HTTP JSON"))
+            }
+        },
+        _ => return Error(string.from("expected TextResource")),
+    }
+    streamable_http.stop_server(take running_json)
+    Ok(())
+}

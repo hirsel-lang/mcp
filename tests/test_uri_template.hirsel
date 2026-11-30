@@ -1,0 +1,178 @@
+// Port of official TypeScript SDK packages/core-internal/test/shared/uriTemplate.test.ts
+fn vars_one(k: String, v: String) -> Map[String, uri_template.VariableValue] {
+    let mut m: Map[String, uri_template.VariableValue] = map.new()
+    map.insert(mut m, string.from(k), Single(string.from(v)))
+    take m
+}
+
+@test
+fn test_uri_template_is_template() -> Result[(), String] {
+    if !uri_template.is_template("{foo}") {
+        return Error(string.from("expected {foo} to be template"))
+    }
+    if !uri_template.is_template("/users/{id}") {
+        return Error(string.from("expected /users/{id} to be template"))
+    }
+    if !uri_template.is_template("http://example.com/{path}/{file}") {
+        return Error(string.from("expected multi-var URL to be template"))
+    }
+    if !uri_template.is_template("/search{?q,limit}") {
+        return Error(string.from("expected query template to be template"))
+    }
+    if uri_template.is_template("") {
+        return Error(string.from("empty string is not template"))
+    }
+    if uri_template.is_template("plain string") {
+        return Error(string.from("plain string is not template"))
+    }
+    if uri_template.is_template("http://example.com/foo/bar") {
+        return Error(string.from("plain URL is not template"))
+    }
+    if uri_template.is_template("{}") {
+        return Error(string.from("empty braces is not template"))
+    }
+    if uri_template.is_template("{ }") {
+        return Error(string.from("whitespace braces is not template"))
+    }
+    Ok(())
+}
+
+@test
+fn test_uri_template_expansions() -> Result[(), String] {
+    // Simple string expansion
+    let t1 = result.unwrap(uri_template.parse("http://example.com/users/{username}"))
+    if uri_template.expand(t1, vars_one("username", "fred")) != "http://example.com/users/fred" {
+        return Error(string.from("simple expansion failed"))
+    }
+    // Multiple variables
+    let t2 = result.unwrap(uri_template.parse("{x,y}"))
+    let mut v2: Map[String, uri_template.VariableValue] = map.new()
+    map.insert(mut v2, string.from("x"), Single(string.from("1024")))
+    map.insert(mut v2, string.from("y"), Single(string.from("768")))
+    if uri_template.expand(t2, v2) != "1024,768" {
+        return Error(string.from("multi-var expansion failed"))
+    }
+    // Encode reserved chars
+    let t3 = result.unwrap(uri_template.parse("{var}"))
+    if uri_template.expand(t3, vars_one("var", "value with spaces")) != "value%20with%20spaces" {
+        return Error(string.from("space encoding failed"))
+    }
+    // Reserved expansion (+)
+    let t4 = result.unwrap(uri_template.parse("{+path}/here"))
+    if uri_template.expand(t4, vars_one("path", "/foo/bar")) != "/foo/bar/here" {
+        return Error(string.from("reserved + expansion failed"))
+    }
+    // Fragment expansion (#)
+    let t5 = result.unwrap(uri_template.parse("X{#var}"))
+    if uri_template.expand(t5, vars_one("var", "/test")) != "X#/test" {
+        return Error(string.from("fragment # expansion failed"))
+    }
+    // Label expansion (.)
+    let t6 = result.unwrap(uri_template.parse("X{.var}"))
+    if uri_template.expand(t6, vars_one("var", "test")) != "X.test" {
+        return Error(string.from("label . expansion failed"))
+    }
+    // Path expansion (/)
+    let t7 = result.unwrap(uri_template.parse("X{/var}"))
+    if uri_template.expand(t7, vars_one("var", "test")) != "X/test" {
+        return Error(string.from("path / expansion failed"))
+    }
+    // Query expansion (?)
+    let t8 = result.unwrap(uri_template.parse("X{?var}"))
+    if uri_template.expand(t8, vars_one("var", "test")) != "X?var=test" {
+        return Error(string.from("query ? expansion failed"))
+    }
+    // Form continuation (&)
+    let t9 = result.unwrap(uri_template.parse("X{&var}"))
+    if uri_template.expand(t9, vars_one("var", "test")) != "X&var=test" {
+        return Error(string.from("continuation & expansion failed"))
+    }
+    // Query with array
+    let t10 = result.unwrap(uri_template.parse("/search{?tags*}"))
+    let mut tags: List[String] = list.new()
+    list.push(mut tags, string.from("nodejs"))
+    list.push(mut tags, string.from("typescript"))
+    list.push(mut tags, string.from("testing"))
+    let mut v10: Map[String, uri_template.VariableValue] = map.new()
+    map.insert(mut v10, string.from("tags"), Multi(take tags))
+    if uri_template.expand(t10, v10) != "/search?tags=nodejs,typescript,testing" {
+        return Error(string.from("query array expansion failed"))
+    }
+    // Undefined variables omitted
+    let t11 = result.unwrap(uri_template.parse("{a}{b}{c}"))
+    if uri_template.expand(t11, vars_one("b", "2")) != "2" {
+        return Error(string.from("undefined variable expansion failed"))
+    }
+    // Unclosed expression fails
+    if let Ok(_) = uri_template.parse("/users/{id") {
+        return Error(string.from("unclosed expression must fail"))
+    }
+    Ok(())
+}
+
+@test
+fn test_uri_template_matching() -> Result[(), String] {
+    let t1 = result.unwrap(uri_template.parse("http://example.com/users/{username}"))
+    let Some(m1) = uri_template.match_uri(t1, "http://example.com/users/fred") else {
+        return Error(string.from("expected match"))
+    }
+    match map.get(m1, "username") {
+        Some(Single(s)) => {
+            if s != "fred" {
+                return Error(string.from("wrong username"))
+            }
+        },
+        _ => return Error(string.from("missing username")),
+    }
+    // Multiple variables
+    let t2 = result.unwrap(uri_template.parse("/users/{username}/posts/{postId}"))
+    let Some(m2) = uri_template.match_uri(t2, "/users/fred/posts/123") else {
+        return Error(string.from("expected multi-var match"))
+    }
+    match (map.get(m2, "username"), map.get(m2, "postId")) {
+        (Some(Single(u)), Some(Single(p))) => {
+            if u != "fred" || p != "123" {
+                return Error(string.from("wrong multi-var captures"))
+            }
+        },
+        _ => return Error(string.from("missing multi-var captures")),
+    }
+    // Non-matching & partial matches return None
+    let t3 = result.unwrap(uri_template.parse("/users/{id}"))
+    if let Some(_) = uri_template.match_uri(t3, "/posts/123") {
+        return Error(string.from("non-matching URI must return None"))
+    }
+    if let Some(_) = uri_template.match_uri(t3, "/users/123/extra") {
+        return Error(string.from("extra segment must return None"))
+    }
+    if let Some(_) = uri_template.match_uri(t3, "/users") {
+        return Error(string.from("missing segment must return None"))
+    }
+    // Exploded arrays
+    let t4 = result.unwrap(uri_template.parse("{/list*}"))
+    let Some(m4) = uri_template.match_uri(t4, "/red,green,blue") else {
+        return Error(string.from("expected exploded array match"))
+    }
+    match map.get(m4, "list") {
+        Some(Multi(xs)) => {
+            if list.len(xs) != 3 || xs[0] != "red" || xs[1] != "green" || xs[2] != "blue" {
+                return Error(string.from("wrong exploded array values"))
+            }
+        },
+        _ => return Error(string.from("expected Multi for exploded array")),
+    }
+    // Multiple query parameters
+    let t5 = result.unwrap(uri_template.parse("/search{?q,page}"))
+    let Some(m5) = uri_template.match_uri(t5, "/search?q=test&page=1") else {
+        return Error(string.from("expected query match"))
+    }
+    match (map.get(m5, "q"), map.get(m5, "page")) {
+        (Some(Single(q)), Some(Single(pg))) => {
+            if q != "test" || pg != "1" {
+                return Error(string.from("wrong query captures"))
+            }
+        },
+        _ => return Error(string.from("missing query captures")),
+    }
+    Ok(())
+}

@@ -1,0 +1,104 @@
+// Port of official TypeScript SDK toolNameValidation.test.ts and mediaType tests.
+fn warnings_contain(ws: List[String], expected: String) -> bool {
+    for w in ws {
+        if w == expected {
+            return true
+        }
+    }
+    false
+}
+
+@test
+fn test_tool_name_valid_cases() -> Result[(), String] {
+    let mut valid_names: List[String] = list.new()
+    list.push(mut valid_names, string.from("getUser"))
+    list.push(mut valid_names, string.from("get_user_profile"))
+    list.push(mut valid_names, string.from("user-profile-update"))
+    list.push(mut valid_names, string.from("admin.tools.list"))
+    list.push(mut valid_names, string.from("DATA_EXPORT_v2.1"))
+    list.push(mut valid_names, string.from("a"))
+    list.push(mut valid_names, std.string.repeat("a", 128))
+    for nm in valid_names {
+        let res = validation.validate_tool_name(nm)
+        if !res.is_valid || list.len(res.warnings) != 0 {
+            return Error(string.from("valid tool name failed"))
+        }
+    }
+    Ok(())
+}
+
+@test
+fn test_tool_name_invalid_and_warnings() -> Result[(), String] {
+    let r_empty = validation.validate_tool_name("")
+    if r_empty.is_valid || !warnings_contain(r_empty.warnings, "Tool name cannot be empty") {
+        return Error(string.from("empty name check failed"))
+    }
+    let r_long = validation.validate_tool_name(std.string.repeat("a", 129))
+    if r_long.is_valid || !warnings_contain(
+        r_long.warnings,
+        "Tool name exceeds maximum length of 128 characters (current: 129)",
+    ) {
+        return Error(string.from("129-char name check failed"))
+    }
+    let r_space = validation.validate_tool_name("get user profile")
+    if r_space.is_valid || !warnings_contain(
+        r_space.warnings,
+        "Tool name contains spaces, which may cause parsing issues",
+    ) || !warnings_contain(r_space.warnings, "Tool name contains invalid characters: \" \"") {
+        return Error(string.from("space name check failed"))
+    }
+    let r_multi = validation.validate_tool_name("user name@domain,com")
+    if r_multi.is_valid || !warnings_contain(
+        r_multi.warnings,
+        "Tool name contains invalid characters: \" \", \"@\", \",\"",
+    ) {
+        return Error(string.from("multi invalid char check failed"))
+    }
+    let r_unicode = validation.validate_tool_name("user-ñame")
+    if r_unicode.is_valid || !warnings_contain(r_unicode.warnings,
+        "Tool name contains invalid characters: \"ñ\"") {
+        return Error(string.from("unicode check failed"))
+    }
+    // Valid with warnings (leading/trailing dash or dot)
+    let r_dash = validation.validate_tool_name("-get-user")
+    if !r_dash.is_valid || !warnings_contain(
+        r_dash.warnings,
+        "Tool name starts or ends with a dash, which may cause parsing issues in some contexts",
+    ) {
+        return Error(string.from("leading dash warning check failed"))
+    }
+    let r_dot = validation.validate_tool_name(".get.user.")
+    if !r_dot.is_valid || !warnings_contain(
+        r_dot.warnings,
+        "Tool name starts or ends with a dot, which may cause parsing issues in some contexts",
+    ) {
+        return Error(string.from("dot warning check failed"))
+    }
+    Ok(())
+}
+
+@test
+fn test_media_type_parsing() -> Result[(), String] {
+    if !validation.is_json_content_type("application/json") {
+        return Error(string.from("exact application/json failed"))
+    }
+    if !validation.is_json_content_type("Application/JSON; charset=utf-8") {
+        return Error(string.from("case+charset application/json failed"))
+    }
+    if !validation.is_json_content_type("application/json;") {
+        return Error(string.from("trailing semicolon application/json failed"))
+    }
+    if validation.is_json_content_type("text/plain; a=application/json") {
+        return Error(string.from("must reject substring trick in param"))
+    }
+    if validation.is_json_content_type("application/json, text/plain") {
+        return Error(string.from("must reject duplicate comma-joined headers"))
+    }
+    if validation.is_json_content_type("") {
+        return Error(string.from("must reject empty content-type"))
+    }
+    if !validation.is_event_stream_content_type("text/event-stream; charset=utf-8") {
+        return Error(string.from("text/event-stream failed"))
+    }
+    Ok(())
+}

@@ -1,0 +1,667 @@
+// End-to-end McpServer <-> Client tests over InMemoryTransport.
+// Mirrors official TypeScript SDK server.test.ts, mcp.test.ts, and client.test.ts.
+type ServerTaskJob: send {
+    srv: server.McpServer,
+    tr: transport.TransportChannel,
+}
+
+fn run_server_job(take job: ServerTaskJob) waits {
+    let ServerTaskJob(srv: take srv_init, tr: take tr) = take job
+    let mut srv = take srv_init
+    server.serve_transport(mut srv, take tr)
+}
+
+fn build_demo_server() -> server.McpServer {
+    let mut opts = server.default_options()
+    opts.instructions = Some(string.from("Demo MCP server instructions"))
+    opts.max_tool_input_elements = Some(20)
+    let mut srv = server.with_options(types.implementation("demo-server", "1.2.3"), take opts)
+    server.enable_modern_protocol(mut srv)
+    server.enable_logging(mut srv)
+    // Tool 1: echo
+    let mut echo_props: Map[String, json_value.JsonValue] = map.new()
+    let mut msg_schema: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut msg_schema, "type", "string")
+    json_value.obj_set(mut echo_props, "message", Object(take msg_schema))
+    let mut echo_schema = types.empty_input_schema()
+    json_value.obj_set(mut echo_schema, "properties", Object(take echo_props))
+    let _ = result.unwrap(server.register_tool(
+        mut srv,
+        types.Tool(
+            name: string.from("echo"),
+            title: Some(string.from("Echo Tool")),
+            description: Some(string.from("Echoes a message")),
+            input_schema: take echo_schema,
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            meta: None,
+        ),
+        fn(args: Map[String, json_value.JsonValue]) -> Result[types.CallToolResult,
+            errors.ProtocolError] {
+            let msg = match json_value.obj_get_str(args, "message") {
+                Some(take s) => take s,
+                None => string.from(""),
+            }
+            Ok(types.call_tool_text(msg))
+        },
+    ))
+    // Tool 2: structured (omits content to verify auto-text fallback per commit 5ee54ee)
+    let _ = result.unwrap(server.register_tool(
+        mut srv,
+        types.Tool(
+            name: string.from("structured"),
+            title: None,
+            description: Some(string.from("Returns structured content only")),
+            input_schema: types.empty_input_schema(),
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            meta: None,
+        ),
+        fn(_args: Map[String, json_value.JsonValue]) -> Result[types.CallToolResult,
+            errors.ProtocolError] {
+            let mut sc: Map[String, json_value.JsonValue] = map.new()
+            json_value.obj_set_i64(mut sc, "answer", 42)
+            Ok(types.CallToolResult(
+                content: list.new(),
+                structured_content: Some(take sc),
+                is_error: None,
+            ))
+        },
+    ))
+    // Tool 3: disabled_tool
+    let _ = result.unwrap(server.register_tool(
+        mut srv,
+        types.Tool(
+            name: string.from("disabled_tool"),
+            title: None,
+            description: None,
+            input_schema: types.empty_input_schema(),
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            meta: None,
+        ),
+        fn(_args: Map[String, json_value.JsonValue]) -> Result[types.CallToolResult,
+            errors.ProtocolError] {
+            Ok(types.call_tool_text("should not run"))
+        },
+    ))
+    let _ = server.set_tool_enabled(mut srv, "disabled_tool", false)
+    // Static resource
+    let _ = result.unwrap(server.register_resource(
+        mut srv,
+        types.Resource(
+            uri: string.from("file:///hello.txt"),
+            name: string.from("hello"),
+            title: Some(string.from("Hello File")),
+            description: Some(string.from("A greeting file")),
+            mime_type: Some(string.from("text/plain")),
+            size: Some(5),
+            annotations: None,
+            icons: None,
+        ),
+        fn(uri: String) -> Result[types.ReadResourceResult, errors.ProtocolError] {
+            let mut contents: List[types.ResourceContents] = list.new()
+            list.push(
+                mut contents,
+                TextResource(
+                    uri: string.from(uri),
+                    mime_type: Some(string.from("text/plain")),
+                    text: string.from("hello"),
+                ),
+            )
+            Ok(types.ReadResourceResult(contents: take contents))
+        },
+    ))
+    // Resource template
+    let _ = result.unwrap(server.register_resource_template(
+        mut srv,
+        types.ResourceTemplate(
+            uri_template: string.from("users://{id}/profile"),
+            name: string.from("user-profile"),
+            title: None,
+            description: Some(string.from("User profile by ID")),
+            mime_type: Some(string.from("application/json")),
+            annotations: None,
+            icons: None,
+        ),
+        fn(
+            uri: String,
+            vars: Map[String, uri_template.VariableValue],
+        ) -> Result[types.ReadResourceResult, errors.ProtocolError] {
+            let uid = match map.get(vars, "id") {
+                Some(Single(s)) => string.from(s),
+                _ => string.from("unknown"),
+            }
+            let mut body = string.from("{\"id\":\"")
+            string.push(mut body, uid)
+            string.push(mut body, "\"}")
+            let mut contents: List[types.ResourceContents] = list.new()
+            list.push(
+                mut contents,
+                TextResource(
+                    uri: string.from(uri),
+                    mime_type: Some(string.from("application/json")),
+                    text: take body,
+                ),
+            )
+            Ok(types.ReadResourceResult(contents: take contents))
+        },
+    ))
+    // Prompt with required arg
+    let mut pargs: List[types.PromptArgument] = list.new()
+    list.push(
+        mut pargs,
+        types.PromptArgument(
+            name: string.from("topic"),
+            description: Some(string.from("Topic to summarize")),
+            required: Some(true),
+        ),
+    )
+    let _ = result.unwrap(server.register_prompt(
+        mut srv,
+        types.Prompt(
+            name: string.from("summarize"),
+            title: Some(string.from("Summarize")),
+            description: Some(string.from("Summarize a topic")),
+            arguments: Some(take pargs),
+            icons: None,
+        ),
+        fn(args: Map[String, String]) -> Result[types.GetPromptResult, errors.ProtocolError] {
+            let topic = match map.get(args, "topic") {
+                Some(s) => string.from(s),
+                None => string.from(""),
+            }
+            let mut txt = string.from("Please summarize: ")
+            string.push(mut txt, topic)
+            let mut msgs: List[types.PromptMessage] = list.new()
+            list.push(mut msgs, types.PromptMessage(role: User, content: types.text_content(txt)))
+            Ok(types.GetPromptResult(
+                description: Some(string.from("Summary prompt")),
+                messages: take msgs,
+            ))
+        },
+    ))
+    // Completer for summarize prompt
+    server.register_prompt_completer(
+        mut srv,
+        "summarize",
+        fn(
+            arg_name: String,
+            arg_val: String,
+            _ctx: Option[Map[String, String]],
+        ) -> Result[types.CompleteResult, errors.ProtocolError] {
+            let mut vals: List[String] = list.new()
+            if arg_name == "topic" && std.string.starts_with("hirsel", arg_val) {
+                list.push(mut vals, string.from("hirsel"))
+            }
+            let n = list.len(vals)
+            Ok(types.CompleteResult(values: take vals, total: Some(n), has_more: Some(false)))
+        },
+    )
+    take srv
+}
+
+@test
+fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
+    let srv = build_demo_server()
+    let (take client_tr, take server_tr) = transport.in_memory_pair(64)
+    let srv_task = task.spawn(tasks, bytes 16777216, ServerTaskJob(srv: take srv,
+        tr: take server_tr), run_server_job)
+    let mut copts = client.default_options()
+    copts.enforce_strict_capabilities = true
+    let mut cl = client.new(types.implementation("test-client", "0.1.0"), take copts)
+    let init_res = match client.connect_channel(mut cl, take client_tr) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("connect failed")),
+    }
+    if init_res.protocol_version != "2025-11-25" {
+        return Error(string.from("wrong negotiated protocol version"))
+    }
+    if init_res.server_info.name != "demo-server" {
+        return Error(string.from("wrong serverInfo.name"))
+    }
+    if init_res.instructions != Some(string.from("Demo MCP server instructions")) {
+        return Error(string.from("wrong instructions"))
+    }
+    // Ping
+    if let Error(_) = client.ping(mut cl) {
+        return Error(string.from("ping failed"))
+    }
+    // Modern 2026-07-28 server/discover
+    let disc = match client.discover(mut cl) {
+        Ok(take d) => take d,
+        Error(_) => return Error(string.from("discover failed")),
+    }
+    if list.len(disc.protocol_versions) != 1 || disc.protocol_versions[0] != "2026-07-28" {
+        return Error(string.from("wrong discover protocolVersions"))
+    }
+    // List tools (disabled_tool must be excluded, registration order preserved)
+    let tl = match client.list_tools(mut cl, None) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("list_tools failed")),
+    }
+    if list.len(tl.tools) != 2 || tl.tools[0].name != "echo" || tl.tools[1].name != "structured" {
+        return Error(string.from("unexpected tools list"))
+    }
+    // Call echo tool
+    let mut echo_args: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut echo_args, "message", "hello hirsel")
+    let echo_res = match client.call_tool(mut cl, "echo", Some(take echo_args)) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("call_tool(echo) failed")),
+    }
+    if list.len(echo_res.content) != 1 {
+        return Error(string.from("expected 1 content block"))
+    }
+    match echo_res.content[0] {
+        TextContent(text: t, annotations: _) => {
+            if t != "hello hirsel" {
+                return Error(string.from("wrong echo text"))
+            }
+        },
+        _ => return Error(string.from("expected TextContent")),
+    }
+    // Call structured tool (verifies synthesized JSON text block when content omitted)
+    let struct_res = match client.call_tool(mut cl, "structured", None) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("call_tool(structured) failed")),
+    }
+    if list.len(struct_res.content) != 1 {
+        return Error(string.from("expected synthesized text block for structuredContent"))
+    }
+    match struct_res.content[0] {
+        TextContent(text: t, annotations: _) => {
+            if t != "{\"answer\":42}" {
+                return Error(string.from("wrong synthesized structuredContent text"))
+            }
+        },
+        _ => return Error(string.from("expected TextContent")),
+    }
+    // Disabled tool returns InvalidParams (-32602)
+    match client.call_tool(mut cl, "disabled_tool", None) {
+        Error(Protocol(perr)) => {
+            if perr.code != -32602 {
+                return Error(string.from("expected -32602 for disabled tool"))
+            }
+        },
+        _ => return Error(string.from("disabled tool must fail with ProtocolError")),
+    }
+    // Unknown tool returns InvalidParams (-32602)
+    match client.call_tool(mut cl, "does_not_exist", None) {
+        Error(Protocol(perr)) => {
+            if perr.code != -32602 {
+                return Error(string.from("expected -32602 for unknown tool"))
+            }
+        },
+        _ => return Error(string.from("unknown tool must fail with ProtocolError")),
+    }
+    // Resources list & read
+    let rl = match client.list_resources(mut cl, None) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("list_resources failed")),
+    }
+    if list.len(rl.resources) != 1 || rl.resources[0].uri != "file:///hello.txt" {
+        return Error(string.from("unexpected resources list"))
+    }
+    let rr = match client.read_resource(mut cl, "file:///hello.txt") {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("read_resource failed")),
+    }
+    match rr.contents[0] {
+        TextResource(uri: _, mime_type: _, text: t) => {
+            if t != "hello" {
+                return Error(string.from("wrong resource text"))
+            }
+        },
+        _ => return Error(string.from("expected TextResource")),
+    }
+    // Resource template list & read with extracted variables
+    let rtl = match client.list_resource_templates(mut cl, None) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("list_resource_templates failed")),
+    }
+    if list.len(rtl.resource_templates) != 1 {
+        return Error(string.from("expected 1 resource template"))
+    }
+    let trr = match client.read_resource(mut cl, "users://42/profile") {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("template read_resource failed")),
+    }
+    match trr.contents[0] {
+        TextResource(uri: _, mime_type: _, text: t) => {
+            if t != "{\"id\":\"42\"}" {
+                return Error(string.from("wrong templated resource text"))
+            }
+        },
+        _ => return Error(string.from("expected TextResource for template")),
+    }
+    // Missing resource returns ResourceNotFound (-32602 with data: { uri })
+    match client.read_resource(mut cl, "file:///nope.txt") {
+        Error(Protocol(perr)) => {
+            if perr.code != -32602 || !errors.is_resource_not_found(perr) {
+                return Error(string.from("expected ResourceNotFoundError (-32602)"))
+            }
+        },
+        _ => return Error(string.from("missing resource must fail")),
+    }
+    // Subscriptions
+    if let Error(_) = client.subscribe_resource(mut cl, "file:///hello.txt") {
+        return Error(string.from("subscribe_resource failed"))
+    }
+    if let Error(_) = client.unsubscribe_resource(mut cl, "file:///hello.txt") {
+        return Error(string.from("unsubscribe_resource failed"))
+    }
+    // Prompts list, get, and missing required argument
+    let pl = match client.list_prompts(mut cl, None) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("list_prompts failed")),
+    }
+    if list.len(pl.prompts) != 1 || pl.prompts[0].name != "summarize" {
+        return Error(string.from("unexpected prompts list"))
+    }
+    match client.get_prompt(mut cl, "summarize", None) {
+        Error(Protocol(perr)) => {
+            if perr.code != -32602 {
+                return Error(string.from("expected -32602 for missing required prompt arg"))
+            }
+        },
+        _ => return Error(string.from("missing required prompt arg must fail")),
+    }
+    let mut pargs: Map[String, String] = map.new()
+    map.insert(mut pargs, string.from("topic"), string.from("MCP"))
+    let gp = match client.get_prompt(mut cl, "summarize", Some(take pargs)) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("get_prompt failed")),
+    }
+    if list.len(gp.messages) != 1 {
+        return Error(string.from("expected 1 prompt message"))
+    }
+    // Completion
+    let comp = match client.complete(
+        mut cl,
+        types.CompleteParams(
+            target: PromptRef(name: string.from("summarize"), title: None),
+            argument_name: string.from("topic"),
+            argument_value: string.from("hir"),
+            context_arguments: None,
+        ),
+    ) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("complete failed")),
+    }
+    if list.len(comp.values) != 1 || comp.values[0] != "hirsel" {
+        return Error(string.from("unexpected completion values"))
+    }
+    // Logging setLevel
+    if let Error(_) = client.set_logging_level(mut cl, Warning) {
+        return Error(string.from("set_logging_level failed"))
+    }
+    client.close(mut cl)
+    let _ = task.join(take srv_task)
+    Ok(())
+}
+
+@test
+fn test_max_tool_input_elements_and_logging_levels() -> Result[(), String] {
+    let mut srv = build_demo_server()
+    // Build an arguments object with > 20 elements (max_tool_input_elements = 20)
+    let mut big_arr: List[json_value.JsonValue] = list.new()
+    let mut i: i64 = 0
+    while i < 25 {
+        list.push(mut big_arr, json_value.from_i64(i))
+        i += 1
+    }
+    let mut args: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set(mut args, "items", Array(take big_arr))
+    let params = types.call_tool_params_to_json(types.CallToolParams(
+        name: string.from("echo"),
+        arguments: Some(take args),
+    ))
+    let req: types.JsonRpcMessage = Request(types.JsonRpcRequest(
+        id: IntId(10),
+        method: string.from("tools/call"),
+        params: Some(take params),
+    ))
+    match server.handle_message(mut srv, req) {
+        Some(ErrorResponse(err)) => {
+            if err.error.code != -32602 {
+                return Error(string.from("expected -32602 for maxToolInputElements overflow"))
+            }
+        },
+        _ => return Error(string.from("expected ErrorResponse for maxToolInputElements")),
+    }
+    // Logging level filtering (RFC 5424)
+    let mut set_params: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut set_params, "level", "warning")
+    let set_req: types.JsonRpcMessage = Request(types.JsonRpcRequest(
+        id: IntId(11),
+        method: string.from("logging/setLevel"),
+        params: Some(take set_params),
+    ))
+    let _ = server.handle_message(mut srv, set_req)
+    if server.should_send_log(srv, Debug) || server.should_send_log(srv, Info) ||
+        server.should_send_log(srv, Notice) {
+        return Error(string.from("levels below warning should be filtered"))
+    }
+    if !server.should_send_log(srv, Warning) || !server.should_send_log(srv, ErrorLevel) ||
+        !server.should_send_log(srv, Emergency) {
+        return Error(string.from("warning and above should pass"))
+    }
+    // notifications/cancelled tracking
+    let cancel_msg = server.cancelled_notification(types.CancelledNotificationParams(
+        request_id: Some(IntId(77)),
+        reason: Some(string.from("user cancelled")),
+    ))
+    let _ = server.handle_message(mut srv, cancel_msg)
+    if !server.is_request_cancelled(srv, IntId(77)) {
+        return Error(string.from("expected request 77 to be marked cancelled"))
+    }
+    Ok(())
+}
+
+type BidirServerJob: send {
+    tr: transport.TransportChannel,
+}
+
+fn run_bidir_peer(take job: BidirServerJob) -> bool waits {
+    let BidirServerJob(tr: take tr) = take job
+    let mut srv = server.new(types.implementation("bidir-server", "1.0.0"))
+    // Handle initialize + initialized first
+    let Ok(take m1) = transport.receive(tr) else {
+        return false
+    }
+    if let Some(take r1) = server.handle_message(mut srv, m1) {
+        if transport.send(tr, take r1) != Ok(()) {
+            return false
+        }
+    }
+    let Ok(take m2) = transport.receive(tr) else {
+        return false
+    }
+    let _ = server.handle_message(mut srv, m2)
+    // Receive client ping, but BEFORE answering it, issue server->client roots/list, sampling, elicitation!
+    let Ok(take ping_req) = transport.receive(tr) else {
+        return false
+    }
+    // 1. Server -> Client roots/list
+    let roots_req: types.JsonRpcMessage = Request(types.JsonRpcRequest(
+        id: StrId(string.from("s-1")),
+        method: string.from("roots/list"),
+        params: None,
+    ))
+    if transport.send(tr, take roots_req) != Ok(()) {
+        return false
+    }
+    let Ok(ResultResponse(roots_res)) = transport.receive(tr) else {
+        return false
+    }
+    let Ok(parsed_roots) = types.list_roots_result_from_json(roots_res.result) else {
+        return false
+    }
+    if list.len(parsed_roots.roots) != 1 || parsed_roots.roots[0].uri != "file:///workspace" {
+        return false
+    }
+    // 2. Server -> Client sampling/createMessage
+    let mut msgs: List[types.SamplingMessage] = list.new()
+    list.push(mut msgs, types.SamplingMessage(role: User, content: types.text_content("hi")))
+    let samp_req: types.JsonRpcMessage = Request(types.JsonRpcRequest(
+        id: StrId(string.from("s-2")),
+        method: string.from("sampling/createMessage"),
+        params: Some(types.create_message_params_to_json(types.CreateMessageParams(
+            messages: take msgs,
+            max_tokens: 64,
+            system_prompt: None,
+            temperature: None,
+            stop_sequences: None,
+            model_preferences: None,
+        ))),
+    ))
+    if transport.send(tr, take samp_req) != Ok(()) {
+        return false
+    }
+    let Ok(ResultResponse(samp_res)) = transport.receive(tr) else {
+        return false
+    }
+    let Ok(parsed_samp) = types.create_message_result_from_json(samp_res.result) else {
+        return false
+    }
+    if parsed_samp.model != "mock-llm" {
+        return false
+    }
+    // 3. Server -> Client elicitation/create
+    let elicit_req: types.JsonRpcMessage = Request(types.JsonRpcRequest(
+        id: StrId(string.from("s-3")),
+        method: string.from("elicitation/create"),
+        params: Some(types.elicit_params_to_json(FormElicit(
+            message: string.from("Confirm?"),
+            requested_schema: types.empty_input_schema(),
+        ))),
+    ))
+    if transport.send(tr, take elicit_req) != Ok(()) {
+        return false
+    }
+    let Ok(ResultResponse(elicit_res)) = transport.receive(tr) else {
+        return false
+    }
+    let Ok(parsed_elicit) = types.elicit_result_from_json(elicit_res.result) else {
+        return false
+    }
+    if parsed_elicit.action != Accept {
+        return false
+    }
+    // Now answer client's ping!
+    if let Some(take ping_reply) = server.handle_message(mut srv, ping_req) {
+        let _ = transport.send(tr, take ping_reply)
+    }
+    transport.close(take tr)
+    true
+}
+
+@test
+fn test_bidirectional_roots_sampling_elicitation(tasks: Tasks) -> Result[(), String] waits {
+    let (take client_tr, take server_tr) = transport.in_memory_pair(64)
+    let peer = task.spawn(tasks, bytes 16777216, BidirServerJob(tr: take server_tr), run_bidir_peer)
+    let mut cl = client.new(types.implementation("bidir-client", "1.0.0"), client.default_options())
+    let mut roots: List[types.Root] = list.new()
+    list.push(
+        mut roots,
+        types.Root(uri: string.from("file:///workspace"), name: Some(string.from("ws"))),
+    )
+    client.set_roots(mut cl, take roots)
+    client.set_sampling_handler(
+        mut cl,
+        fn(_p: types.CreateMessageParams) -> Result[types.CreateMessageResult,
+            errors.ProtocolError] {
+            Ok(types.CreateMessageResult(
+                role: Assistant,
+                content: types.text_content("sampled reply"),
+                model: string.from("mock-llm"),
+                stop_reason: Some(string.from("endTurn")),
+            ))
+        },
+    )
+    client.set_elicitation_handler(
+        mut cl,
+        fn(_p: types.ElicitRequestParams) -> Result[types.ElicitResult, errors.ProtocolError] {
+            Ok(types.ElicitResult(action: Accept, content: None))
+        },
+    )
+    let _ = result.unwrap(client.connect_channel(mut cl, take client_tr))
+    if let Error(_) = client.ping(mut cl) {
+        return Error(string.from("ping failed during bidirectional exchange"))
+    }
+    client.close(mut cl)
+    let ok = result.unwrap(task.join(take peer))
+    if !ok {
+        return Error(string.from("bidirectional peer assertions failed"))
+    }
+    Ok(())
+}
+
+@test
+fn test_pagination_and_strict_capabilities(tasks: Tasks) -> Result[(), String] waits {
+    let mut opts = server.default_options()
+    opts.page_size = Some(2)
+    let mut srv = server.with_options(types.implementation("paged-srv", "1.0.0"), take opts)
+    let mut idx: u64 = 0
+    while idx < 5 {
+        let mut nm = string.from("tool_")
+        string.push_u64(mut nm, idx)
+        let _ = result.unwrap(server.register_tool(
+            mut srv,
+            types.Tool(
+                name: take nm,
+                title: None,
+                description: None,
+                input_schema: types.empty_input_schema(),
+                output_schema: None,
+                annotations: None,
+                icons: None,
+                meta: None,
+            ),
+            fn(_a: Map[String, json_value.JsonValue]) -> Result[types.CallToolResult,
+                errors.ProtocolError] {
+                Ok(types.call_tool_text("ok"))
+            },
+        ))
+        idx += 1
+    }
+    let (take client_tr, take server_tr) = transport.in_memory_pair(64)
+    let srv_task = task.spawn(tasks, bytes 16777216, ServerTaskJob(srv: take srv,
+        tr: take server_tr), run_server_job)
+    let mut copts = client.default_options()
+    copts.enforce_strict_capabilities = true
+    let mut cl = client.new(types.implementation("paged-client", "1.0.0"), take copts)
+    let _ = result.unwrap(client.connect_channel(mut cl, take client_tr))
+    // Single page has 2 tools and a nextCursor
+    let page1 = match client.list_tools(mut cl, None) {
+        Ok(take r) => take r,
+        Error(_) => return Error(string.from("page1 failed")),
+    }
+    if list.len(page1.tools) != 2 || page1.next_cursor != Some(string.from("2")) {
+        return Error(string.from("wrong page1 pagination"))
+    }
+    // Auto-pagination collects all 5 tools across 3 pages
+    let all = match client.list_all_tools(mut cl) {
+        Ok(take xs) => take xs,
+        Error(_) => return Error(string.from("list_all_tools failed")),
+    }
+    if list.len(all) != 5 {
+        return Error(string.from("expected 5 total tools"))
+    }
+    // Strict capabilities rejects prompts/list because server declared no prompts
+    match client.list_prompts(mut cl, None) {
+        Error(Sdk(serr)) => {
+            if serr.code != CapabilityNotSupported {
+                return Error(string.from("expected CapabilityNotSupported"))
+            }
+        },
+        _ => return Error(string.from("strict capabilities must reject undeclared prompts")),
+    }
+    client.close(mut cl)
+    let _ = task.join(take srv_task)
+    Ok(())
+}

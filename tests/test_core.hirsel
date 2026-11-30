@@ -1,0 +1,158 @@
+// Core JSON, constants, error classification, and JSON-RPC 2.0 schema tests.
+@test
+fn test_json_value_roundtrip() -> Result[(), String] {
+    let raw = "{\"a\":1,\"b\":true,\"c\":null,\"d\":\"hi\",\"e\":[1,2.5,-3]}"
+    let Ok(val) = json_value.parse(raw) else {
+        return Error(string.from("parse failed"))
+    }
+    let out = json_value.stringify(val)
+    let Ok(val2) = json_value.parse(out) else {
+        return Error(string.from("re-parse failed"))
+    }
+    if !json_value.equal(val, val2) {
+        return Error(string.from("values not equal"))
+    }
+    if json_value.count_elements_bounded(val, 100) != 8 {
+        return Error(string.from("expected 8 elements"))
+    }
+    Ok(())
+}
+
+@test
+fn test_protocol_eras_and_negotiation() -> Result[(), String] {
+    if constants.is_modern_protocol_version("2025-11-25") {
+        return Error(string.from("2025-11-25 must be legacy"))
+    }
+    if !constants.is_modern_protocol_version("2026-07-28") {
+        return Error(string.from("2026-07-28 must be modern"))
+    }
+    let mut mixed = constants.supported_protocol_versions()
+    list.push(mut mixed, string.from("2026-07-28"))
+    let legacy = constants.legacy_protocol_versions(mixed)
+    let modern = constants.modern_protocol_versions(mixed)
+    if list.len(legacy) != 5 || list.len(modern) != 1 {
+        return Error(string.from("unexpected era split"))
+    }
+    // Initialize must never negotiate a modern version; falls back to LATEST_PROTOCOL_VERSION
+    if constants.negotiate_legacy_version(mixed, "2026-07-28") != "2025-11-25" {
+        return Error(string.from("legacy negotiation leaked modern version"))
+    }
+    if constants.negotiate_legacy_version(mixed, "2025-03-26") != "2025-03-26" {
+        return Error(string.from("expected exact legacy match"))
+    }
+    if constants.negotiate_legacy_version(mixed, "1999-01-01") != "2025-11-25" {
+        return Error(string.from("expected fallback to latest legacy version"))
+    }
+    Ok(())
+}
+
+@test
+fn test_protocol_error_classification() -> Result[(), String] {
+    let err = errors.resource_not_found("file:///missing.txt")
+    if err.code != -32602 || !errors.is_resource_not_found(err) {
+        return Error(string.from("expected -32602 ResourceNotFound"))
+    }
+    // Legacy -32002 with extra keys still classifies as ResourceNotFound
+    let mut legacy_data: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut legacy_data, "uri", "file:///x")
+    json_value.obj_set_str(mut legacy_data, "extra", "yes")
+    let legacy_err = errors.from_wire_error(-32002, "Not found", Some(Object(take legacy_data)))
+    if !errors.is_resource_not_found(legacy_err) {
+        return Error(string.from("expected legacy -32002 ResourceNotFound"))
+    }
+    // -32602 with extra keys stays Generic
+    let mut non_rnf_data: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut non_rnf_data, "uri", "file:///x")
+    json_value.obj_set_str(mut non_rnf_data, "reason", "must be https")
+    let non_rnf = errors.from_wire_error(-32602, "Bad uri", Some(Object(take non_rnf_data)))
+    if errors.is_resource_not_found(non_rnf) {
+        return Error(string.from("expected -32602 with extra keys to stay Generic"))
+    }
+    // UnsupportedProtocolVersion (-32022)
+    let upv = errors.unsupported_protocol_version("2099-01-01",
+        constants.supported_protocol_versions())
+    match upv.detail {
+        UnsupportedProtocolVersionDetail(requested: req, supported: sup) => {
+            if req != "2099-01-01" || list.len(sup) != 5 {
+                return Error(string.from("wrong UnsupportedProtocolVersionDetail"))
+            }
+        },
+        _ => return Error(string.from("expected UnsupportedProtocolVersionDetail")),
+    }
+    // UrlElicitationRequired (-32042)
+    let mut elicit_list: List[json_value.JsonValue] = list.new()
+    list.push(mut elicit_list, json_value.empty_object())
+    let uer = errors.url_elicitation_required(take elicit_list, "Auth needed")
+    match uer.detail {
+        UrlElicitationRequiredDetail(elicitations: es) => {
+            if list.len(es) != 1 {
+                return Error(string.from("expected 1 elicitation"))
+            }
+        },
+        _ => return Error(string.from("expected UrlElicitationRequiredDetail")),
+    }
+    Ok(())
+}
+
+@test
+fn test_jsonrpc_strict_schema_validation() -> Result[(), String] {
+    // Valid request with int ID
+    let Ok(m1) = types.decode_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}") else {
+        return Error(string.from("valid int-id request rejected"))
+    }
+    if !types.is_request(m1) {
+        return Error(string.from("expected Request"))
+    }
+    // Valid request with string ID
+    let Ok(_) = types.decode_message(
+        "{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"ping\"}") else {
+        return Error(string.from("valid str-id request rejected"))
+    }
+    // Valid notification
+    let Ok(m2) = types.decode_message(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") else {
+        return Error(string.from("valid notification rejected"))
+    }
+    if !types.is_notification(m2) {
+        return Error(string.from("expected Notification"))
+    }
+    // Valid result response
+    let Ok(m3) = types.decode_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}") else {
+        return Error(string.from("valid result response rejected"))
+    }
+    if !types.is_response(m3) {
+        return Error(string.from("expected ResultResponse"))
+    }
+    // Valid error response (with null id)
+    let Ok(m4) = types.decode_message(
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"bad\"}}",
+    ) else {
+        return Error(string.from("valid error response rejected"))
+    }
+    if !types.is_response(m4) {
+        return Error(string.from("expected ErrorResponse"))
+    }
+    // Reject wrong jsonrpc version
+    if let Ok(_) = types.decode_message("{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}") {
+        return Error(string.from("must reject jsonrpc 1.0"))
+    }
+    // Reject float ID
+    if let Ok(_) = types.decode_message("{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}") {
+        return Error(string.from("must reject float id"))
+    }
+    // Reject unknown top-level key (strict schema)
+    if let Ok(_) = types.decode_message(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"extra\":true}") {
+        return Error(string.from("must reject unknown top-level key"))
+    }
+    // Reject array params
+    if let Ok(_) = types.decode_message(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":[]}") {
+        return Error(string.from("must reject array params"))
+    }
+    // Reject non-object result
+    if let Ok(_) = types.decode_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"ok\"}") {
+        return Error(string.from("must reject non-object result"))
+    }
+    Ok(())
+}

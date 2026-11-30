@@ -1,0 +1,2965 @@
+// Complete MCP specification types and JSON-RPC 2.0 wire codecs.
+// Matches @modelcontextprotocol/core schemas.ts for both legacy (2024-10-07..2025-11-25)
+// and modern (2026-07-28) protocol revisions.
+// ============================================================================
+// JSON-RPC 2.0 Base Types
+// ============================================================================
+pub type RequestId: key + send = IntId(i64) | StrId(String)
+
+pub type ProgressToken: key + send = IntToken(i64) | StrToken(String)
+
+pub type JsonRpcRequest: send {
+    id: RequestId,
+    method: String,
+    params: Option[Map[String, json_value.JsonValue]],
+}
+
+pub type JsonRpcNotification: send {
+    method: String,
+    params: Option[Map[String, json_value.JsonValue]],
+}
+
+pub type JsonRpcResultResponse: send {
+    id: RequestId,
+    result: Map[String, json_value.JsonValue],
+}
+
+pub type JsonRpcErrorObject: send {
+    code: i64,
+    message: String,
+    data: Option[json_value.JsonValue],
+}
+
+pub type JsonRpcErrorResponse: send {
+    id: Option[RequestId],
+    error: JsonRpcErrorObject,
+}
+
+pub type JsonRpcMessage: send = Request(JsonRpcRequest) | Notification(JsonRpcNotification)
+    | ResultResponse(JsonRpcResultResponse) | ErrorResponse(JsonRpcErrorResponse)
+
+pub type WireDecodeError: send = InvalidJson(String) | InvalidSchema(String)
+
+pub fn clone_request_id(id: RequestId) -> RequestId {
+    match id {
+        IntId(n) => IntId(n),
+        StrId(s) => StrId(string.from(s)),
+    }
+}
+
+pub fn request_id_to_string(id: RequestId) -> String {
+    match id {
+        IntId(n) => {
+            let mut s = string.new()
+            string.push_i64(mut s, n)
+            take s
+        },
+        StrId(s) => string.from(s),
+    }
+}
+
+pub fn request_id_to_json(id: RequestId) -> json_value.JsonValue {
+    match id {
+        IntId(n) => json_value.from_i64(n),
+        StrId(s) => json_value.from_str(s),
+    }
+}
+
+pub fn request_id_from_json(v: json_value.JsonValue) -> Result[RequestId, WireDecodeError] {
+    match v {
+        Str(s) => Ok(StrId(string.from(s))),
+        Number(_) => {
+            match json_value.as_i64(v) {
+                Some(n) => Ok(IntId(n)),
+                None => Error(InvalidSchema(string.from("RequestId number must be an integer"))),
+            }
+        },
+        _ => Error(InvalidSchema(string.from("RequestId must be a string or integer"))),
+    }
+}
+
+pub fn progress_token_to_json(tok: ProgressToken) -> json_value.JsonValue {
+    match tok {
+        IntToken(n) => json_value.from_i64(n),
+        StrToken(s) => json_value.from_str(s),
+    }
+}
+
+pub fn progress_token_from_json(v: json_value.JsonValue) -> Result[ProgressToken, WireDecodeError] {
+    match v {
+        Str(s) => Ok(StrToken(string.from(s))),
+        Number(_) => {
+            match json_value.as_i64(v) {
+                Some(n) => Ok(IntToken(n)),
+                None => {
+                    Error(InvalidSchema(string.from("ProgressToken number must be an integer")))
+                },
+            }
+        },
+        _ => Error(InvalidSchema(string.from("ProgressToken must be a string or integer"))),
+    }
+}
+
+pub fn clone_message(msg: JsonRpcMessage) -> JsonRpcMessage {
+    match msg {
+        Request(r) => {
+            let params = match r.params {
+                Some(p) => Some(json_value.clone_object(p)),
+                None => None,
+            }
+            Request(JsonRpcRequest(
+                id: clone_request_id(r.id),
+                method: string.from(r.method),
+                params: take params,
+            ))
+        },
+        Notification(n) => {
+            let params = match n.params {
+                Some(p) => Some(json_value.clone_object(p)),
+                None => None,
+            }
+            Notification(JsonRpcNotification(
+                method: string.from(n.method),
+                params: take params,
+            ))
+        },
+        ResultResponse(res) => {
+            ResultResponse(JsonRpcResultResponse(
+                id: clone_request_id(res.id),
+                result: json_value.clone_object(res.result),
+            ))
+        },
+        ErrorResponse(err) => {
+            let id = match err.id {
+                Some(rid) => Some(clone_request_id(rid)),
+                None => None,
+            }
+            let data = match err.error.data {
+                Some(d) => Some(json_value.clone_value(d)),
+                None => None,
+            }
+            ErrorResponse(JsonRpcErrorResponse(
+                id: take id,
+                error: JsonRpcErrorObject(
+                    code: err.error.code,
+                    message: string.from(err.error.message),
+                    data: take data,
+                ),
+            ))
+        },
+    }
+}
+
+pub fn is_request(msg: JsonRpcMessage) -> bool {
+    match msg {
+        Request(_) => true,
+        _ => false,
+    }
+}
+
+pub fn is_notification(msg: JsonRpcMessage) -> bool {
+    match msg {
+        Notification(_) => true,
+        _ => false,
+    }
+}
+
+pub fn is_response(msg: JsonRpcMessage) -> bool {
+    match msg {
+        ResultResponse(_) => true,
+        ErrorResponse(_) => true,
+        _ => false,
+    }
+}
+
+pub fn is_initialize_request(msg: JsonRpcMessage) -> bool {
+    match msg {
+        Request(r) => {
+            if r.method != "initialize" {
+                return false
+            }
+            match r.params {
+                Some(p) => {
+                    match initialize_params_from_json(p) {
+                        Ok(_) => true,
+                        Error(_) => false,
+                    }
+                },
+                None => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+pub fn message_to_json(msg: JsonRpcMessage) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "jsonrpc", constants.JSONRPC_VERSION)
+    match msg {
+        Request(r) => {
+            json_value.obj_set(mut obj, "id", request_id_to_json(r.id))
+            json_value.obj_set_str(mut obj, "method", r.method)
+            if let Some(p) = r.params {
+                json_value.obj_set(mut obj, "params", Object(json_value.clone_object(p)))
+            }
+        },
+        Notification(n) => {
+            json_value.obj_set_str(mut obj, "method", n.method)
+            if let Some(p) = n.params {
+                json_value.obj_set(mut obj, "params", Object(json_value.clone_object(p)))
+            }
+        },
+        ResultResponse(res) => {
+            json_value.obj_set(mut obj, "id", request_id_to_json(res.id))
+            json_value.obj_set(mut obj, "result", Object(json_value.clone_object(res.result)))
+        },
+        ErrorResponse(err) => {
+            if let Some(rid) = err.id {
+                json_value.obj_set(mut obj, "id", request_id_to_json(rid))
+            }
+            let mut eobj: Map[String, json_value.JsonValue] = map.new()
+            json_value.obj_set_i64(mut eobj, "code", err.error.code)
+            json_value.obj_set_str(mut eobj, "message", err.error.message)
+            if let Some(d) = err.error.data {
+                json_value.obj_set(mut eobj, "data", json_value.clone_value(d))
+            }
+            json_value.obj_set(mut obj, "error", Object(take eobj))
+        },
+    }
+    Object(take obj)
+}
+
+pub fn encode_message(msg: JsonRpcMessage) -> String {
+    json_value.stringify(message_to_json(msg))
+}
+
+pub fn decode_message_value(v: json_value.JsonValue) -> Result[JsonRpcMessage, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("JSON-RPC message must be a JSON object")))
+    }
+    let Some(ver) = json_value.obj_get_str(obj, "jsonrpc") else {
+        return Error(InvalidSchema(string.from("Missing or invalid jsonrpc field")))
+    }
+    if ver != constants.JSONRPC_VERSION {
+        return Error(InvalidSchema(string.from("jsonrpc must be \"2.0\"")))
+    }
+    let has_method = map.contains(obj, "method")
+    let has_result = map.contains(obj, "result")
+    let has_error = map.contains(obj, "error")
+    let has_id = map.contains(obj, "id")
+    if has_method {
+        if has_result || has_error {
+            return Error(InvalidSchema(string.from(
+                "Message cannot have both method and result/error")))
+        }
+        // Strict key check: only jsonrpc, id (for request), method, params allowed.
+        for (k, _) in obj {
+            if k != "jsonrpc" && k != "id" && k != "method" && k != "params" {
+                return Error(InvalidSchema(string.from(
+                    "Unknown field in JSON-RPC request/notification")))
+            }
+        }
+        let Some(method) = json_value.obj_get_str(obj, "method") else {
+            return Error(InvalidSchema(string.from("method must be a string")))
+        }
+        let params: Option[Map[String, json_value.JsonValue]] = match map.get(obj, "params") {
+            None => None,
+            Some(pv) => {
+                match json_value.as_object(pv) {
+                    Some(pm) => Some(json_value.clone_object(pm)),
+                    None => {
+                        return Error(InvalidSchema(string.from("params must be an object")))
+                    },
+                }
+            },
+        }
+        if has_id {
+            let Some(id_val) = map.get(obj, "id") else {
+                return Error(InvalidSchema(string.from("missing id")))
+            }
+            let id = request_id_from_json(id_val)?
+            return Ok(Request(JsonRpcRequest(
+                id: take id,
+                method: take method,
+                params: take params,
+            )))
+        } else {
+            return Ok(Notification(JsonRpcNotification(
+                method: take method,
+                params: take params,
+            )))
+        }
+    }
+    if has_result {
+        if has_error || !has_id {
+            return Error(InvalidSchema(string.from(
+                "Result response requires id and must not have error")))
+        }
+        for (k, _) in obj {
+            if k != "jsonrpc" && k != "id" && k != "result" {
+                return Error(InvalidSchema(string.from(
+                    "Unknown field in JSON-RPC result response")))
+            }
+        }
+        let Some(id_val) = map.get(obj, "id") else {
+            return Error(InvalidSchema(string.from("missing id")))
+        }
+        let id = request_id_from_json(id_val)?
+        let Some(res_val) = map.get(obj, "result") else {
+            return Error(InvalidSchema(string.from("missing result")))
+        }
+        let Some(res_obj) = json_value.as_object(res_val) else {
+            return Error(InvalidSchema(string.from("result must be an object")))
+        }
+        return Ok(ResultResponse(JsonRpcResultResponse(
+            id: take id,
+            result: json_value.clone_object(res_obj),
+        )))
+    }
+    if has_error {
+        for (k, _) in obj {
+            if k != "jsonrpc" && k != "id" && k != "error" {
+                return Error(InvalidSchema(string.from("Unknown field in JSON-RPC error response")))
+            }
+        }
+        let opt_id: Option[RequestId] = match map.get(obj, "id") {
+            None => None,
+            Some(id_val) => {
+                if json_value.is_null(id_val) {
+                    None
+                } else {
+                    Some(request_id_from_json(id_val)?)
+                }
+            },
+        }
+        let Some(err_val) = map.get(obj, "error") else {
+            return Error(InvalidSchema(string.from("missing error")))
+        }
+        let Some(err_obj) = json_value.as_object(err_val) else {
+            return Error(InvalidSchema(string.from("error must be an object")))
+        }
+        let Some(code) = json_value.obj_get_i64(err_obj, "code") else {
+            return Error(InvalidSchema(string.from("error.code must be an integer")))
+        }
+        let Some(message) = json_value.obj_get_str(err_obj, "message") else {
+            return Error(InvalidSchema(string.from("error.message must be a string")))
+        }
+        let data = match map.get(err_obj, "data") {
+            Some(d) => Some(json_value.clone_value(d)),
+            None => None,
+        }
+        return Ok(ErrorResponse(JsonRpcErrorResponse(
+            id: take opt_id,
+            error: JsonRpcErrorObject(code: code, message: take message, data: take data),
+        )))
+    }
+    Error(InvalidSchema(string.from("JSON-RPC message must contain method, result, or error")))
+}
+
+pub fn decode_message(raw: String) -> Result[JsonRpcMessage, WireDecodeError] {
+    let val = match json_value.parse(raw) {
+        Ok(take v) => take v,
+        Error(_) => return Error(InvalidJson(string.from("Invalid JSON syntax"))),
+    }
+    decode_message_value(val)
+}
+
+pub fn make_error_response(id: Option[RequestId], err: errors.ProtocolError) -> JsonRpcMessage {
+    let cloned_id = match id {
+        Some(rid) => Some(clone_request_id(rid)),
+        None => None,
+    }
+    let cloned_data = match err.data {
+        Some(d) => Some(json_value.clone_value(d)),
+        None => None,
+    }
+    ErrorResponse(JsonRpcErrorResponse(
+        id: take cloned_id,
+        error: JsonRpcErrorObject(
+            code: err.code,
+            message: string.from(err.message),
+            data: take cloned_data,
+        ),
+    ))
+}
+
+// ============================================================================
+// Implementation, Icons, Capabilities, Lifecycle
+// ============================================================================
+pub type Icon: send {
+    src: String,
+    mime_type: Option[String],
+    sizes: Option[List[String]],
+    theme: Option[String],
+}
+
+pub fn icon_to_json(ic: Icon) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "src", ic.src)
+    if let Some(mt) = ic.mime_type {
+        json_value.obj_set_str(mut obj, "mimeType", mt)
+    }
+    if let Some(sizes) = ic.sizes {
+        let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(sizes))
+        for s in sizes {
+            list.push(mut arr, json_value.from_str(s))
+        }
+        json_value.obj_set(mut obj, "sizes", Array(take arr))
+    }
+    if let Some(th) = ic.theme {
+        json_value.obj_set_str(mut obj, "theme", th)
+    }
+    Object(take obj)
+}
+
+pub fn icon_from_json(v: json_value.JsonValue) -> Result[Icon, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("Icon must be an object")))
+    }
+    let Some(src) = json_value.obj_get_str(obj, "src") else {
+        return Error(InvalidSchema(string.from("Icon.src must be a string")))
+    }
+    let mime_type = json_value.obj_get_str(obj, "mimeType")
+    let sizes: Option[List[String]] = match map.get(obj, "sizes") {
+        None => None,
+        Some(sv) => {
+            let Some(arr) = json_value.as_array(sv) else {
+                return Error(InvalidSchema(string.from("Icon.sizes must be an array")))
+            }
+            let mut out: List[String] = list.with_capacity(list.len(arr))
+            for item in arr {
+                let Some(s) = json_value.as_str(item) else {
+                    return Error(InvalidSchema(string.from("Icon.sizes item must be string")))
+                }
+                list.push(mut out, string.from(s))
+            }
+            Some(take out)
+        },
+    }
+    let theme = json_value.obj_get_str(obj, "theme")
+    Ok(Icon(
+        src: take src,
+        mime_type: take mime_type,
+        sizes: take sizes,
+        theme: take theme,
+    ))
+}
+
+pub fn clone_icons(icons: Option[List[Icon]]) -> Option[List[Icon]] {
+    let Some(xs) = view icons else {
+        return None
+    }
+    let mut out: List[Icon] = list.with_capacity(list.len(xs))
+    for ic in xs {
+        let mt = match ic.mime_type {
+            Some(s) => Some(string.from(s)),
+            None => None,
+        }
+        let sz = match ic.sizes {
+            Some(l) => Some(json_value.clone_string_list(l)),
+            None => None,
+        }
+        let th = match ic.theme {
+            Some(s) => Some(string.from(s)),
+            None => None,
+        }
+        list.push(
+            mut out,
+            Icon(src: string.from(ic.src), mime_type: take mt, sizes: take sz, theme: take th),
+        )
+    }
+    Some(take out)
+}
+
+pub type Implementation: send {
+    name: String,
+    version: String,
+    title: Option[String],
+    description: Option[String],
+    website_url: Option[String],
+    icons: Option[List[Icon]],
+}
+
+pub fn implementation(name: String, version: String) -> Implementation {
+    Implementation(
+        name: string.from(name),
+        version: string.from(version),
+        title: None,
+        description: None,
+        website_url: None,
+        icons: None,
+    )
+}
+
+pub fn clone_implementation(info: Implementation) -> Implementation {
+    let title = match info.title {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let description = match info.description {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let website_url = match info.website_url {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    Implementation(
+        name: string.from(info.name),
+        version: string.from(info.version),
+        title: take title,
+        description: take description,
+        website_url: take website_url,
+        icons: clone_icons(info.icons),
+    )
+}
+
+pub fn implementation_to_json(info: Implementation) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "name", info.name)
+    json_value.obj_set_str(mut obj, "version", info.version)
+    if let Some(t) = info.title {
+        json_value.obj_set_str(mut obj, "title", t)
+    }
+    if let Some(d) = info.description {
+        json_value.obj_set_str(mut obj, "description", d)
+    }
+    if let Some(u) = info.website_url {
+        json_value.obj_set_str(mut obj, "websiteUrl", u)
+    }
+    if let Some(icons) = info.icons {
+        let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(icons))
+        for ic in icons {
+            list.push(mut arr, icon_to_json(ic))
+        }
+        json_value.obj_set(mut obj, "icons", Array(take arr))
+    }
+    Object(take obj)
+}
+
+pub fn implementation_from_json(v: json_value.JsonValue) -> Result[Implementation,
+    WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("Implementation must be an object")))
+    }
+    let Some(name) = json_value.obj_get_str(obj, "name") else {
+        return Error(InvalidSchema(string.from("Implementation.name must be a string")))
+    }
+    let Some(version) = json_value.obj_get_str(obj, "version") else {
+        return Error(InvalidSchema(string.from("Implementation.version must be a string")))
+    }
+    let title = json_value.obj_get_str(obj, "title")
+    let description = json_value.obj_get_str(obj, "description")
+    let website_url = json_value.obj_get_str(obj, "websiteUrl")
+    let icons: Option[List[Icon]] = match map.get(obj, "icons") {
+        None => None,
+        Some(iv) => {
+            let Some(arr) = json_value.as_array(iv) else {
+                return Error(InvalidSchema(string.from("Implementation.icons must be an array")))
+            }
+            let mut out: List[Icon] = list.with_capacity(list.len(arr))
+            for item in arr {
+                list.push(mut out, icon_from_json(item)?)
+            }
+            Some(take out)
+        },
+    }
+    Ok(Implementation(
+        name: take name,
+        version: take version,
+        title: take title,
+        description: take description,
+        website_url: take website_url,
+        icons: take icons,
+    ))
+}
+
+pub type ListChangedCapability: key + send {
+    list_changed: Option[bool],
+}
+
+pub type ResourcesCapability: key + send {
+    subscribe: Option[bool],
+    list_changed: Option[bool],
+}
+
+pub type ElicitationCapability: key + send {
+    form: bool,
+    url: bool,
+}
+
+pub type ClientCapabilities: send {
+    roots: Option[ListChangedCapability],
+    sampling: Option[Map[String, json_value.JsonValue]],
+    elicitation: Option[ElicitationCapability],
+    experimental: Option[Map[String, json_value.JsonValue]],
+    extensions: Option[Map[String, json_value.JsonValue]],
+}
+
+pub fn empty_client_capabilities() -> ClientCapabilities {
+    ClientCapabilities(
+        roots: None,
+        sampling: None,
+        elicitation: None,
+        experimental: None,
+        extensions: None,
+    )
+}
+
+pub fn clone_client_capabilities(c: ClientCapabilities) -> ClientCapabilities {
+    let roots = match c.roots {
+        Some(r) => Some(ListChangedCapability(list_changed: r.list_changed)),
+        None => None,
+    }
+    let sampling = match c.sampling {
+        Some(m) => Some(json_value.clone_object(m)),
+        None => None,
+    }
+    let elicitation = match c.elicitation {
+        Some(e) => Some(ElicitationCapability(form: e.form, url: e.url)),
+        None => None,
+    }
+    let experimental = match c.experimental {
+        Some(m) => Some(json_value.clone_object(m)),
+        None => None,
+    }
+    let extensions = match c.extensions {
+        Some(m) => Some(json_value.clone_object(m)),
+        None => None,
+    }
+    ClientCapabilities(
+        roots: take roots,
+        sampling: take sampling,
+        elicitation: take elicitation,
+        experimental: take experimental,
+        extensions: take extensions,
+    )
+}
+
+pub fn client_capabilities_to_json(c: ClientCapabilities) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    if let Some(roots) = c.roots {
+        let mut r: Map[String, json_value.JsonValue] = map.new()
+        if let Some(lc) = roots.list_changed {
+            json_value.obj_set_bool(mut r, "listChanged", lc)
+        }
+        json_value.obj_set(mut obj, "roots", Object(take r))
+    }
+    if let Some(sampling) = c.sampling {
+        json_value.obj_set(mut obj, "sampling", Object(json_value.clone_object(sampling)))
+    }
+    if let Some(elicit) = c.elicitation {
+        let mut e: Map[String, json_value.JsonValue] = map.new()
+        if elicit.form {
+            json_value.obj_set(mut e, "form", json_value.empty_object())
+        }
+        if elicit.url {
+            json_value.obj_set(mut e, "url", json_value.empty_object())
+        }
+        json_value.obj_set(mut obj, "elicitation", Object(take e))
+    }
+    if let Some(exp) = c.experimental {
+        json_value.obj_set(mut obj, "experimental", Object(json_value.clone_object(exp)))
+    }
+    if let Some(ext) = c.extensions {
+        json_value.obj_set(mut obj, "extensions", Object(json_value.clone_object(ext)))
+    }
+    Object(take obj)
+}
+
+pub fn client_capabilities_from_json(
+    v: json_value.JsonValue,
+) -> Result[ClientCapabilities, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("ClientCapabilities must be an object")))
+    }
+    let roots: Option[ListChangedCapability] = match map.get(obj, "roots") {
+        None => None,
+        Some(rv) => {
+            let Some(ro) = json_value.as_object(rv) else {
+                return Error(InvalidSchema(string.from("capabilities.roots must be an object")))
+            }
+            Some(ListChangedCapability(list_changed: json_value.obj_get_bool(ro, "listChanged")))
+        },
+    }
+    let sampling: Option[Map[String, json_value.JsonValue]] = match map.get(obj, "sampling") {
+        None => None,
+        Some(sv) => {
+            let Some(so) = json_value.as_object(sv) else {
+                return Error(InvalidSchema(string.from("capabilities.sampling must be an object")))
+            }
+            Some(json_value.clone_object(so))
+        },
+    }
+    let elicitation: Option[ElicitationCapability] = match map.get(obj, "elicitation") {
+        None => None,
+        Some(ev) => {
+            let Some(eo) = json_value.as_object(ev) else {
+                return Error(InvalidSchema(string.from(
+                    "capabilities.elicitation must be an object")))
+            }
+            // Per spec: empty elicitation object `{}` implies form support for backwards compatibility
+            let has_form = map.contains(eo, "form")
+            let has_url = map.contains(eo, "url")
+            let form = if !has_form && !has_url {
+                true
+            } else {
+                has_form
+            }
+            Some(ElicitationCapability(form: form, url: has_url))
+        },
+    }
+    let experimental: Option[Map[String, json_value.JsonValue]] = match map.get(obj,
+        "experimental") {
+        None => None,
+        Some(ev) => {
+            let Some(eo) = json_value.as_object(ev) else {
+                return Error(InvalidSchema(string.from(
+                    "capabilities.experimental must be an object")))
+            }
+            Some(json_value.clone_object(eo))
+        },
+    }
+    let extensions: Option[Map[String, json_value.JsonValue]] = match map.get(obj, "extensions") {
+        None => None,
+        Some(ev) => {
+            let Some(eo) = json_value.as_object(ev) else {
+                return Error(InvalidSchema(string.from(
+                    "capabilities.extensions must be an object")))
+            }
+            Some(json_value.clone_object(eo))
+        },
+    }
+    Ok(ClientCapabilities(
+        roots: take roots,
+        sampling: take sampling,
+        elicitation: take elicitation,
+        experimental: take experimental,
+        extensions: take extensions,
+    ))
+}
+
+pub type ServerCapabilities: send {
+    tools: Option[ListChangedCapability],
+    resources: Option[ResourcesCapability],
+    prompts: Option[ListChangedCapability],
+    logging: bool,
+    completions: bool,
+    experimental: Option[Map[String, json_value.JsonValue]],
+    extensions: Option[Map[String, json_value.JsonValue]],
+}
+
+pub fn empty_server_capabilities() -> ServerCapabilities {
+    ServerCapabilities(
+        tools: None,
+        resources: None,
+        prompts: None,
+        logging: false,
+        completions: false,
+        experimental: None,
+        extensions: None,
+    )
+}
+
+pub fn clone_server_capabilities(c: ServerCapabilities) -> ServerCapabilities {
+    let tools = match c.tools {
+        Some(t) => Some(ListChangedCapability(list_changed: t.list_changed)),
+        None => None,
+    }
+    let resources = match c.resources {
+        Some(r) => {
+            Some(ResourcesCapability(subscribe: r.subscribe, list_changed: r.list_changed))
+        },
+        None => None,
+    }
+    let prompts = match c.prompts {
+        Some(p) => Some(ListChangedCapability(list_changed: p.list_changed)),
+        None => None,
+    }
+    let experimental = match c.experimental {
+        Some(m) => Some(json_value.clone_object(m)),
+        None => None,
+    }
+    let extensions = match c.extensions {
+        Some(m) => Some(json_value.clone_object(m)),
+        None => None,
+    }
+    ServerCapabilities(
+        tools: take tools,
+        resources: take resources,
+        prompts: take prompts,
+        logging: c.logging,
+        completions: c.completions,
+        experimental: take experimental,
+        extensions: take extensions,
+    )
+}
+
+pub fn server_capabilities_to_json(c: ServerCapabilities) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    if let Some(tools) = c.tools {
+        let mut t: Map[String, json_value.JsonValue] = map.new()
+        if let Some(lc) = tools.list_changed {
+            json_value.obj_set_bool(mut t, "listChanged", lc)
+        }
+        json_value.obj_set(mut obj, "tools", Object(take t))
+    }
+    if let Some(resources) = c.resources {
+        let mut r: Map[String, json_value.JsonValue] = map.new()
+        if let Some(sub) = resources.subscribe {
+            json_value.obj_set_bool(mut r, "subscribe", sub)
+        }
+        if let Some(lc) = resources.list_changed {
+            json_value.obj_set_bool(mut r, "listChanged", lc)
+        }
+        json_value.obj_set(mut obj, "resources", Object(take r))
+    }
+    if let Some(prompts) = c.prompts {
+        let mut p: Map[String, json_value.JsonValue] = map.new()
+        if let Some(lc) = prompts.list_changed {
+            json_value.obj_set_bool(mut p, "listChanged", lc)
+        }
+        json_value.obj_set(mut obj, "prompts", Object(take p))
+    }
+    if c.logging {
+        json_value.obj_set(mut obj, "logging", json_value.empty_object())
+    }
+    if c.completions {
+        json_value.obj_set(mut obj, "completions", json_value.empty_object())
+    }
+    if let Some(exp) = c.experimental {
+        json_value.obj_set(mut obj, "experimental", Object(json_value.clone_object(exp)))
+    }
+    if let Some(ext) = c.extensions {
+        json_value.obj_set(mut obj, "extensions", Object(json_value.clone_object(ext)))
+    }
+    Object(take obj)
+}
+
+pub fn server_capabilities_from_json(
+    v: json_value.JsonValue,
+) -> Result[ServerCapabilities, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("ServerCapabilities must be an object")))
+    }
+    let tools: Option[ListChangedCapability] = match map.get(obj, "tools") {
+        None => None,
+        Some(tv) => {
+            let Some(to) = json_value.as_object(tv) else {
+                return Error(InvalidSchema(string.from("capabilities.tools must be an object")))
+            }
+            Some(ListChangedCapability(list_changed: json_value.obj_get_bool(to, "listChanged")))
+        },
+    }
+    let resources: Option[ResourcesCapability] = match map.get(obj, "resources") {
+        None => None,
+        Some(rv) => {
+            let Some(ro) = json_value.as_object(rv) else {
+                return Error(InvalidSchema(string.from("capabilities.resources must be an object")))
+            }
+            Some(ResourcesCapability(
+                subscribe: json_value.obj_get_bool(ro, "subscribe"),
+                list_changed: json_value.obj_get_bool(ro, "listChanged"),
+            ))
+        },
+    }
+    let prompts: Option[ListChangedCapability] = match map.get(obj, "prompts") {
+        None => None,
+        Some(pv) => {
+            let Some(po) = json_value.as_object(pv) else {
+                return Error(InvalidSchema(string.from("capabilities.prompts must be an object")))
+            }
+            Some(ListChangedCapability(list_changed: json_value.obj_get_bool(po, "listChanged")))
+        },
+    }
+    let logging = map.contains(obj, "logging")
+    let completions = map.contains(obj, "completions")
+    let experimental: Option[Map[String, json_value.JsonValue]] = match map.get(obj,
+        "experimental") {
+        None => None,
+        Some(ev) => {
+            let Some(eo) = json_value.as_object(ev) else {
+                return Error(InvalidSchema(string.from(
+                    "capabilities.experimental must be an object")))
+            }
+            Some(json_value.clone_object(eo))
+        },
+    }
+    let extensions: Option[Map[String, json_value.JsonValue]] = match map.get(obj, "extensions") {
+        None => None,
+        Some(ev) => {
+            let Some(eo) = json_value.as_object(ev) else {
+                return Error(InvalidSchema(string.from(
+                    "capabilities.extensions must be an object")))
+            }
+            Some(json_value.clone_object(eo))
+        },
+    }
+    Ok(ServerCapabilities(
+        tools: take tools,
+        resources: take resources,
+        prompts: take prompts,
+        logging: logging,
+        completions: completions,
+        experimental: take experimental,
+        extensions: take extensions,
+    ))
+}
+
+pub type InitializeRequestParams: send {
+    protocol_version: String,
+    capabilities: ClientCapabilities,
+    client_info: Implementation,
+}
+
+pub fn initialize_params_to_json(
+    p: InitializeRequestParams,
+) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "protocolVersion", p.protocol_version)
+    json_value.obj_set(mut obj, "capabilities", client_capabilities_to_json(p.capabilities))
+    json_value.obj_set(mut obj, "clientInfo", implementation_to_json(p.client_info))
+    take obj
+}
+
+pub fn initialize_params_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[InitializeRequestParams, WireDecodeError] {
+    let Some(pv) = json_value.obj_get_str(obj, "protocolVersion") else {
+        return Error(InvalidSchema(string.from("initialize.protocolVersion must be a string")))
+    }
+    let Some(caps_val) = map.get(obj, "capabilities") else {
+        return Error(InvalidSchema(string.from("initialize.capabilities is required")))
+    }
+    let caps = client_capabilities_from_json(caps_val)?
+    let Some(ci_val) = map.get(obj, "clientInfo") else {
+        return Error(InvalidSchema(string.from("initialize.clientInfo is required")))
+    }
+    let ci = implementation_from_json(ci_val)?
+    Ok(InitializeRequestParams(
+        protocol_version: take pv,
+        capabilities: take caps,
+        client_info: take ci,
+    ))
+}
+
+pub type InitializeResult: send {
+    protocol_version: String,
+    capabilities: ServerCapabilities,
+    server_info: Implementation,
+    instructions: Option[String],
+}
+
+pub fn initialize_result_to_json(r: InitializeResult) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "protocolVersion", r.protocol_version)
+    json_value.obj_set(mut obj, "capabilities", server_capabilities_to_json(r.capabilities))
+    json_value.obj_set(mut obj, "serverInfo", implementation_to_json(r.server_info))
+    if let Some(inst) = r.instructions {
+        json_value.obj_set_str(mut obj, "instructions", inst)
+    }
+    take obj
+}
+
+pub fn initialize_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[InitializeResult, WireDecodeError] {
+    let Some(pv) = json_value.obj_get_str(obj, "protocolVersion") else {
+        return Error(InvalidSchema(string.from("InitializeResult.protocolVersion required")))
+    }
+    let Some(caps_val) = map.get(obj, "capabilities") else {
+        return Error(InvalidSchema(string.from("InitializeResult.capabilities required")))
+    }
+    let caps = server_capabilities_from_json(caps_val)?
+    let Some(si_val) = map.get(obj, "serverInfo") else {
+        return Error(InvalidSchema(string.from("InitializeResult.serverInfo required")))
+    }
+    let si = implementation_from_json(si_val)?
+    let instructions = json_value.obj_get_str(obj, "instructions")
+    Ok(InitializeResult(
+        protocol_version: take pv,
+        capabilities: take caps,
+        server_info: take si,
+        instructions: take instructions,
+    ))
+}
+
+// 2026-07-28 Modern Era `server/discover` result
+pub type DiscoverResult: send {
+    protocol_versions: List[String],
+    server_info: Implementation,
+    capabilities: ServerCapabilities,
+    instructions: Option[String],
+}
+
+pub fn discover_result_to_json(r: DiscoverResult) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    let mut vs: List[json_value.JsonValue] = list.with_capacity(list.len(r.protocol_versions))
+    for v in r.protocol_versions {
+        list.push(mut vs, json_value.from_str(v))
+    }
+    json_value.obj_set(mut obj, "protocolVersions", Array(take vs))
+    json_value.obj_set(mut obj, "serverInfo", implementation_to_json(r.server_info))
+    json_value.obj_set(mut obj, "capabilities", server_capabilities_to_json(r.capabilities))
+    if let Some(inst) = r.instructions {
+        json_value.obj_set_str(mut obj, "instructions", inst)
+    }
+    take obj
+}
+
+pub fn discover_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[DiscoverResult, WireDecodeError] {
+    let Some(pvs_val) = map.get(obj, "protocolVersions") else {
+        return Error(InvalidSchema(string.from("DiscoverResult.protocolVersions required")))
+    }
+    let Some(pvs_arr) = json_value.as_array(pvs_val) else {
+        return Error(InvalidSchema(string.from("DiscoverResult.protocolVersions must be array")))
+    }
+    let mut pvs: List[String] = list.with_capacity(list.len(pvs_arr))
+    for item in pvs_arr {
+        let Some(s) = json_value.as_str(item) else {
+            return Error(InvalidSchema(string.from("protocolVersions item must be string")))
+        }
+        list.push(mut pvs, string.from(s))
+    }
+    let Some(si_val) = map.get(obj, "serverInfo") else {
+        return Error(InvalidSchema(string.from("DiscoverResult.serverInfo required")))
+    }
+    let si = implementation_from_json(si_val)?
+    let Some(caps_val) = map.get(obj, "capabilities") else {
+        return Error(InvalidSchema(string.from("DiscoverResult.capabilities required")))
+    }
+    let caps = server_capabilities_from_json(caps_val)?
+    let instructions = json_value.obj_get_str(obj, "instructions")
+    Ok(DiscoverResult(
+        protocol_versions: take pvs,
+        server_info: take si,
+        capabilities: take caps,
+        instructions: take instructions,
+    ))
+}
+
+// ============================================================================
+// Progress & Cancellation
+// ============================================================================
+pub type ProgressNotificationParams: send {
+    progress_token: ProgressToken,
+    progress: f64,
+    total: Option[f64],
+    message: Option[String],
+}
+
+pub fn progress_params_to_json(p: ProgressNotificationParams) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set(mut obj, "progressToken", progress_token_to_json(p.progress_token))
+    json_value.obj_set_f64(mut obj, "progress", p.progress)
+    if let Some(t) = p.total {
+        json_value.obj_set_f64(mut obj, "total", t)
+    }
+    if let Some(m) = p.message {
+        json_value.obj_set_str(mut obj, "message", m)
+    }
+    take obj
+}
+
+pub fn progress_params_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[ProgressNotificationParams, WireDecodeError] {
+    let Some(tv) = map.get(obj, "progressToken") else {
+        return Error(InvalidSchema(string.from("progressToken required")))
+    }
+    let token = progress_token_from_json(tv)?
+    let Some(progress) = json_value.obj_get_f64(obj, "progress") else {
+        return Error(InvalidSchema(string.from("progress must be a number")))
+    }
+    let total = json_value.obj_get_f64(obj, "total")
+    let message = json_value.obj_get_str(obj, "message")
+    Ok(ProgressNotificationParams(
+        progress_token: take token,
+        progress: progress,
+        total: total,
+        message: take message,
+    ))
+}
+
+pub type CancelledNotificationParams: send {
+    request_id: Option[RequestId],
+    reason: Option[String],
+}
+
+pub fn cancelled_params_to_json(
+    p: CancelledNotificationParams,
+) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    if let Some(rid) = p.request_id {
+        json_value.obj_set(mut obj, "requestId", request_id_to_json(rid))
+    }
+    if let Some(r) = p.reason {
+        json_value.obj_set_str(mut obj, "reason", r)
+    }
+    take obj
+}
+
+pub fn cancelled_params_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[CancelledNotificationParams, WireDecodeError] {
+    let request_id: Option[RequestId] = match map.get(obj, "requestId") {
+        None => None,
+        Some(v) => Some(request_id_from_json(v)?),
+    }
+    let reason = json_value.obj_get_str(obj, "reason")
+    Ok(CancelledNotificationParams(request_id: take request_id, reason: take reason))
+}
+
+// ============================================================================
+// Content, Annotations, Resource Contents
+// ============================================================================
+pub type Role: key + send = User | Assistant
+
+pub fn role_to_str(r: Role) -> String {
+    match r {
+        User => string.from("user"),
+        Assistant => string.from("assistant"),
+    }
+}
+
+pub fn role_from_str(s: String) -> Result[Role, WireDecodeError] {
+    if s == "user" {
+        Ok(User)
+    } else if s == "assistant" {
+        Ok(Assistant)
+    } else {
+        Error(InvalidSchema(string.from("Role must be \"user\" or \"assistant\"")))
+    }
+}
+
+pub type Annotations: send {
+    audience: Option[List[Role]],
+    priority: Option[f64],
+    last_modified: Option[String],
+}
+
+pub fn clone_annotations(ann: Option[Annotations]) -> Option[Annotations] {
+    let Some(a) = view ann else {
+        return None
+    }
+    let aud = match a.audience {
+        Some(xs) => {
+            let mut out: List[Role] = list.with_capacity(list.len(xs))
+            for r in xs {
+                list.push(mut out, r)
+            }
+            Some(take out)
+        },
+        None => None,
+    }
+    let lm = match a.last_modified {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    Some(Annotations(audience: take aud, priority: a.priority, last_modified: take lm))
+}
+
+pub fn annotations_to_json(a: Annotations) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    if let Some(aud) = a.audience {
+        let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(aud))
+        for r in aud {
+            list.push(mut arr, json_value.from_str(role_to_str(r)))
+        }
+        json_value.obj_set(mut obj, "audience", Array(take arr))
+    }
+    if let Some(p) = a.priority {
+        json_value.obj_set_f64(mut obj, "priority", p)
+    }
+    if let Some(lm) = a.last_modified {
+        json_value.obj_set_str(mut obj, "lastModified", lm)
+    }
+    Object(take obj)
+}
+
+pub fn annotations_from_json(v: json_value.JsonValue) -> Result[Annotations, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("Annotations must be an object")))
+    }
+    let audience: Option[List[Role]] = match map.get(obj, "audience") {
+        None => None,
+        Some(av) => {
+            let Some(arr) = json_value.as_array(av) else {
+                return Error(InvalidSchema(string.from("Annotations.audience must be array")))
+            }
+            let mut out: List[Role] = list.with_capacity(list.len(arr))
+            for item in arr {
+                let Some(s) = json_value.as_str(item) else {
+                    return Error(InvalidSchema(string.from("audience item must be string")))
+                }
+                list.push(mut out, role_from_str(string.from(s))?)
+            }
+            Some(take out)
+        },
+    }
+    let priority = json_value.obj_get_f64(obj, "priority")
+    if let Some(p) = priority {
+        if float.lt(p, 0.0) || float.gt(p, 1.0) {
+            return Error(InvalidSchema(string.from("Annotations.priority must be between 0 and 1")))
+        }
+    }
+    let last_modified = json_value.obj_get_str(obj, "lastModified")
+    Ok(Annotations(
+        audience: take audience,
+        priority: priority,
+        last_modified: take last_modified,
+    ))
+}
+
+pub type ResourceContents: send = TextResource(uri: String, mime_type: Option[String], text: String)
+    | BlobResource(uri: String, mime_type: Option[String], blob: String)
+
+pub fn clone_resource_contents(rc: ResourceContents) -> ResourceContents {
+    match rc {
+        TextResource(uri: u, mime_type: mt, text: t) => {
+            let m = match mt {
+                Some(s) => Some(string.from(s)),
+                None => None,
+            }
+            TextResource(uri: string.from(u), mime_type: take m, text: string.from(t))
+        },
+        BlobResource(uri: u, mime_type: mt, blob: b) => {
+            let m = match mt {
+                Some(s) => Some(string.from(s)),
+                None => None,
+            }
+            BlobResource(uri: string.from(u), mime_type: take m, blob: string.from(b))
+        },
+    }
+}
+
+pub fn resource_contents_to_json(rc: ResourceContents) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    match rc {
+        TextResource(uri: u, mime_type: mt, text: t) => {
+            json_value.obj_set_str(mut obj, "uri", u)
+            if let Some(m) = mt {
+                json_value.obj_set_str(mut obj, "mimeType", m)
+            }
+            json_value.obj_set_str(mut obj, "text", t)
+        },
+        BlobResource(uri: u, mime_type: mt, blob: b) => {
+            json_value.obj_set_str(mut obj, "uri", u)
+            if let Some(m) = mt {
+                json_value.obj_set_str(mut obj, "mimeType", m)
+            }
+            json_value.obj_set_str(mut obj, "blob", b)
+        },
+    }
+    Object(take obj)
+}
+
+pub fn resource_contents_from_json(
+    v: json_value.JsonValue,
+) -> Result[ResourceContents, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("ResourceContents must be an object")))
+    }
+    let Some(uri) = json_value.obj_get_str(obj, "uri") else {
+        return Error(InvalidSchema(string.from("ResourceContents.uri required")))
+    }
+    let mime_type = json_value.obj_get_str(obj, "mimeType")
+    if let Some(t) = json_value.obj_get_str(obj, "text") {
+        return Ok(TextResource(uri: take uri, mime_type: take mime_type, text: take t))
+    }
+    if let Some(b) = json_value.obj_get_str(obj, "blob") {
+        return Ok(BlobResource(uri: take uri, mime_type: take mime_type, blob: take b))
+    }
+    Error(InvalidSchema(string.from("ResourceContents must have text or blob")))
+}
+
+pub type ContentBlock: send = TextContent(text: String, annotations: Option[Annotations])
+    | ImageContent(data: String, mime_type: String, annotations: Option[Annotations])
+    | AudioContent(data: String, mime_type: String, annotations: Option[Annotations])
+    | ResourceLinkContent(
+    uri: String,
+    name: String,
+    title: Option[String],
+    description: Option[String],
+    mime_type: Option[String],
+    size: Option[u64],
+    annotations: Option[Annotations],
+) | EmbeddedResourceContent(contents: ResourceContents, annotations: Option[Annotations])
+
+pub fn text_content(text: String) -> ContentBlock {
+    TextContent(text: string.from(text), annotations: None)
+}
+
+pub fn clone_content_block(b: ContentBlock) -> ContentBlock {
+    match b {
+        TextContent(text: t, annotations: ann) => {
+            TextContent(text: string.from(t), annotations: clone_annotations(ann))
+        },
+        ImageContent(data: d, mime_type: mt, annotations: ann) => {
+            ImageContent(
+                data: string.from(d),
+                mime_type: string.from(mt),
+                annotations: clone_annotations(ann),
+            )
+        },
+        AudioContent(data: d, mime_type: mt, annotations: ann) => {
+            AudioContent(
+                data: string.from(d),
+                mime_type: string.from(mt),
+                annotations: clone_annotations(ann),
+            )
+        },
+        ResourceLinkContent(
+            uri: u,
+            name: nm,
+            title: ti,
+            description: desc,
+            mime_type: mt,
+            size: sz,
+            annotations: ann,
+        ) => {
+            let t2 = match ti {
+                Some(s) => Some(string.from(s)),
+                None => None,
+            }
+            let d2 = match desc {
+                Some(s) => Some(string.from(s)),
+                None => None,
+            }
+            let m2 = match mt {
+                Some(s) => Some(string.from(s)),
+                None => None,
+            }
+            ResourceLinkContent(
+                uri: string.from(u),
+                name: string.from(nm),
+                title: take t2,
+                description: take d2,
+                mime_type: take m2,
+                size: sz,
+                annotations: clone_annotations(ann),
+            )
+        },
+        EmbeddedResourceContent(contents: r, annotations: ann) => {
+            EmbeddedResourceContent(
+                contents: clone_resource_contents(r),
+                annotations: clone_annotations(ann),
+            )
+        },
+    }
+}
+
+pub fn content_block_to_json(b: ContentBlock) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    match b {
+        TextContent(text: t, annotations: ann) => {
+            json_value.obj_set_str(mut obj, "type", "text")
+            json_value.obj_set_str(mut obj, "text", t)
+            if let Some(a) = ann {
+                json_value.obj_set(mut obj, "annotations", annotations_to_json(a))
+            }
+        },
+        ImageContent(data: d, mime_type: mt, annotations: ann) => {
+            json_value.obj_set_str(mut obj, "type", "image")
+            json_value.obj_set_str(mut obj, "data", d)
+            json_value.obj_set_str(mut obj, "mimeType", mt)
+            if let Some(a) = ann {
+                json_value.obj_set(mut obj, "annotations", annotations_to_json(a))
+            }
+        },
+        AudioContent(data: d, mime_type: mt, annotations: ann) => {
+            json_value.obj_set_str(mut obj, "type", "audio")
+            json_value.obj_set_str(mut obj, "data", d)
+            json_value.obj_set_str(mut obj, "mimeType", mt)
+            if let Some(a) = ann {
+                json_value.obj_set(mut obj, "annotations", annotations_to_json(a))
+            }
+        },
+        ResourceLinkContent(
+            uri: u,
+            name: nm,
+            title: ti,
+            description: desc,
+            mime_type: mt,
+            size: sz,
+            annotations: ann,
+        ) => {
+            json_value.obj_set_str(mut obj, "type", "resource_link")
+            json_value.obj_set_str(mut obj, "uri", u)
+            json_value.obj_set_str(mut obj, "name", nm)
+            if let Some(t) = ti {
+                json_value.obj_set_str(mut obj, "title", t)
+            }
+            if let Some(d) = desc {
+                json_value.obj_set_str(mut obj, "description", d)
+            }
+            if let Some(m) = mt {
+                json_value.obj_set_str(mut obj, "mimeType", m)
+            }
+            if let Some(s) = sz {
+                json_value.obj_set_u64(mut obj, "size", s)
+            }
+            if let Some(a) = ann {
+                json_value.obj_set(mut obj, "annotations", annotations_to_json(a))
+            }
+        },
+        EmbeddedResourceContent(contents: r, annotations: ann) => {
+            json_value.obj_set_str(mut obj, "type", "resource")
+            json_value.obj_set(mut obj, "resource", resource_contents_to_json(r))
+            if let Some(a) = ann {
+                json_value.obj_set(mut obj, "annotations", annotations_to_json(a))
+            }
+        },
+    }
+    Object(take obj)
+}
+
+pub fn content_block_from_json(v: json_value.JsonValue) -> Result[ContentBlock, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("ContentBlock must be an object")))
+    }
+    let Some(kind) = json_value.obj_get_str(obj, "type") else {
+        return Error(InvalidSchema(string.from("ContentBlock.type required")))
+    }
+    let annotations: Option[Annotations] = match map.get(obj, "annotations") {
+        None => None,
+        Some(av) => Some(annotations_from_json(av)?),
+    }
+    if kind == "text" {
+        let Some(text) = json_value.obj_get_str(obj, "text") else {
+            return Error(InvalidSchema(string.from("TextContent.text required")))
+        }
+        return Ok(TextContent(text: take text, annotations: take annotations))
+    }
+    if kind == "image" {
+        let Some(data) = json_value.obj_get_str(obj, "data") else {
+            return Error(InvalidSchema(string.from("ImageContent.data required")))
+        }
+        let Some(mt) = json_value.obj_get_str(obj, "mimeType") else {
+            return Error(InvalidSchema(string.from("ImageContent.mimeType required")))
+        }
+        return Ok(ImageContent(data: take data, mime_type: take mt, annotations: take annotations))
+    }
+    if kind == "audio" {
+        let Some(data) = json_value.obj_get_str(obj, "data") else {
+            return Error(InvalidSchema(string.from("AudioContent.data required")))
+        }
+        let Some(mt) = json_value.obj_get_str(obj, "mimeType") else {
+            return Error(InvalidSchema(string.from("AudioContent.mimeType required")))
+        }
+        return Ok(AudioContent(data: take data, mime_type: take mt, annotations: take annotations))
+    }
+    if kind == "resource_link" {
+        let Some(uri) = json_value.obj_get_str(obj, "uri") else {
+            return Error(InvalidSchema(string.from("ResourceLink.uri required")))
+        }
+        let Some(name) = json_value.obj_get_str(obj, "name") else {
+            return Error(InvalidSchema(string.from("ResourceLink.name required")))
+        }
+        let title = json_value.obj_get_str(obj, "title")
+        let description = json_value.obj_get_str(obj, "description")
+        let mime_type = json_value.obj_get_str(obj, "mimeType")
+        let size = json_value.obj_get_u64(obj, "size")
+        return Ok(ResourceLinkContent(
+            uri: take uri,
+            name: take name,
+            title: take title,
+            description: take description,
+            mime_type: take mime_type,
+            size: size,
+            annotations: take annotations,
+        ))
+    }
+    if kind == "resource" {
+        let Some(rv) = map.get(obj, "resource") else {
+            return Error(InvalidSchema(string.from("EmbeddedResource.resource required")))
+        }
+        let res = resource_contents_from_json(rv)?
+        return Ok(EmbeddedResourceContent(contents: take res, annotations: take annotations))
+    }
+    Error(InvalidSchema(string.from("Unknown ContentBlock.type")))
+}
+
+// ============================================================================
+// Tools
+// ============================================================================
+pub type ToolAnnotations: send {
+    title: Option[String],
+    read_only_hint: Option[bool],
+    destructive_hint: Option[bool],
+    idempotent_hint: Option[bool],
+    open_world_hint: Option[bool],
+}
+
+pub fn clone_tool_annotations(ann: Option[ToolAnnotations]) -> Option[ToolAnnotations] {
+    let Some(a) = view ann else {
+        return None
+    }
+    let title = match a.title {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    Some(ToolAnnotations(
+        title: take title,
+        read_only_hint: a.read_only_hint,
+        destructive_hint: a.destructive_hint,
+        idempotent_hint: a.idempotent_hint,
+        open_world_hint: a.open_world_hint,
+    ))
+}
+
+pub fn tool_annotations_to_json(a: ToolAnnotations) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    if let Some(t) = a.title {
+        json_value.obj_set_str(mut obj, "title", t)
+    }
+    if let Some(v) = a.read_only_hint {
+        json_value.obj_set_bool(mut obj, "readOnlyHint", v)
+    }
+    if let Some(v) = a.destructive_hint {
+        json_value.obj_set_bool(mut obj, "destructiveHint", v)
+    }
+    if let Some(v) = a.idempotent_hint {
+        json_value.obj_set_bool(mut obj, "idempotentHint", v)
+    }
+    if let Some(v) = a.open_world_hint {
+        json_value.obj_set_bool(mut obj, "openWorldHint", v)
+    }
+    Object(take obj)
+}
+
+pub fn tool_annotations_from_json(
+    v: json_value.JsonValue,
+) -> Result[ToolAnnotations, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("ToolAnnotations must be an object")))
+    }
+    Ok(ToolAnnotations(
+        title: json_value.obj_get_str(obj, "title"),
+        read_only_hint: json_value.obj_get_bool(obj, "readOnlyHint"),
+        destructive_hint: json_value.obj_get_bool(obj, "destructiveHint"),
+        idempotent_hint: json_value.obj_get_bool(obj, "idempotentHint"),
+        open_world_hint: json_value.obj_get_bool(obj, "openWorldHint"),
+    ))
+}
+
+pub type Tool: send {
+    name: String,
+    title: Option[String],
+    description: Option[String],
+    input_schema: Map[String, json_value.JsonValue],
+    output_schema: Option[Map[String, json_value.JsonValue]],
+    annotations: Option[ToolAnnotations],
+    icons: Option[List[Icon]],
+    meta: Option[Map[String, json_value.JsonValue]],
+}
+
+pub fn empty_input_schema() -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "type", "object")
+    take obj
+}
+
+pub fn clone_tool(t: Tool) -> Tool {
+    let title = match t.title {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let description = match t.description {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let output_schema = match t.output_schema {
+        Some(m) => Some(json_value.clone_object(m)),
+        None => None,
+    }
+    let meta = match t.meta {
+        Some(m) => Some(json_value.clone_object(m)),
+        None => None,
+    }
+    Tool(
+        name: string.from(t.name),
+        title: take title,
+        description: take description,
+        input_schema: json_value.clone_object(t.input_schema),
+        output_schema: take output_schema,
+        annotations: clone_tool_annotations(t.annotations),
+        icons: clone_icons(t.icons),
+        meta: take meta,
+    )
+}
+
+pub fn tool_to_json(t: Tool) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "name", t.name)
+    if let Some(ti) = t.title {
+        json_value.obj_set_str(mut obj, "title", ti)
+    }
+    if let Some(desc) = t.description {
+        json_value.obj_set_str(mut obj, "description", desc)
+    }
+    json_value.obj_set(mut obj, "inputSchema", Object(json_value.clone_object(t.input_schema)))
+    if let Some(os) = t.output_schema {
+        json_value.obj_set(mut obj, "outputSchema", Object(json_value.clone_object(os)))
+    }
+    if let Some(ann) = t.annotations {
+        json_value.obj_set(mut obj, "annotations", tool_annotations_to_json(ann))
+    }
+    if let Some(icons) = t.icons {
+        let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(icons))
+        for ic in icons {
+            list.push(mut arr, icon_to_json(ic))
+        }
+        json_value.obj_set(mut obj, "icons", Array(take arr))
+    }
+    if let Some(m) = t.meta {
+        json_value.obj_set(mut obj, "_meta", Object(json_value.clone_object(m)))
+    }
+    Object(take obj)
+}
+
+pub fn tool_from_json(v: json_value.JsonValue) -> Result[Tool, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("Tool must be an object")))
+    }
+    let Some(name) = json_value.obj_get_str(obj, "name") else {
+        return Error(InvalidSchema(string.from("Tool.name required")))
+    }
+    let Some(is_val) = map.get(obj, "inputSchema") else {
+        return Error(InvalidSchema(string.from("Tool.inputSchema required")))
+    }
+    let Some(is_obj) = json_value.as_object(is_val) else {
+        return Error(InvalidSchema(string.from("Tool.inputSchema must be an object")))
+    }
+    let output_schema: Option[Map[String, json_value.JsonValue]] = match map.get(obj,
+        "outputSchema") {
+        None => None,
+        Some(os_val) => {
+            let Some(os_obj) = json_value.as_object(os_val) else {
+                return Error(InvalidSchema(string.from("Tool.outputSchema must be an object")))
+            }
+            Some(json_value.clone_object(os_obj))
+        },
+    }
+    let annotations: Option[ToolAnnotations] = match map.get(obj, "annotations") {
+        None => None,
+        Some(av) => Some(tool_annotations_from_json(av)?),
+    }
+    let icons: Option[List[Icon]] = match map.get(obj, "icons") {
+        None => None,
+        Some(iv) => {
+            let Some(arr) = json_value.as_array(iv) else {
+                return Error(InvalidSchema(string.from("Tool.icons must be an array")))
+            }
+            let mut out: List[Icon] = list.with_capacity(list.len(arr))
+            for item in arr {
+                list.push(mut out, icon_from_json(item)?)
+            }
+            Some(take out)
+        },
+    }
+    let meta: Option[Map[String, json_value.JsonValue]] = match map.get(obj, "_meta") {
+        None => None,
+        Some(mv) => {
+            let Some(mo) = json_value.as_object(mv) else {
+                return Error(InvalidSchema(string.from("Tool._meta must be an object")))
+            }
+            Some(json_value.clone_object(mo))
+        },
+    }
+    Ok(Tool(
+        name: take name,
+        title: json_value.obj_get_str(obj, "title"),
+        description: json_value.obj_get_str(obj, "description"),
+        input_schema: json_value.clone_object(is_obj),
+        output_schema: take output_schema,
+        annotations: take annotations,
+        icons: take icons,
+        meta: take meta,
+    ))
+}
+
+pub type ListToolsResult: send {
+    tools: List[Tool],
+    next_cursor: Option[String],
+}
+
+pub fn list_tools_result_to_json(r: ListToolsResult) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(r.tools))
+    for t in r.tools {
+        list.push(mut arr, tool_to_json(t))
+    }
+    json_value.obj_set(mut obj, "tools", Array(take arr))
+    if let Some(c) = r.next_cursor {
+        json_value.obj_set_str(mut obj, "nextCursor", c)
+    }
+    take obj
+}
+
+pub fn list_tools_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[ListToolsResult, WireDecodeError] {
+    let Some(tv) = map.get(obj, "tools") else {
+        return Error(InvalidSchema(string.from("ListToolsResult.tools required")))
+    }
+    let Some(arr) = json_value.as_array(tv) else {
+        return Error(InvalidSchema(string.from("ListToolsResult.tools must be array")))
+    }
+    let mut tools: List[Tool] = list.with_capacity(list.len(arr))
+    for item in arr {
+        list.push(mut tools, tool_from_json(item)?)
+    }
+    let next_cursor = json_value.obj_get_str(obj, "nextCursor")
+    Ok(ListToolsResult(tools: take tools, next_cursor: take next_cursor))
+}
+
+pub type CallToolParams: send {
+    name: String,
+    arguments: Option[Map[String, json_value.JsonValue]],
+}
+
+pub fn call_tool_params_to_json(p: CallToolParams) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "name", p.name)
+    if let Some(args) = p.arguments {
+        json_value.obj_set(mut obj, "arguments", Object(json_value.clone_object(args)))
+    }
+    take obj
+}
+
+pub fn call_tool_params_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[CallToolParams, WireDecodeError] {
+    let Some(name) = json_value.obj_get_str(obj, "name") else {
+        return Error(InvalidSchema(string.from("CallToolParams.name required")))
+    }
+    let arguments: Option[Map[String, json_value.JsonValue]] = match map.get(obj, "arguments") {
+        None => None,
+        Some(av) => {
+            let Some(ao) = json_value.as_object(av) else {
+                return Error(InvalidSchema(string.from("CallToolParams.arguments must be object")))
+            }
+            Some(json_value.clone_object(ao))
+        },
+    }
+    Ok(CallToolParams(name: take name, arguments: take arguments))
+}
+
+pub type CallToolResult: send {
+    content: List[ContentBlock],
+    structured_content: Option[Map[String, json_value.JsonValue]],
+    is_error: Option[bool],
+}
+
+pub fn call_tool_text(text: String) -> CallToolResult {
+    let mut blocks: List[ContentBlock] = list.with_capacity(1)
+    list.push(mut blocks, text_content(text))
+    CallToolResult(content: take blocks, structured_content: None, is_error: None)
+}
+
+pub fn call_tool_error(text: String) -> CallToolResult {
+    let mut blocks: List[ContentBlock] = list.with_capacity(1)
+    list.push(mut blocks, text_content(text))
+    CallToolResult(content: take blocks, structured_content: None, is_error: Some(true))
+}
+
+pub fn call_tool_result_to_json(r: CallToolResult) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    let mut arr: List[json_value.JsonValue] = list.new()
+    // Per MCP spec & TS SDK commit 5ee54ee: if structuredContent is present and content is empty,
+    // synthesize a TextContent block with JSON-serialized structuredContent for compatibility.
+    if list.len(r.content) == 0 {
+        if let Some(sc) = r.structured_content {
+            let serialized = json_value.stringify_object(sc)
+            list.push(mut arr, content_block_to_json(text_content(serialized)))
+        }
+    } else {
+        for block in r.content {
+            list.push(mut arr, content_block_to_json(block))
+        }
+    }
+    json_value.obj_set(mut obj, "content", Array(take arr))
+    if let Some(sc) = r.structured_content {
+        json_value.obj_set(mut obj, "structuredContent", Object(json_value.clone_object(sc)))
+    }
+    if let Some(is_err) = r.is_error {
+        json_value.obj_set_bool(mut obj, "isError", is_err)
+    }
+    take obj
+}
+
+pub fn call_tool_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[CallToolResult, WireDecodeError] {
+    let mut blocks: List[ContentBlock] = list.new()
+    if let Some(cv) = map.get(obj, "content") {
+        let Some(arr) = json_value.as_array(cv) else {
+            return Error(InvalidSchema(string.from("CallToolResult.content must be array")))
+        }
+        for item in arr {
+            list.push(mut blocks, content_block_from_json(item)?)
+        }
+    }
+    let structured_content: Option[Map[String, json_value.JsonValue]] = match map.get(obj,
+        "structuredContent") {
+        None => None,
+        Some(sv) => {
+            let Some(so) = json_value.as_object(sv) else {
+                return Error(InvalidSchema(string.from("structuredContent must be object")))
+            }
+            Some(json_value.clone_object(so))
+        },
+    }
+    let is_error = json_value.obj_get_bool(obj, "isError")
+    Ok(CallToolResult(
+        content: take blocks,
+        structured_content: take structured_content,
+        is_error: is_error,
+    ))
+}
+
+// ============================================================================
+// Resources & Resource Templates
+// ============================================================================
+pub type Resource: send {
+    uri: String,
+    name: String,
+    title: Option[String],
+    description: Option[String],
+    mime_type: Option[String],
+    size: Option[u64],
+    annotations: Option[Annotations],
+    icons: Option[List[Icon]],
+}
+
+pub fn clone_resource(r: Resource) -> Resource {
+    let title = match r.title {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let description = match r.description {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let mime_type = match r.mime_type {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    Resource(
+        uri: string.from(r.uri),
+        name: string.from(r.name),
+        title: take title,
+        description: take description,
+        mime_type: take mime_type,
+        size: r.size,
+        annotations: clone_annotations(r.annotations),
+        icons: clone_icons(r.icons),
+    )
+}
+
+pub fn resource_to_json(r: Resource) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "uri", r.uri)
+    json_value.obj_set_str(mut obj, "name", r.name)
+    if let Some(t) = r.title {
+        json_value.obj_set_str(mut obj, "title", t)
+    }
+    if let Some(d) = r.description {
+        json_value.obj_set_str(mut obj, "description", d)
+    }
+    if let Some(mt) = r.mime_type {
+        json_value.obj_set_str(mut obj, "mimeType", mt)
+    }
+    if let Some(sz) = r.size {
+        json_value.obj_set_u64(mut obj, "size", sz)
+    }
+    if let Some(ann) = r.annotations {
+        json_value.obj_set(mut obj, "annotations", annotations_to_json(ann))
+    }
+    if let Some(icons) = r.icons {
+        let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(icons))
+        for ic in icons {
+            list.push(mut arr, icon_to_json(ic))
+        }
+        json_value.obj_set(mut obj, "icons", Array(take arr))
+    }
+    Object(take obj)
+}
+
+pub fn resource_from_json(v: json_value.JsonValue) -> Result[Resource, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("Resource must be an object")))
+    }
+    let Some(uri) = json_value.obj_get_str(obj, "uri") else {
+        return Error(InvalidSchema(string.from("Resource.uri required")))
+    }
+    let Some(name) = json_value.obj_get_str(obj, "name") else {
+        return Error(InvalidSchema(string.from("Resource.name required")))
+    }
+    let annotations: Option[Annotations] = match map.get(obj, "annotations") {
+        None => None,
+        Some(av) => Some(annotations_from_json(av)?),
+    }
+    let icons: Option[List[Icon]] = match map.get(obj, "icons") {
+        None => None,
+        Some(iv) => {
+            let Some(arr) = json_value.as_array(iv) else {
+                return Error(InvalidSchema(string.from("Resource.icons must be array")))
+            }
+            let mut out: List[Icon] = list.with_capacity(list.len(arr))
+            for item in arr {
+                list.push(mut out, icon_from_json(item)?)
+            }
+            Some(take out)
+        },
+    }
+    Ok(Resource(
+        uri: take uri,
+        name: take name,
+        title: json_value.obj_get_str(obj, "title"),
+        description: json_value.obj_get_str(obj, "description"),
+        mime_type: json_value.obj_get_str(obj, "mimeType"),
+        size: json_value.obj_get_u64(obj, "size"),
+        annotations: take annotations,
+        icons: take icons,
+    ))
+}
+
+pub type ResourceTemplate: send {
+    uri_template: String,
+    name: String,
+    title: Option[String],
+    description: Option[String],
+    mime_type: Option[String],
+    annotations: Option[Annotations],
+    icons: Option[List[Icon]],
+}
+
+pub fn clone_resource_template(rt: ResourceTemplate) -> ResourceTemplate {
+    let title = match rt.title {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let description = match rt.description {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let mime_type = match rt.mime_type {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    ResourceTemplate(
+        uri_template: string.from(rt.uri_template),
+        name: string.from(rt.name),
+        title: take title,
+        description: take description,
+        mime_type: take mime_type,
+        annotations: clone_annotations(rt.annotations),
+        icons: clone_icons(rt.icons),
+    )
+}
+
+pub fn resource_template_to_json(rt: ResourceTemplate) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "uriTemplate", rt.uri_template)
+    json_value.obj_set_str(mut obj, "name", rt.name)
+    if let Some(t) = rt.title {
+        json_value.obj_set_str(mut obj, "title", t)
+    }
+    if let Some(d) = rt.description {
+        json_value.obj_set_str(mut obj, "description", d)
+    }
+    if let Some(mt) = rt.mime_type {
+        json_value.obj_set_str(mut obj, "mimeType", mt)
+    }
+    if let Some(ann) = rt.annotations {
+        json_value.obj_set(mut obj, "annotations", annotations_to_json(ann))
+    }
+    if let Some(icons) = rt.icons {
+        let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(icons))
+        for ic in icons {
+            list.push(mut arr, icon_to_json(ic))
+        }
+        json_value.obj_set(mut obj, "icons", Array(take arr))
+    }
+    Object(take obj)
+}
+
+pub fn resource_template_from_json(
+    v: json_value.JsonValue,
+) -> Result[ResourceTemplate, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("ResourceTemplate must be an object")))
+    }
+    let Some(uri_template) = json_value.obj_get_str(obj, "uriTemplate") else {
+        return Error(InvalidSchema(string.from("ResourceTemplate.uriTemplate required")))
+    }
+    let Some(name) = json_value.obj_get_str(obj, "name") else {
+        return Error(InvalidSchema(string.from("ResourceTemplate.name required")))
+    }
+    let annotations: Option[Annotations] = match map.get(obj, "annotations") {
+        None => None,
+        Some(av) => Some(annotations_from_json(av)?),
+    }
+    let icons: Option[List[Icon]] = match map.get(obj, "icons") {
+        None => None,
+        Some(iv) => {
+            let Some(arr) = json_value.as_array(iv) else {
+                return Error(InvalidSchema(string.from("ResourceTemplate.icons must be array")))
+            }
+            let mut out: List[Icon] = list.with_capacity(list.len(arr))
+            for item in arr {
+                list.push(mut out, icon_from_json(item)?)
+            }
+            Some(take out)
+        },
+    }
+    Ok(ResourceTemplate(
+        uri_template: take uri_template,
+        name: take name,
+        title: json_value.obj_get_str(obj, "title"),
+        description: json_value.obj_get_str(obj, "description"),
+        mime_type: json_value.obj_get_str(obj, "mimeType"),
+        annotations: take annotations,
+        icons: take icons,
+    ))
+}
+
+pub type ListResourcesResult: send {
+    resources: List[Resource],
+    next_cursor: Option[String],
+}
+
+pub fn list_resources_result_to_json(r: ListResourcesResult) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(r.resources))
+    for res in r.resources {
+        list.push(mut arr, resource_to_json(res))
+    }
+    json_value.obj_set(mut obj, "resources", Array(take arr))
+    if let Some(c) = r.next_cursor {
+        json_value.obj_set_str(mut obj, "nextCursor", c)
+    }
+    take obj
+}
+
+pub fn list_resources_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[ListResourcesResult, WireDecodeError] {
+    let Some(rv) = map.get(obj, "resources") else {
+        return Error(InvalidSchema(string.from("ListResourcesResult.resources required")))
+    }
+    let Some(arr) = json_value.as_array(rv) else {
+        return Error(InvalidSchema(string.from("ListResourcesResult.resources must be array")))
+    }
+    let mut resources: List[Resource] = list.with_capacity(list.len(arr))
+    for item in arr {
+        list.push(mut resources, resource_from_json(item)?)
+    }
+    Ok(ListResourcesResult(
+        resources: take resources,
+        next_cursor: json_value.obj_get_str(obj, "nextCursor"),
+    ))
+}
+
+pub type ListResourceTemplatesResult: send {
+    resource_templates: List[ResourceTemplate],
+    next_cursor: Option[String],
+}
+
+pub fn list_resource_templates_result_to_json(
+    r: ListResourceTemplatesResult,
+) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(r.resource_templates))
+    for rt in r.resource_templates {
+        list.push(mut arr, resource_template_to_json(rt))
+    }
+    json_value.obj_set(mut obj, "resourceTemplates", Array(take arr))
+    if let Some(c) = r.next_cursor {
+        json_value.obj_set_str(mut obj, "nextCursor", c)
+    }
+    take obj
+}
+
+pub fn list_resource_templates_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[ListResourceTemplatesResult, WireDecodeError] {
+    let Some(rv) = map.get(obj, "resourceTemplates") else {
+        return Error(InvalidSchema(string.from("resourceTemplates required")))
+    }
+    let Some(arr) = json_value.as_array(rv) else {
+        return Error(InvalidSchema(string.from("resourceTemplates must be array")))
+    }
+    let mut out: List[ResourceTemplate] = list.with_capacity(list.len(arr))
+    for item in arr {
+        list.push(mut out, resource_template_from_json(item)?)
+    }
+    Ok(ListResourceTemplatesResult(
+        resource_templates: take out,
+        next_cursor: json_value.obj_get_str(obj, "nextCursor"),
+    ))
+}
+
+pub type ReadResourceResult: send {
+    contents: List[ResourceContents],
+}
+
+pub fn read_resource_result_to_json(r: ReadResourceResult) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(r.contents))
+    for c in r.contents {
+        list.push(mut arr, resource_contents_to_json(c))
+    }
+    json_value.obj_set(mut obj, "contents", Array(take arr))
+    take obj
+}
+
+pub fn read_resource_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[ReadResourceResult, WireDecodeError] {
+    let Some(cv) = map.get(obj, "contents") else {
+        return Error(InvalidSchema(string.from("ReadResourceResult.contents required")))
+    }
+    let Some(arr) = json_value.as_array(cv) else {
+        return Error(InvalidSchema(string.from("ReadResourceResult.contents must be array")))
+    }
+    let mut out: List[ResourceContents] = list.with_capacity(list.len(arr))
+    for item in arr {
+        list.push(mut out, resource_contents_from_json(item)?)
+    }
+    Ok(ReadResourceResult(contents: take out))
+}
+
+// ============================================================================
+// Prompts
+// ============================================================================
+pub type PromptArgument: send {
+    name: String,
+    description: Option[String],
+    required: Option[bool],
+}
+
+pub fn clone_prompt_arguments(args: Option[List[PromptArgument]]) -> Option[List[PromptArgument]] {
+    let Some(xs) = view args else {
+        return None
+    }
+    let mut out: List[PromptArgument] = list.with_capacity(list.len(xs))
+    for a in xs {
+        let d = match a.description {
+            Some(s) => Some(string.from(s)),
+            None => None,
+        }
+        list.push(
+            mut out,
+            PromptArgument(name: string.from(a.name), description: take d, required: a.required),
+        )
+    }
+    Some(take out)
+}
+
+pub fn prompt_argument_to_json(a: PromptArgument) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "name", a.name)
+    if let Some(d) = a.description {
+        json_value.obj_set_str(mut obj, "description", d)
+    }
+    if let Some(req) = a.required {
+        json_value.obj_set_bool(mut obj, "required", req)
+    }
+    Object(take obj)
+}
+
+pub fn prompt_argument_from_json(
+    v: json_value.JsonValue,
+) -> Result[PromptArgument, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("PromptArgument must be object")))
+    }
+    let Some(name) = json_value.obj_get_str(obj, "name") else {
+        return Error(InvalidSchema(string.from("PromptArgument.name required")))
+    }
+    Ok(PromptArgument(
+        name: take name,
+        description: json_value.obj_get_str(obj, "description"),
+        required: json_value.obj_get_bool(obj, "required"),
+    ))
+}
+
+pub type Prompt: send {
+    name: String,
+    title: Option[String],
+    description: Option[String],
+    arguments: Option[List[PromptArgument]],
+    icons: Option[List[Icon]],
+}
+
+pub fn clone_prompt(p: Prompt) -> Prompt {
+    let title = match p.title {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let description = match p.description {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    Prompt(
+        name: string.from(p.name),
+        title: take title,
+        description: take description,
+        arguments: clone_prompt_arguments(p.arguments),
+        icons: clone_icons(p.icons),
+    )
+}
+
+pub fn prompt_to_json(p: Prompt) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "name", p.name)
+    if let Some(t) = p.title {
+        json_value.obj_set_str(mut obj, "title", t)
+    }
+    if let Some(d) = p.description {
+        json_value.obj_set_str(mut obj, "description", d)
+    }
+    if let Some(args) = p.arguments {
+        let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(args))
+        for a in args {
+            list.push(mut arr, prompt_argument_to_json(a))
+        }
+        json_value.obj_set(mut obj, "arguments", Array(take arr))
+    }
+    if let Some(icons) = p.icons {
+        let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(icons))
+        for ic in icons {
+            list.push(mut arr, icon_to_json(ic))
+        }
+        json_value.obj_set(mut obj, "icons", Array(take arr))
+    }
+    Object(take obj)
+}
+
+pub fn prompt_from_json(v: json_value.JsonValue) -> Result[Prompt, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("Prompt must be object")))
+    }
+    let Some(name) = json_value.obj_get_str(obj, "name") else {
+        return Error(InvalidSchema(string.from("Prompt.name required")))
+    }
+    let arguments: Option[List[PromptArgument]] = match map.get(obj, "arguments") {
+        None => None,
+        Some(av) => {
+            let Some(arr) = json_value.as_array(av) else {
+                return Error(InvalidSchema(string.from("Prompt.arguments must be array")))
+            }
+            let mut out: List[PromptArgument] = list.with_capacity(list.len(arr))
+            for item in arr {
+                list.push(mut out, prompt_argument_from_json(item)?)
+            }
+            Some(take out)
+        },
+    }
+    let icons: Option[List[Icon]] = match map.get(obj, "icons") {
+        None => None,
+        Some(iv) => {
+            let Some(arr) = json_value.as_array(iv) else {
+                return Error(InvalidSchema(string.from("Prompt.icons must be array")))
+            }
+            let mut out: List[Icon] = list.with_capacity(list.len(arr))
+            for item in arr {
+                list.push(mut out, icon_from_json(item)?)
+            }
+            Some(take out)
+        },
+    }
+    Ok(Prompt(
+        name: take name,
+        title: json_value.obj_get_str(obj, "title"),
+        description: json_value.obj_get_str(obj, "description"),
+        arguments: take arguments,
+        icons: take icons,
+    ))
+}
+
+pub type ListPromptsResult: send {
+    prompts: List[Prompt],
+    next_cursor: Option[String],
+}
+
+pub fn list_prompts_result_to_json(r: ListPromptsResult) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(r.prompts))
+    for p in r.prompts {
+        list.push(mut arr, prompt_to_json(p))
+    }
+    json_value.obj_set(mut obj, "prompts", Array(take arr))
+    if let Some(c) = r.next_cursor {
+        json_value.obj_set_str(mut obj, "nextCursor", c)
+    }
+    take obj
+}
+
+pub fn list_prompts_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[ListPromptsResult, WireDecodeError] {
+    let Some(pv) = map.get(obj, "prompts") else {
+        return Error(InvalidSchema(string.from("ListPromptsResult.prompts required")))
+    }
+    let Some(arr) = json_value.as_array(pv) else {
+        return Error(InvalidSchema(string.from("ListPromptsResult.prompts must be array")))
+    }
+    let mut out: List[Prompt] = list.with_capacity(list.len(arr))
+    for item in arr {
+        list.push(mut out, prompt_from_json(item)?)
+    }
+    Ok(ListPromptsResult(
+        prompts: take out,
+        next_cursor: json_value.obj_get_str(obj, "nextCursor"),
+    ))
+}
+
+pub type PromptMessage: send {
+    role: Role,
+    content: ContentBlock,
+}
+
+pub fn prompt_message_to_json(m: PromptMessage) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "role", role_to_str(m.role))
+    json_value.obj_set(mut obj, "content", content_block_to_json(m.content))
+    Object(take obj)
+}
+
+pub fn prompt_message_from_json(
+    v: json_value.JsonValue,
+) -> Result[PromptMessage, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("PromptMessage must be object")))
+    }
+    let Some(role_s) = json_value.obj_get_str(obj, "role") else {
+        return Error(InvalidSchema(string.from("PromptMessage.role required")))
+    }
+    let role = role_from_str(role_s)?
+    let Some(cv) = map.get(obj, "content") else {
+        return Error(InvalidSchema(string.from("PromptMessage.content required")))
+    }
+    let content = content_block_from_json(cv)?
+    Ok(PromptMessage(role: role, content: take content))
+}
+
+pub type GetPromptResult: send {
+    description: Option[String],
+    messages: List[PromptMessage],
+}
+
+pub fn get_prompt_result_to_json(r: GetPromptResult) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    if let Some(d) = r.description {
+        json_value.obj_set_str(mut obj, "description", d)
+    }
+    let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(r.messages))
+    for m in r.messages {
+        list.push(mut arr, prompt_message_to_json(m))
+    }
+    json_value.obj_set(mut obj, "messages", Array(take arr))
+    take obj
+}
+
+pub fn get_prompt_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[GetPromptResult, WireDecodeError] {
+    let Some(mv) = map.get(obj, "messages") else {
+        return Error(InvalidSchema(string.from("GetPromptResult.messages required")))
+    }
+    let Some(arr) = json_value.as_array(mv) else {
+        return Error(InvalidSchema(string.from("GetPromptResult.messages must be array")))
+    }
+    let mut out: List[PromptMessage] = list.with_capacity(list.len(arr))
+    for item in arr {
+        list.push(mut out, prompt_message_from_json(item)?)
+    }
+    Ok(GetPromptResult(
+        description: json_value.obj_get_str(obj, "description"),
+        messages: take out,
+    ))
+}
+
+// ============================================================================
+// Completions
+// ============================================================================
+pub type CompletionRef: send = PromptRef(name: String, title: Option[String]) | ResourceRef(
+    uri: String)
+
+pub type CompleteParams: send {
+    target: CompletionRef,
+    argument_name: String,
+    argument_value: String,
+    context_arguments: Option[Map[String, String]],
+}
+
+pub fn complete_params_to_json(p: CompleteParams) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    let mut ref_obj: Map[String, json_value.JsonValue] = map.new()
+    match p.target {
+        PromptRef(name: nm, title: ti) => {
+            json_value.obj_set_str(mut ref_obj, "type", "ref/prompt")
+            json_value.obj_set_str(mut ref_obj, "name", nm)
+            if let Some(t) = ti {
+                json_value.obj_set_str(mut ref_obj, "title", t)
+            }
+        },
+        ResourceRef(uri: u) => {
+            json_value.obj_set_str(mut ref_obj, "type", "ref/resource")
+            json_value.obj_set_str(mut ref_obj, "uri", u)
+        },
+    }
+    json_value.obj_set(mut obj, "ref", Object(take ref_obj))
+    let mut arg_obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut arg_obj, "name", p.argument_name)
+    json_value.obj_set_str(mut arg_obj, "value", p.argument_value)
+    json_value.obj_set(mut obj, "argument", Object(take arg_obj))
+    if let Some(ctx) = p.context_arguments {
+        let mut args_obj: Map[String, json_value.JsonValue] = map.new()
+        for (k, v) in ctx {
+            json_value.obj_set_str(mut args_obj, k, v)
+        }
+        let mut ctx_obj: Map[String, json_value.JsonValue] = map.new()
+        json_value.obj_set(mut ctx_obj, "arguments", Object(take args_obj))
+        json_value.obj_set(mut obj, "context", Object(take ctx_obj))
+    }
+    take obj
+}
+
+pub fn complete_params_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[CompleteParams, WireDecodeError] {
+    let Some(rv) = map.get(obj, "ref") else {
+        return Error(InvalidSchema(string.from("CompleteParams.ref required")))
+    }
+    let Some(ro) = json_value.as_object(rv) else {
+        return Error(InvalidSchema(string.from("CompleteParams.ref must be object")))
+    }
+    let Some(rtype) = json_value.obj_get_str(ro, "type") else {
+        return Error(InvalidSchema(string.from("CompleteParams.ref.type required")))
+    }
+    let target = if rtype == "ref/prompt" {
+        let Some(name) = json_value.obj_get_str(ro, "name") else {
+            return Error(InvalidSchema(string.from("ref/prompt.name required")))
+        }
+        PromptRef(name: take name, title: json_value.obj_get_str(ro, "title"))
+    } else if rtype == "ref/resource" {
+        let Some(uri) = json_value.obj_get_str(ro, "uri") else {
+            return Error(InvalidSchema(string.from("ref/resource.uri required")))
+        }
+        ResourceRef(uri: take uri)
+    } else {
+        return Error(InvalidSchema(string.from("Unknown completion ref type")))
+    }
+    let Some(av) = map.get(obj, "argument") else {
+        return Error(InvalidSchema(string.from("CompleteParams.argument required")))
+    }
+    let Some(ao) = json_value.as_object(av) else {
+        return Error(InvalidSchema(string.from("CompleteParams.argument must be object")))
+    }
+    let Some(aname) = json_value.obj_get_str(ao, "name") else {
+        return Error(InvalidSchema(string.from("argument.name required")))
+    }
+    let Some(aval) = json_value.obj_get_str(ao, "value") else {
+        return Error(InvalidSchema(string.from("argument.value required")))
+    }
+    let context_arguments: Option[Map[String, String]] = match map.get(obj, "context") {
+        None => None,
+        Some(cv) => {
+            let Some(co) = json_value.as_object(cv) else {
+                return Error(InvalidSchema(string.from("context must be object")))
+            }
+            match map.get(co, "arguments") {
+                None => None,
+                Some(cav) => {
+                    let Some(cao) = json_value.as_object(cav) else {
+                        return Error(InvalidSchema(string.from("context.arguments must be object")))
+                    }
+                    let mut out: Map[String, String] = map.new()
+                    for (k, v) in cao {
+                        let Some(vs) = json_value.as_str(v) else {
+                            return Error(InvalidSchema(
+                                string.from("context.arguments values must be strings"),
+                            ))
+                        }
+                        map.insert(mut out, string.from(k), string.from(vs))
+                    }
+                    Some(take out)
+                },
+            }
+        },
+    }
+    Ok(CompleteParams(
+        target: take target,
+        argument_name: take aname,
+        argument_value: take aval,
+        context_arguments: take context_arguments,
+    ))
+}
+
+pub type CompleteResult: send {
+    values: List[String],
+    total: Option[u64],
+    has_more: Option[bool],
+}
+
+pub fn complete_result_to_json(r: CompleteResult) -> Map[String, json_value.JsonValue] {
+    let mut comp: Map[String, json_value.JsonValue] = map.new()
+    let max_n = if list.len(r.values) > 100 {
+        100u64
+    } else {
+        list.len(r.values)
+    }
+    let mut arr: List[json_value.JsonValue] = list.with_capacity(max_n)
+    let mut i: u64 = 0
+    while i < max_n {
+        list.push(mut arr, json_value.from_str(r.values[i]))
+        i += 1
+    }
+    json_value.obj_set(mut comp, "values", Array(take arr))
+    if let Some(t) = r.total {
+        json_value.obj_set_u64(mut comp, "total", t)
+    }
+    if let Some(hm) = r.has_more {
+        json_value.obj_set_bool(mut comp, "hasMore", hm)
+    }
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set(mut obj, "completion", Object(take comp))
+    take obj
+}
+
+pub fn complete_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[CompleteResult, WireDecodeError] {
+    let Some(cv) = map.get(obj, "completion") else {
+        return Error(InvalidSchema(string.from("CompleteResult.completion required")))
+    }
+    let Some(co) = json_value.as_object(cv) else {
+        return Error(InvalidSchema(string.from("CompleteResult.completion must be object")))
+    }
+    let Some(vv) = map.get(co, "values") else {
+        return Error(InvalidSchema(string.from("completion.values required")))
+    }
+    let Some(arr) = json_value.as_array(vv) else {
+        return Error(InvalidSchema(string.from("completion.values must be array")))
+    }
+    let mut values: List[String] = list.with_capacity(list.len(arr))
+    for item in arr {
+        let Some(s) = json_value.as_str(item) else {
+            return Error(InvalidSchema(string.from("completion.values item must be string")))
+        }
+        list.push(mut values, string.from(s))
+    }
+    Ok(CompleteResult(
+        values: take values,
+        total: json_value.obj_get_u64(co, "total"),
+        has_more: json_value.obj_get_bool(co, "hasMore"),
+    ))
+}
+
+// ============================================================================
+// Logging (RFC 5424 levels)
+// ============================================================================
+pub type LoggingLevel: key + send = Debug | Info | Notice | Warning | ErrorLevel | Critical | Alert
+    | Emergency
+
+pub fn logging_level_severity(level: LoggingLevel) -> u8 {
+    match level {
+        Debug => 0,
+        Info => 1,
+        Notice => 2,
+        Warning => 3,
+        ErrorLevel => 4,
+        Critical => 5,
+        Alert => 6,
+        Emergency => 7,
+    }
+}
+
+pub fn logging_level_to_str(level: LoggingLevel) -> String {
+    match level {
+        Debug => string.from("debug"),
+        Info => string.from("info"),
+        Notice => string.from("notice"),
+        Warning => string.from("warning"),
+        ErrorLevel => string.from("error"),
+        Critical => string.from("critical"),
+        Alert => string.from("alert"),
+        Emergency => string.from("emergency"),
+    }
+}
+
+pub fn logging_level_from_str(s: String) -> Result[LoggingLevel, WireDecodeError] {
+    if s == "debug" {
+        Ok(Debug)
+    } else if s == "info" {
+        Ok(Info)
+    } else if s == "notice" {
+        Ok(Notice)
+    } else if s == "warning" {
+        Ok(Warning)
+    } else if s == "error" {
+        Ok(ErrorLevel)
+    } else if s == "critical" {
+        Ok(Critical)
+    } else if s == "alert" {
+        Ok(Alert)
+    } else if s == "emergency" {
+        Ok(Emergency)
+    } else {
+        Error(InvalidSchema(string.from("Invalid logging level")))
+    }
+}
+
+pub type LoggingMessageParams: send {
+    level: LoggingLevel,
+    logger: Option[String],
+    data: json_value.JsonValue,
+}
+
+pub fn logging_message_to_json(p: LoggingMessageParams) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "level", logging_level_to_str(p.level))
+    if let Some(l) = p.logger {
+        json_value.obj_set_str(mut obj, "logger", l)
+    }
+    json_value.obj_set(mut obj, "data", json_value.clone_value(p.data))
+    take obj
+}
+
+pub fn logging_message_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[LoggingMessageParams, WireDecodeError] {
+    let Some(ls) = json_value.obj_get_str(obj, "level") else {
+        return Error(InvalidSchema(string.from("LoggingMessage.level required")))
+    }
+    let level = logging_level_from_str(ls)?
+    let Some(data_v) = map.get(obj, "data") else {
+        return Error(InvalidSchema(string.from("LoggingMessage.data required")))
+    }
+    Ok(LoggingMessageParams(
+        level: level,
+        logger: json_value.obj_get_str(obj, "logger"),
+        data: json_value.clone_value(data_v),
+    ))
+}
+
+// ============================================================================
+// Roots, Sampling, Elicitation
+// ============================================================================
+pub type Root: send {
+    uri: String,
+    name: Option[String],
+}
+
+pub fn clone_root(r: Root) -> Root {
+    let nm = match r.name {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    Root(uri: string.from(r.uri), name: take nm)
+}
+
+pub fn root_to_json(r: Root) -> json_value.JsonValue {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "uri", r.uri)
+    if let Some(nm) = r.name {
+        json_value.obj_set_str(mut obj, "name", nm)
+    }
+    Object(take obj)
+}
+
+pub fn root_from_json(v: json_value.JsonValue) -> Result[Root, WireDecodeError] {
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("Root must be object")))
+    }
+    let Some(uri) = json_value.obj_get_str(obj, "uri") else {
+        return Error(InvalidSchema(string.from("Root.uri required")))
+    }
+    Ok(Root(uri: take uri, name: json_value.obj_get_str(obj, "name")))
+}
+
+pub type ListRootsResult: send {
+    roots: List[Root],
+}
+
+pub fn list_roots_result_to_json(r: ListRootsResult) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(r.roots))
+    for rt in r.roots {
+        list.push(mut arr, root_to_json(rt))
+    }
+    json_value.obj_set(mut obj, "roots", Array(take arr))
+    take obj
+}
+
+pub fn list_roots_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[ListRootsResult, WireDecodeError] {
+    let Some(rv) = map.get(obj, "roots") else {
+        return Error(InvalidSchema(string.from("ListRootsResult.roots required")))
+    }
+    let Some(arr) = json_value.as_array(rv) else {
+        return Error(InvalidSchema(string.from("ListRootsResult.roots must be array")))
+    }
+    let mut roots: List[Root] = list.with_capacity(list.len(arr))
+    for item in arr {
+        list.push(mut roots, root_from_json(item)?)
+    }
+    Ok(ListRootsResult(roots: take roots))
+}
+
+pub type SamplingMessage: send {
+    role: Role,
+    content: ContentBlock,
+}
+
+pub type CreateMessageParams: send {
+    messages: List[SamplingMessage],
+    max_tokens: u64,
+    system_prompt: Option[String],
+    temperature: Option[f64],
+    stop_sequences: Option[List[String]],
+    model_preferences: Option[Map[String, json_value.JsonValue]],
+}
+
+pub fn create_message_params_to_json(p: CreateMessageParams) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    let mut msgs: List[json_value.JsonValue] = list.with_capacity(list.len(p.messages))
+    for m in p.messages {
+        let mut mo: Map[String, json_value.JsonValue] = map.new()
+        json_value.obj_set_str(mut mo, "role", role_to_str(m.role))
+        json_value.obj_set(mut mo, "content", content_block_to_json(m.content))
+        list.push(mut msgs, Object(take mo))
+    }
+    json_value.obj_set(mut obj, "messages", Array(take msgs))
+    json_value.obj_set_u64(mut obj, "maxTokens", p.max_tokens)
+    if let Some(sp) = p.system_prompt {
+        json_value.obj_set_str(mut obj, "systemPrompt", sp)
+    }
+    if let Some(temp) = p.temperature {
+        json_value.obj_set_f64(mut obj, "temperature", temp)
+    }
+    if let Some(stops) = p.stop_sequences {
+        let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(stops))
+        for s in stops {
+            list.push(mut arr, json_value.from_str(s))
+        }
+        json_value.obj_set(mut obj, "stopSequences", Array(take arr))
+    }
+    if let Some(mp) = p.model_preferences {
+        json_value.obj_set(mut obj, "modelPreferences", Object(json_value.clone_object(mp)))
+    }
+    take obj
+}
+
+pub fn create_message_params_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[CreateMessageParams, WireDecodeError] {
+    let Some(mv) = map.get(obj, "messages") else {
+        return Error(InvalidSchema(string.from("CreateMessageParams.messages required")))
+    }
+    let Some(arr) = json_value.as_array(mv) else {
+        return Error(InvalidSchema(string.from("CreateMessageParams.messages must be array")))
+    }
+    let mut msgs: List[SamplingMessage] = list.with_capacity(list.len(arr))
+    for item in arr {
+        let pm = prompt_message_from_json(item)?
+        let PromptMessage(role: pm_role, content: take pm_content) = take pm
+        list.push(mut msgs, SamplingMessage(role: pm_role, content: take pm_content))
+    }
+    let Some(max_tokens) = json_value.obj_get_u64(obj, "maxTokens") else {
+        return Error(InvalidSchema(string.from("CreateMessageParams.maxTokens required")))
+    }
+    let stop_sequences: Option[List[String]] = match map.get(obj, "stopSequences") {
+        None => None,
+        Some(sv) => {
+            let Some(sa) = json_value.as_array(sv) else {
+                return Error(InvalidSchema(string.from("stopSequences must be array")))
+            }
+            let mut out: List[String] = list.with_capacity(list.len(sa))
+            for s in sa {
+                let Some(ss) = json_value.as_str(s) else {
+                    return Error(InvalidSchema(string.from("stopSequences item must be string")))
+                }
+                list.push(mut out, string.from(ss))
+            }
+            Some(take out)
+        },
+    }
+    let model_preferences: Option[Map[String, json_value.JsonValue]] = match map.get(obj,
+        "modelPreferences") {
+        None => None,
+        Some(mpv) => {
+            let Some(mpo) = json_value.as_object(mpv) else {
+                return Error(InvalidSchema(string.from("modelPreferences must be object")))
+            }
+            Some(json_value.clone_object(mpo))
+        },
+    }
+    Ok(CreateMessageParams(
+        messages: take msgs,
+        max_tokens: max_tokens,
+        system_prompt: json_value.obj_get_str(obj, "systemPrompt"),
+        temperature: json_value.obj_get_f64(obj, "temperature"),
+        stop_sequences: take stop_sequences,
+        model_preferences: take model_preferences,
+    ))
+}
+
+pub type CreateMessageResult: send {
+    role: Role,
+    content: ContentBlock,
+    model: String,
+    stop_reason: Option[String],
+}
+
+pub fn create_message_result_to_json(r: CreateMessageResult) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "role", role_to_str(r.role))
+    json_value.obj_set(mut obj, "content", content_block_to_json(r.content))
+    json_value.obj_set_str(mut obj, "model", r.model)
+    if let Some(sr) = r.stop_reason {
+        json_value.obj_set_str(mut obj, "stopReason", sr)
+    }
+    take obj
+}
+
+pub fn create_message_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[CreateMessageResult, WireDecodeError] {
+    let Some(rs) = json_value.obj_get_str(obj, "role") else {
+        return Error(InvalidSchema(string.from("CreateMessageResult.role required")))
+    }
+    let role = role_from_str(rs)?
+    let Some(cv) = map.get(obj, "content") else {
+        return Error(InvalidSchema(string.from("CreateMessageResult.content required")))
+    }
+    let content = content_block_from_json(cv)?
+    let Some(model) = json_value.obj_get_str(obj, "model") else {
+        return Error(InvalidSchema(string.from("CreateMessageResult.model required")))
+    }
+    Ok(CreateMessageResult(
+        role: role,
+        content: take content,
+        model: take model,
+        stop_reason: json_value.obj_get_str(obj, "stopReason"),
+    ))
+}
+
+pub type ElicitRequestParams: send = FormElicit(message: String, requested_schema: Map[String,
+    json_value.JsonValue]) | UrlElicit(message: String, elicitation_id: String, url: String)
+
+pub fn elicit_params_to_json(p: ElicitRequestParams) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    match p {
+        FormElicit(message: msg, requested_schema: schema) => {
+            json_value.obj_set_str(mut obj, "mode", "form")
+            json_value.obj_set_str(mut obj, "message", msg)
+            json_value.obj_set(
+                mut obj,
+                "requestedSchema",
+                Object(json_value.clone_object(schema)),
+            )
+        },
+        UrlElicit(message: msg, elicitation_id: eid, url: u) => {
+            json_value.obj_set_str(mut obj, "mode", "url")
+            json_value.obj_set_str(mut obj, "message", msg)
+            json_value.obj_set_str(mut obj, "elicitationId", eid)
+            json_value.obj_set_str(mut obj, "url", u)
+        },
+    }
+    take obj
+}
+
+pub fn elicit_params_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[ElicitRequestParams, WireDecodeError] {
+    let Some(msg) = json_value.obj_get_str(obj, "message") else {
+        return Error(InvalidSchema(string.from("ElicitRequestParams.message required")))
+    }
+    let mode = match json_value.obj_get_str(obj, "mode") {
+        Some(take m) => take m,
+        None => string.from("form"),
+    }
+    if mode == "url" {
+        let Some(eid) = json_value.obj_get_str(obj, "elicitationId") else {
+            return Error(InvalidSchema(string.from("UrlElicit.elicitationId required")))
+        }
+        let Some(url) = json_value.obj_get_str(obj, "url") else {
+            return Error(InvalidSchema(string.from("UrlElicit.url required")))
+        }
+        return Ok(UrlElicit(message: take msg, elicitation_id: take eid, url: take url))
+    }
+    if mode == "form" {
+        let Some(sv) = map.get(obj, "requestedSchema") else {
+            return Error(InvalidSchema(string.from("FormElicit.requestedSchema required")))
+        }
+        let Some(so) = json_value.as_object(sv) else {
+            return Error(InvalidSchema(string.from("requestedSchema must be object")))
+        }
+        return Ok(FormElicit(message: take msg, requested_schema: json_value.clone_object(so)))
+    }
+    Error(InvalidSchema(string.from("ElicitRequestParams.mode must be form or url")))
+}
+
+pub type ElicitAction: key + send = Accept | Decline | Cancel
+
+pub fn elicit_action_to_str(a: ElicitAction) -> String {
+    match a {
+        Accept => string.from("accept"),
+        Decline => string.from("decline"),
+        Cancel => string.from("cancel"),
+    }
+}
+
+pub fn elicit_action_from_str(s: String) -> Result[ElicitAction, WireDecodeError] {
+    if s == "accept" {
+        Ok(Accept)
+    } else if s == "decline" {
+        Ok(Decline)
+    } else if s == "cancel" {
+        Ok(Cancel)
+    } else {
+        Error(InvalidSchema(string.from("ElicitResult.action must be accept, decline, or cancel")))
+    }
+}
+
+pub type ElicitResult: send {
+    action: ElicitAction,
+    content: Option[Map[String, json_value.JsonValue]],
+}
+
+pub fn elicit_result_to_json(r: ElicitResult) -> Map[String, json_value.JsonValue] {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut obj, "action", elicit_action_to_str(r.action))
+    if let Some(c) = r.content {
+        json_value.obj_set(mut obj, "content", Object(json_value.clone_object(c)))
+    }
+    take obj
+}
+
+pub fn elicit_result_from_json(
+    obj: Map[String, json_value.JsonValue],
+) -> Result[ElicitResult, WireDecodeError] {
+    let Some(as_str) = json_value.obj_get_str(obj, "action") else {
+        return Error(InvalidSchema(string.from("ElicitResult.action required")))
+    }
+    let action = elicit_action_from_str(as_str)?
+    let content: Option[Map[String, json_value.JsonValue]] = match map.get(obj, "content") {
+        None => None,
+        Some(cv) => {
+            let Some(co) = json_value.as_object(cv) else {
+                return Error(InvalidSchema(string.from("ElicitResult.content must be object")))
+            }
+            Some(json_value.clone_object(co))
+        },
+    }
+    Ok(ElicitResult(action: action, content: take content))
+}

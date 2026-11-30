@@ -1,0 +1,783 @@
+// MCP Client implementation matching @modelcontextprotocol/client Client.
+// Supports InMemoryTransport (TransportChannel) and Stdio child process pipes (ReadHalf/WriteHalf),
+// with Streamable HTTP transport integration in streamable_http.hirsel.
+pub type SamplingHandler = own[send] fn(types.CreateMessageParams) -> Result[
+    types.CreateMessageResult, errors.ProtocolError]
+
+pub type ElicitationHandler = own[send] fn(types.ElicitRequestParams) -> Result[types.ElicitResult,
+    errors.ProtocolError]
+
+pub type ClientTransport: send = Channel(transport.TransportChannel) | Pipe(writer: WriteHalf,
+    reader: ReadHalf, read_buf: stdio.ReadBuffer) | Stdio(input: Stdin, output: Stdout,
+    read_buf: stdio.ReadBuffer)
+
+pub type ClientOptions: send {
+    capabilities: types.ClientCapabilities,
+    supported_protocol_versions: List[String],
+    enforce_strict_capabilities: bool,
+    list_max_pages: u64,
+}
+
+pub fn default_options() -> ClientOptions {
+    ClientOptions(
+        capabilities: types.empty_client_capabilities(),
+        supported_protocol_versions: constants.supported_protocol_versions(),
+        enforce_strict_capabilities: false,
+        list_max_pages: constants.DEFAULT_LIST_MAX_PAGES,
+    )
+}
+
+pub type Client: send {
+    client_info: types.Implementation,
+    capabilities: types.ClientCapabilities,
+    supported_protocol_versions: List[String],
+    enforce_strict_capabilities: bool,
+    list_max_pages: u64,
+    next_id: i64,
+    connected: bool,
+    protocol_version: Option[String],
+    server_info: Option[types.Implementation],
+    server_capabilities: Option[types.ServerCapabilities],
+    server_instructions: Option[String],
+    // Client-side server-request handlers
+    roots: List[types.Root],
+    sampling_handler: Option[SamplingHandler],
+    elicitation_handler: Option[ElicitationHandler],
+    // Buffered inbound server notifications
+    notifications: List[types.JsonRpcNotification],
+    transport_end: Option[ClientTransport],
+}
+
+pub fn new(take info: types.Implementation, take opts: ClientOptions) -> Client {
+    let ClientOptions(
+        capabilities: take caps,
+        supported_protocol_versions: take versions,
+        enforce_strict_capabilities: strict,
+        list_max_pages: max_pages,
+    ) = take opts
+    Client(
+        client_info: take info,
+        capabilities: take caps,
+        supported_protocol_versions: take versions,
+        enforce_strict_capabilities: strict,
+        list_max_pages: if max_pages == 0 {
+            constants.DEFAULT_LIST_MAX_PAGES
+        } else {
+            max_pages
+        },
+        next_id: 1,
+        connected: false,
+        protocol_version: None,
+        server_info: None,
+        server_capabilities: None,
+        server_instructions: None,
+        roots: list.new(),
+        sampling_handler: None,
+        elicitation_handler: None,
+        notifications: list.new(),
+        transport_end: None,
+    )
+}
+
+pub fn set_roots(mut cl: Client, take roots: List[types.Root]) {
+    cl.roots = take roots
+    if cl.capabilities.roots == None {
+        cl.capabilities.roots = Some(types.ListChangedCapability(list_changed: Some(true)))
+    }
+}
+
+pub fn set_sampling_handler(mut cl: Client, take handler: SamplingHandler) {
+    cl.sampling_handler = Some(take handler)
+    match cl.capabilities.sampling {
+        Some(_) => {},
+        None => {
+            let empty: Map[String, json_value.JsonValue] = map.new()
+            cl.capabilities.sampling = Some(take empty)
+        },
+    }
+}
+
+pub fn set_elicitation_handler(mut cl: Client, take handler: ElicitationHandler) {
+    cl.elicitation_handler = Some(take handler)
+    if cl.capabilities.elicitation == None {
+        cl.capabilities.elicitation = Some(types.ElicitationCapability(form: true, url: true))
+    }
+}
+
+pub fn drain_notifications(mut cl: Client) -> List[types.JsonRpcNotification] {
+    let mut out: List[types.JsonRpcNotification] = list.new()
+    for n in cl.notifications {
+        let p = match n.params {
+            Some(m) => Some(json_value.clone_object(m)),
+            None => None,
+        }
+        list.push(
+            mut out,
+            types.JsonRpcNotification(method: string.from(n.method), params: take p),
+        )
+    }
+    list.clear(mut cl.notifications)
+    take out
+}
+
+fn next_request_id(mut cl: Client) -> types.RequestId {
+    let id = cl.next_id
+    cl.next_id += 1
+    IntId(id)
+}
+
+fn send_raw(mut cl: Client, take msg: types.JsonRpcMessage) -> Result[(), errors.McpError] waits {
+    let Some(take tr) = replace(mut cl.transport_end, None) else {
+        return Error(Sdk(errors.sdk_error(NotConnected, "Client transport is not connected")))
+    }
+    match take tr {
+        Channel(take ch) => {
+            let res = transport.send(ch, take msg)
+            cl.transport_end = Some(Channel(take ch))
+            match res {
+                Ok(()) => Ok(()),
+                Error(_) => {
+                    Error(Sdk(errors.sdk_error(ConnectionClosed, "Transport connection closed")))
+                },
+            }
+        },
+        Pipe(writer: take w, reader: take r, read_buf: take rb) => {
+            let mut wr = take w
+            let res = stdio.write_pipe_message(mut wr, msg)
+            cl.transport_end = Some(Pipe(writer: take wr, reader: take r, read_buf: take rb))
+            match res {
+                Ok(()) => Ok(()),
+                Error(_) => Error(Sdk(errors.sdk_error(SendFailed, "Failed to write to pipe"))),
+            }
+        },
+        Stdio(input: in_cap, output: out_cap, read_buf: take rb) => {
+            let res = stdio.write_stdout_message(out_cap, msg)
+            cl.transport_end = Some(Stdio(input: in_cap, output: out_cap, read_buf: take rb))
+            match res {
+                Ok(()) => Ok(()),
+                Error(_) => Error(Sdk(errors.sdk_error(SendFailed, "Failed to write to stdout"))),
+            }
+        },
+    }
+}
+
+fn recv_raw(mut cl: Client) -> Result[types.JsonRpcMessage, errors.McpError] waits {
+    let Some(take tr) = replace(mut cl.transport_end, None) else {
+        return Error(Sdk(errors.sdk_error(NotConnected, "Client transport is not connected")))
+    }
+    match take tr {
+        Channel(take ch) => {
+            let res = transport.receive(ch)
+            cl.transport_end = Some(Channel(take ch))
+            match take res {
+                Ok(take msg) => Ok(take msg),
+                Error(_) => {
+                    Error(Sdk(errors.sdk_error(ConnectionClosed, "Transport connection closed")))
+                },
+            }
+        },
+        Pipe(writer: take w, reader: take r, read_buf: take rb) => {
+            let mut rd = take r
+            let mut buf = take rb
+            let res = stdio.read_pipe_message(mut rd, mut buf)
+            cl.transport_end = Some(Pipe(writer: take w, reader: take rd, read_buf: take buf))
+            match take res {
+                Ok(Some(take msg)) => Ok(take msg),
+                Ok(None) => {
+                    Error(Sdk(errors.sdk_error(ConnectionClosed, "Server closed stdout pipe")))
+                },
+                Error(SchemaError(take reason)) => {
+                    Error(Sdk(errors.sdk_error(InvalidResult, reason)))
+                },
+                Error(_) => {
+                    Error(Sdk(errors.sdk_error(ConnectionClosed, "Failed to read from pipe")))
+                },
+            }
+        },
+        Stdio(input: in_cap, output: out_cap, read_buf: take rb) => {
+            let mut buf = take rb
+            let res = stdio.read_stdin_message(in_cap, mut buf)
+            cl.transport_end = Some(Stdio(input: in_cap, output: out_cap, read_buf: take buf))
+            match take res {
+                Ok(Some(take msg)) => Ok(take msg),
+                Ok(None) => {
+                    Error(Sdk(errors.sdk_error(ConnectionClosed, "Server closed stdin stream")))
+                },
+                Error(SchemaError(take reason)) => {
+                    Error(Sdk(errors.sdk_error(InvalidResult, reason)))
+                },
+                Error(_) => {
+                    Error(Sdk(errors.sdk_error(ConnectionClosed, "Failed to read from stdin")))
+                },
+            }
+        },
+    }
+}
+
+// Handles server-initiated requests arriving while waiting for a client request's response.
+fn handle_inbound_server_request(
+    cl: Client,
+    req: types.JsonRpcRequest,
+) -> types.JsonRpcMessage {
+    let req_id = types.clone_request_id(req.id)
+    if req.method == "ping" {
+        let empty: Map[String, json_value.JsonValue] = map.new()
+        return ResultResponse(types.JsonRpcResultResponse(id: take req_id, result: take empty))
+    }
+    if req.method == "roots/list" {
+        let mut out: List[types.Root] = list.with_capacity(list.len(cl.roots))
+        for rt in cl.roots {
+            list.push(mut out, types.clone_root(rt))
+        }
+        let res = types.list_roots_result_to_json(types.ListRootsResult(roots: take out))
+        return ResultResponse(types.JsonRpcResultResponse(id: take req_id, result: take res))
+    }
+    if req.method == "sampling/createMessage" {
+        if let Some(handler) = view cl.sampling_handler {
+            if let Some(p) = view req.params {
+                match types.create_message_params_from_json(p) {
+                    Ok(take sp) => {
+                        match (handler)(sp) {
+                            Ok(take sr) => {
+                                return ResultResponse(types.JsonRpcResultResponse(
+                                    id: take req_id,
+                                    result: types.create_message_result_to_json(sr),
+                                ))
+                            },
+                            Error(take err) => {
+                                return types.make_error_response(Some(take req_id), err)
+                            },
+                        }
+                    },
+                    Error(_) => {
+                        return types.make_error_response(
+                            Some(take req_id),
+                            errors.protocol_error(InvalidParams, "Invalid sampling params"),
+                        )
+                    },
+                }
+            }
+        }
+    }
+    if req.method == "elicitation/create" {
+        if let Some(handler) = view cl.elicitation_handler {
+            if let Some(p) = view req.params {
+                match types.elicit_params_from_json(p) {
+                    Ok(take ep) => {
+                        match (handler)(ep) {
+                            Ok(take er) => {
+                                return ResultResponse(types.JsonRpcResultResponse(
+                                    id: take req_id,
+                                    result: types.elicit_result_to_json(er),
+                                ))
+                            },
+                            Error(take err) => {
+                                return types.make_error_response(Some(take req_id), err)
+                            },
+                        }
+                    },
+                    Error(_) => {
+                        return types.make_error_response(
+                            Some(take req_id),
+                            errors.protocol_error(InvalidParams, "Invalid elicitation params"),
+                        )
+                    },
+                }
+            }
+        }
+    }
+    types.make_error_response(
+        Some(take req_id),
+        errors.protocol_error(MethodNotFound, "Method not found"),
+    )
+}
+
+pub fn request_raw(
+    mut cl: Client,
+    method: String,
+    take params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.McpError] waits {
+    let id = next_request_id(mut cl)
+    let req_msg: types.JsonRpcMessage = Request(types.JsonRpcRequest(
+        id: types.clone_request_id(id),
+        method: string.from(method),
+        params: take params,
+    ))
+    send_raw(mut cl, take req_msg)?
+    loop {
+        let msg = recv_raw(mut cl)?
+        match take msg {
+            ResultResponse(take res) => {
+                let types.JsonRpcResultResponse(id: res_id, result: take res_obj) = take res
+                if res_id == id {
+                    return Ok(take res_obj)
+                }
+            },
+            ErrorResponse(take err) => {
+                let types.JsonRpcErrorResponse(id: err_id, error: take err_body) = take err
+                let matches = match err_id {
+                    Some(rid) => rid == id,
+                    None => true,
+                }
+                if matches {
+                    let types.JsonRpcErrorObject(
+                        code: ecode,
+                        message: emsg,
+                        data: take edata,
+                    ) = take err_body
+                    let perr = errors.from_wire_error(ecode, emsg, take edata)
+                    return Error(Protocol(take perr))
+                }
+            },
+            Notification(take n) => {
+                list.push(mut cl.notifications, take n)
+            },
+            Request(take sreq) => {
+                let reply = handle_inbound_server_request(cl, sreq)
+                send_raw(mut cl, take reply)?
+            },
+        }
+    }
+}
+
+pub fn notify_raw(
+    mut cl: Client,
+    method: String,
+    take params: Option[Map[String, json_value.JsonValue]],
+) -> Result[(), errors.McpError] waits {
+    let msg: types.JsonRpcMessage = Notification(types.JsonRpcNotification(
+        method: string.from(method),
+        params: take params,
+    ))
+    send_raw(mut cl, take msg)
+}
+
+fn check_server_capability(cl: Client, method: String) -> Result[(), errors.McpError] {
+    if !cl.enforce_strict_capabilities {
+        return Ok(())
+    }
+    let Some(caps) = view cl.server_capabilities else {
+        return Error(Sdk(errors.sdk_error(NotInitialized, "Client is not initialized")))
+    }
+    if (method == "tools/list" || method == "tools/call") && caps.tools == None {
+        return Error(Sdk(errors.sdk_error(
+            CapabilityNotSupported,
+            "Server does not support tools",
+        )))
+    }
+    if (method == "resources/list" || method == "resources/templates/list" || method ==
+        "resources/read") && caps.resources == None {
+        return Error(Sdk(errors.sdk_error(
+            CapabilityNotSupported,
+            "Server does not support resources",
+        )))
+    }
+    if method == "resources/subscribe" || method == "resources/unsubscribe" {
+        match view caps.resources {
+            Some(r) => {
+                if r.subscribe != Some(true) {
+                    return Error(Sdk(errors.sdk_error(
+                        CapabilityNotSupported,
+                        "Server does not support resource subscriptions",
+                    )))
+                }
+            },
+            None => {
+                return Error(Sdk(errors.sdk_error(
+                    CapabilityNotSupported,
+                    "Server does not support resources",
+                )))
+            },
+        }
+    }
+    if (method == "prompts/list" || method == "prompts/get") && caps.prompts == None {
+        return Error(Sdk(errors.sdk_error(
+            CapabilityNotSupported,
+            "Server does not support prompts",
+        )))
+    }
+    if method == "logging/setLevel" && !caps.logging {
+        return Error(Sdk(errors.sdk_error(
+            CapabilityNotSupported,
+            "Server does not support logging",
+        )))
+    }
+    if method == "completion/complete" && !caps.completions {
+        return Error(Sdk(errors.sdk_error(
+            CapabilityNotSupported,
+            "Server does not support completions",
+        )))
+    }
+    Ok(())
+}
+
+// Connects over an in-memory TransportChannel and runs the MCP initialize handshake.
+pub fn connect_channel(
+    mut cl: Client,
+    take ch: transport.TransportChannel,
+) -> Result[types.InitializeResult, errors.McpError] waits {
+    if cl.connected {
+        return Error(Sdk(errors.sdk_error(AlreadyConnected, "Client is already connected")))
+    }
+    cl.transport_end = Some(Channel(take ch))
+    perform_initialize(mut cl)
+}
+
+// Connects over stdio pipes (e.g. from exec.spawn) and runs the MCP initialize handshake.
+pub fn connect_pipes(
+    mut cl: Client,
+    take writer: WriteHalf,
+    take reader: ReadHalf,
+) -> Result[types.InitializeResult, errors.McpError] waits {
+    if cl.connected {
+        return Error(Sdk(errors.sdk_error(AlreadyConnected, "Client is already connected")))
+    }
+    cl.transport_end = Some(Pipe(writer: take writer, reader: take reader,
+        read_buf: stdio.read_buffer_new()))
+    perform_initialize(mut cl)
+}
+
+// Connects over Stdin/Stdout streams and runs the MCP initialize handshake.
+pub fn connect_stdio(
+    mut cl: Client,
+    input: Stdin,
+    output: Stdout,
+) -> Result[types.InitializeResult, errors.McpError] waits {
+    if cl.connected {
+        return Error(Sdk(errors.sdk_error(AlreadyConnected, "Client is already connected")))
+    }
+    cl.transport_end = Some(Stdio(input: input, output: output, read_buf: stdio.read_buffer_new()))
+    perform_initialize(mut cl)
+}
+
+fn perform_initialize(mut cl: Client) -> Result[types.InitializeResult, errors.McpError] waits {
+    let legacy = constants.legacy_protocol_versions(cl.supported_protocol_versions)
+    let requested_version = if list.len(legacy) > 0 {
+        string.from(legacy[0])
+    } else {
+        string.from(constants.LATEST_PROTOCOL_VERSION)
+    }
+    let params = types.initialize_params_to_json(types.InitializeRequestParams(
+        protocol_version: take requested_version,
+        capabilities: types.clone_client_capabilities(cl.capabilities),
+        client_info: types.clone_implementation(cl.client_info),
+    ))
+    let raw_res = request_raw(mut cl, "initialize", Some(take params))?
+    let init_res = match types.initialize_result_from_json(raw_res) {
+        Ok(take r) => take r,
+        Error(_) => {
+            return Error(Sdk(errors.sdk_error(InvalidResult, "Invalid InitializeResult")))
+        },
+    }
+    if !constants.contains_version(cl.supported_protocol_versions, init_res.protocol_version) {
+        let mut msg = string.from("Server's protocol version is not supported: ")
+        string.push(mut msg, init_res.protocol_version)
+        return Error(Sdk(errors.sdk_error(EraNegotiationFailed, msg)))
+    }
+    cl.protocol_version = Some(string.from(init_res.protocol_version))
+    cl.server_info = Some(types.clone_implementation(init_res.server_info))
+    cl.server_capabilities = Some(types.clone_server_capabilities(init_res.capabilities))
+    cl.server_instructions = match init_res.instructions {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    cl.connected = true
+    notify_raw(mut cl, "notifications/initialized", None)?
+    Ok(take init_res)
+}
+
+pub fn close(mut cl: Client) {
+    cl.connected = false
+    let _ = replace(mut cl.transport_end, None)
+}
+
+// ============================================================================
+// High-Level Client MCP Operations
+// ============================================================================
+pub fn ping(mut cl: Client) -> Result[(), errors.McpError] waits {
+    let _ = request_raw(mut cl, "ping", None)?
+    Ok(())
+}
+
+pub fn discover(mut cl: Client) -> Result[types.DiscoverResult, errors.McpError] waits {
+    let raw = request_raw(mut cl, "server/discover", None)?
+    match types.discover_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid DiscoverResult"))),
+    }
+}
+
+pub fn list_tools(
+    mut cl: Client,
+    cursor: Option[String],
+) -> Result[types.ListToolsResult, errors.McpError] waits {
+    check_server_capability(cl, "tools/list")?
+    let params = match cursor {
+        Some(c) => {
+            let mut m: Map[String, json_value.JsonValue] = map.new()
+            json_value.obj_set_str(mut m, "cursor", c)
+            Some(take m)
+        },
+        None => None,
+    }
+    let raw = request_raw(mut cl, "tools/list", take params)?
+    match types.list_tools_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListToolsResult"))),
+    }
+}
+
+pub fn list_all_tools(mut cl: Client) -> Result[List[types.Tool], errors.McpError] waits {
+    let mut all: List[types.Tool] = list.new()
+    let mut cursor: Option[String] = None
+    let mut pages: u64 = 0
+    loop {
+        pages += 1
+        if pages > cl.list_max_pages {
+            return Error(Sdk(errors.sdk_error(
+                ListPaginationExceeded,
+                "tools/list pagination exceeded list_max_pages",
+            )))
+        }
+        let page = list_tools(mut cl, cursor)?
+        let types.ListToolsResult(tools: take page_tools, next_cursor: take next_c) = take page
+        for t in page_tools {
+            list.push(mut all, types.clone_tool(t))
+        }
+        match take next_c {
+            Some(take next) => {
+                cursor = Some(take next)
+            },
+            None => return Ok(take all),
+        }
+    }
+}
+
+pub fn call_tool(
+    mut cl: Client,
+    name: String,
+    take arguments: Option[Map[String, json_value.JsonValue]],
+) -> Result[types.CallToolResult, errors.McpError] waits {
+    check_server_capability(cl, "tools/call")?
+    let params = types.call_tool_params_to_json(types.CallToolParams(
+        name: string.from(name),
+        arguments: take arguments,
+    ))
+    let raw = request_raw(mut cl, "tools/call", Some(take params))?
+    match types.call_tool_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid CallToolResult"))),
+    }
+}
+
+pub fn list_resources(
+    mut cl: Client,
+    cursor: Option[String],
+) -> Result[types.ListResourcesResult, errors.McpError] waits {
+    check_server_capability(cl, "resources/list")?
+    let params = match cursor {
+        Some(c) => {
+            let mut m: Map[String, json_value.JsonValue] = map.new()
+            json_value.obj_set_str(mut m, "cursor", c)
+            Some(take m)
+        },
+        None => None,
+    }
+    let raw = request_raw(mut cl, "resources/list", take params)?
+    match types.list_resources_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListResourcesResult"))),
+    }
+}
+
+pub fn list_all_resources(mut cl: Client) -> Result[List[types.Resource], errors.McpError] waits {
+    let mut all: List[types.Resource] = list.new()
+    let mut cursor: Option[String] = None
+    let mut pages: u64 = 0
+    loop {
+        pages += 1
+        if pages > cl.list_max_pages {
+            return Error(Sdk(errors.sdk_error(
+                ListPaginationExceeded,
+                "resources/list pagination exceeded list_max_pages",
+            )))
+        }
+        let page = list_resources(mut cl, cursor)?
+        let types.ListResourcesResult(resources: take page_res, next_cursor: take next_c) =
+            take page
+        for r in page_res {
+            list.push(mut all, types.clone_resource(r))
+        }
+        match take next_c {
+            Some(take next) => {
+                cursor = Some(take next)
+            },
+            None => return Ok(take all),
+        }
+    }
+}
+
+pub fn list_resource_templates(
+    mut cl: Client,
+    cursor: Option[String],
+) -> Result[types.ListResourceTemplatesResult, errors.McpError] waits {
+    check_server_capability(cl, "resources/templates/list")?
+    let params = match cursor {
+        Some(c) => {
+            let mut m: Map[String, json_value.JsonValue] = map.new()
+            json_value.obj_set_str(mut m, "cursor", c)
+            Some(take m)
+        },
+        None => None,
+    }
+    let raw = request_raw(mut cl, "resources/templates/list", take params)?
+    match types.list_resource_templates_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => {
+            Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListResourceTemplatesResult")))
+        },
+    }
+}
+
+pub fn read_resource(
+    mut cl: Client,
+    uri: String,
+) -> Result[types.ReadResourceResult, errors.McpError] waits {
+    check_server_capability(cl, "resources/read")?
+    let mut p: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut p, "uri", uri)
+    let raw = request_raw(mut cl, "resources/read", Some(take p))?
+    match types.read_resource_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ReadResourceResult"))),
+    }
+}
+
+pub fn subscribe_resource(mut cl: Client, uri: String) -> Result[(), errors.McpError] waits {
+    check_server_capability(cl, "resources/subscribe")?
+    let mut p: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut p, "uri", uri)
+    let _ = request_raw(mut cl, "resources/subscribe", Some(take p))?
+    Ok(())
+}
+
+pub fn unsubscribe_resource(mut cl: Client, uri: String) -> Result[(), errors.McpError] waits {
+    check_server_capability(cl, "resources/unsubscribe")?
+    let mut p: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut p, "uri", uri)
+    let _ = request_raw(mut cl, "resources/unsubscribe", Some(take p))?
+    Ok(())
+}
+
+pub fn list_prompts(
+    mut cl: Client,
+    cursor: Option[String],
+) -> Result[types.ListPromptsResult, errors.McpError] waits {
+    check_server_capability(cl, "prompts/list")?
+    let params = match cursor {
+        Some(c) => {
+            let mut m: Map[String, json_value.JsonValue] = map.new()
+            json_value.obj_set_str(mut m, "cursor", c)
+            Some(take m)
+        },
+        None => None,
+    }
+    let raw = request_raw(mut cl, "prompts/list", take params)?
+    match types.list_prompts_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListPromptsResult"))),
+    }
+}
+
+pub fn list_all_prompts(mut cl: Client) -> Result[List[types.Prompt], errors.McpError] waits {
+    let mut all: List[types.Prompt] = list.new()
+    let mut cursor: Option[String] = None
+    let mut pages: u64 = 0
+    loop {
+        pages += 1
+        if pages > cl.list_max_pages {
+            return Error(Sdk(errors.sdk_error(
+                ListPaginationExceeded,
+                "prompts/list pagination exceeded list_max_pages",
+            )))
+        }
+        let page = list_prompts(mut cl, cursor)?
+        let types.ListPromptsResult(prompts: take page_prompts, next_cursor: take next_c) =
+            take page
+        for p in page_prompts {
+            list.push(mut all, types.clone_prompt(p))
+        }
+        match take next_c {
+            Some(take next) => {
+                cursor = Some(take next)
+            },
+            None => return Ok(take all),
+        }
+    }
+}
+
+pub fn get_prompt(
+    mut cl: Client,
+    name: String,
+    arguments: Option[Map[String, String]],
+) -> Result[types.GetPromptResult, errors.McpError] waits {
+    check_server_capability(cl, "prompts/get")?
+    let mut p: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut p, "name", name)
+    if let Some(args) = view arguments {
+        let mut ao: Map[String, json_value.JsonValue] = map.new()
+        for (k, v) in args {
+            json_value.obj_set_str(mut ao, k, v)
+        }
+        json_value.obj_set(mut p, "arguments", Object(take ao))
+    }
+    let raw = request_raw(mut cl, "prompts/get", Some(take p))?
+    match types.get_prompt_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid GetPromptResult"))),
+    }
+}
+
+pub fn complete(
+    mut cl: Client,
+    params: types.CompleteParams,
+) -> Result[types.CompleteResult, errors.McpError] waits {
+    check_server_capability(cl, "completion/complete")?
+    let raw = request_raw(mut cl, "completion/complete", Some(types.complete_params_to_json(
+        params)))?
+    match types.complete_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid CompleteResult"))),
+    }
+}
+
+pub fn set_logging_level(
+    mut cl: Client,
+    level: types.LoggingLevel,
+) -> Result[(), errors.McpError] waits {
+    check_server_capability(cl, "logging/setLevel")?
+    let mut p: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut p, "level", types.logging_level_to_str(level))
+    let _ = request_raw(mut cl, "logging/setLevel", Some(take p))?
+    Ok(())
+}
+
+pub fn send_roots_list_changed(mut cl: Client) -> Result[(), errors.McpError] waits {
+    notify_raw(mut cl, "notifications/roots/list_changed", None)
+}
+
+pub fn send_cancelled(
+    mut cl: Client,
+    request_id: types.RequestId,
+    reason: Option[String],
+) -> Result[(), errors.McpError] waits {
+    let r = match reason {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let p = types.cancelled_params_to_json(types.CancelledNotificationParams(
+        request_id: Some(types.clone_request_id(request_id)),
+        reason: take r,
+    ))
+    notify_raw(mut cl, "notifications/cancelled", Some(take p))
+}

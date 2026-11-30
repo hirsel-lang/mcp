@@ -1,0 +1,806 @@
+// Conformance & differential test harness consuming github.com/gillesmag/hirsel_mcp as a package.
+// Modes:
+//   stdio-server              Runs a full-featured Hirsel MCP server on stdin/stdout
+//   stdio-client              Runs a Hirsel MCP client on stdin/stdout, writes JSON report to stderr
+//   http-server <port> <mode> Runs a live Streamable HTTP server (mode: sse|json|stateless-json|resumable)
+//   http-client <port> <path> Connects Hirsel StreamableHttpClient to an MCP HTTP server, prints JSON report
+//   oracle                    Reads newline-delimited JSON oracle queries on stdin, prints JSON verdicts
+fn build_conformance_server() -> mcp.server.McpServer {
+    let mut opts = mcp.server.default_options()
+    opts.instructions = Some(string.from("Hirsel MCP conformance server"))
+    let mut srv = mcp.server.with_options(
+        mcp.types.implementation("hirsel-conformance-server", "0.1.0"),
+        take opts,
+    )
+    mcp.server.enable_modern_protocol(mut srv)
+    mcp.server.enable_logging(mut srv)
+    // Tool: add
+    let mut add_props: Map[String, mcp.json_value.JsonValue] = map.new()
+    let mut num_schema_a: Map[String, mcp.json_value.JsonValue] = map.new()
+    mcp.json_value.obj_set_str(mut num_schema_a, "type", "integer")
+    mcp.json_value.obj_set(mut add_props, "a", Object(take num_schema_a))
+    let mut num_schema_b: Map[String, mcp.json_value.JsonValue] = map.new()
+    mcp.json_value.obj_set_str(mut num_schema_b, "type", "integer")
+    mcp.json_value.obj_set(mut add_props, "b", Object(take num_schema_b))
+    let mut add_schema = mcp.types.empty_input_schema()
+    mcp.json_value.obj_set(mut add_schema, "properties", Object(take add_props))
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        mcp.types.Tool(
+            name: string.from("add"),
+            title: Some(string.from("Add Numbers")),
+            description: Some(string.from("Adds two integers a and b")),
+            input_schema: take add_schema,
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            meta: None,
+        ),
+        fn(args: Map[String, mcp.json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            let a = match mcp.json_value.obj_get_i64(args, "a") {
+                Some(n) => n,
+                None => 0,
+            }
+            let b = match mcp.json_value.obj_get_i64(args, "b") {
+                Some(n) => n,
+                None => 0,
+            }
+            let mut s = string.new()
+            string.push_i64(mut s, a + b)
+            Ok(mcp.types.call_tool_text(s))
+        },
+    ))
+    // Tool: echo
+    let mut echo_props: Map[String, mcp.json_value.JsonValue] = map.new()
+    let mut str_schema: Map[String, mcp.json_value.JsonValue] = map.new()
+    mcp.json_value.obj_set_str(mut str_schema, "type", "string")
+    mcp.json_value.obj_set(mut echo_props, "message", Object(take str_schema))
+    let mut echo_schema = mcp.types.empty_input_schema()
+    mcp.json_value.obj_set(mut echo_schema, "properties", Object(take echo_props))
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        mcp.types.Tool(
+            name: string.from("echo"),
+            title: None,
+            description: Some(string.from("Echoes message")),
+            input_schema: take echo_schema,
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            meta: None,
+        ),
+        fn(args: Map[String, mcp.json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            let msg = match mcp.json_value.obj_get_str(args, "message") {
+                Some(take s) => take s,
+                None => string.from(""),
+            }
+            Ok(mcp.types.call_tool_text(msg))
+        },
+    ))
+    // Tool: structured (returns structuredContent without explicit content to test TS SDK compat)
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        mcp.types.Tool(
+            name: string.from("structured"),
+            title: None,
+            description: Some(string.from("Returns structuredContent")),
+            input_schema: mcp.types.empty_input_schema(),
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            meta: None,
+        ),
+        fn(_args: Map[String, mcp.json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            let mut sc: Map[String, mcp.json_value.JsonValue] = map.new()
+            mcp.json_value.obj_set_str(mut sc, "status", "ok")
+            mcp.json_value.obj_set_i64(mut sc, "value", 42)
+            Ok(mcp.types.CallToolResult(
+                content: list.new(),
+                structured_content: Some(take sc),
+                is_error: None,
+            ))
+        },
+    ))
+    // Tool: fail_tool (returns isError: true)
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        mcp.types.Tool(
+            name: string.from("fail_tool"),
+            title: None,
+            description: Some(string.from("Returns an application tool error")),
+            input_schema: mcp.types.empty_input_schema(),
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            meta: None,
+        ),
+        fn(_args: Map[String, mcp.json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            Ok(mcp.types.call_tool_error("something went wrong"))
+        },
+    ))
+    // Tool: disabled_tool
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        mcp.types.Tool(
+            name: string.from("disabled_tool"),
+            title: None,
+            description: None,
+            input_schema: mcp.types.empty_input_schema(),
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            meta: None,
+        ),
+        fn(_args: Map[String, mcp.json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            Ok(mcp.types.call_tool_text("never"))
+        },
+    ))
+    let _ = mcp.server.set_tool_enabled(mut srv, "disabled_tool", false)
+    // Resource: file:///hello.txt
+    let _ = result.unwrap(mcp.server.register_resource(
+        mut srv,
+        mcp.types.Resource(
+            uri: string.from("file:///hello.txt"),
+            name: string.from("hello"),
+            title: Some(string.from("Hello File")),
+            description: Some(string.from("Greeting text file")),
+            mime_type: Some(string.from("text/plain")),
+            size: Some(12),
+            annotations: None,
+            icons: None,
+        ),
+        fn(uri: String) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
+            let mut contents: List[mcp.types.ResourceContents] = list.new()
+            list.push(
+                mut contents,
+                TextResource(
+                    uri: string.from(uri),
+                    mime_type: Some(string.from("text/plain")),
+                    text: string.from("Hello world!"),
+                ),
+            )
+            Ok(mcp.types.ReadResourceResult(contents: take contents))
+        },
+    ))
+    // Resource template: users://{id}/profile
+    let _ = result.unwrap(mcp.server.register_resource_template(
+        mut srv,
+        mcp.types.ResourceTemplate(
+            uri_template: string.from("users://{id}/profile"),
+            name: string.from("user-profile"),
+            title: None,
+            description: Some(string.from("Profile by user ID")),
+            mime_type: Some(string.from("application/json")),
+            annotations: None,
+            icons: None,
+        ),
+        fn(
+            uri: String,
+            vars: Map[String, mcp.uri_template.VariableValue],
+        ) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
+            let uid = match map.get(vars, "id") {
+                Some(Single(s)) => string.from(s),
+                _ => string.from(""),
+            }
+            let mut body = string.from("{\"userId\":\"")
+            string.push(mut body, uid)
+            string.push(mut body, "\"}")
+            let mut contents: List[mcp.types.ResourceContents] = list.new()
+            list.push(
+                mut contents,
+                TextResource(
+                    uri: string.from(uri),
+                    mime_type: Some(string.from("application/json")),
+                    text: take body,
+                ),
+            )
+            Ok(mcp.types.ReadResourceResult(contents: take contents))
+        },
+    ))
+    // Prompt: summarize
+    let mut pargs: List[mcp.types.PromptArgument] = list.new()
+    list.push(
+        mut pargs,
+        mcp.types.PromptArgument(
+            name: string.from("topic"),
+            description: Some(string.from("Topic to summarize")),
+            required: Some(true),
+        ),
+    )
+    let _ = result.unwrap(mcp.server.register_prompt(
+        mut srv,
+        mcp.types.Prompt(
+            name: string.from("summarize"),
+            title: Some(string.from("Summarize")),
+            description: Some(string.from("Summarizes a topic")),
+            arguments: Some(take pargs),
+            icons: None,
+        ),
+        fn(args: Map[String, String]) -> Result[mcp.types.GetPromptResult,
+            mcp.errors.ProtocolError] {
+            let topic = match map.get(args, "topic") {
+                Some(s) => string.from(s),
+                None => string.from(""),
+            }
+            let mut txt = string.from("Summarize: ")
+            string.push(mut txt, topic)
+            let mut msgs: List[mcp.types.PromptMessage] = list.new()
+            list.push(
+                mut msgs,
+                mcp.types.PromptMessage(role: User, content: mcp.types.text_content(txt)),
+            )
+            Ok(mcp.types.GetPromptResult(
+                description: Some(string.from("Summarize prompt")),
+                messages: take msgs,
+            ))
+        },
+    ))
+    // Completion for summarize
+    mcp.server.register_prompt_completer(
+        mut srv,
+        "summarize",
+        fn(
+            arg_name: String,
+            arg_val: String,
+            _ctx: Option[Map[String, String]],
+        ) -> Result[mcp.types.CompleteResult, mcp.errors.ProtocolError] {
+            let mut vals: List[String] = list.new()
+            if arg_name == "topic" {
+                if std.string.starts_with("hirsel", arg_val) {
+                    list.push(mut vals, string.from("hirsel"))
+                }
+                if std.string.starts_with("history", arg_val) {
+                    list.push(mut vals, string.from("history"))
+                }
+            }
+            let n = list.len(vals)
+            Ok(mcp.types.CompleteResult(values: take vals, total: Some(n), has_more: Some(false)))
+        },
+    )
+    take srv
+}
+
+fn run_stdio_client(in_cap: Stdin, out_cap: Stdout, err_cap: Stderr) -> Result[(), Exit] waits {
+    let mut cl = mcp.client.new(
+        mcp.types.implementation("hirsel-conformance-client", "0.1.0"),
+        mcp.client.default_options(),
+    )
+    let init_res = match mcp.client.connect_stdio(mut cl, in_cap, out_cap) {
+        Ok(take r) => take r,
+        Error(_) => {
+            let _ = stderr.write(err_cap, "REPORT:{\"ok\":false,\"step\":\"connect\"}\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    if let Error(_) = mcp.client.ping(mut cl) {
+        let _ = stderr.write(err_cap, "REPORT:{\"ok\":false,\"step\":\"ping\"}\n")
+        return Error(Exit(status: 1))
+    }
+    let tl = match mcp.client.list_tools(mut cl, None) {
+        Ok(take r) => take r,
+        Error(_) => {
+            let _ = stderr.write(err_cap, "REPORT:{\"ok\":false,\"step\":\"list_tools\"}\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    let mut add_args: Map[String, mcp.json_value.JsonValue] = map.new()
+    mcp.json_value.obj_set_i64(mut add_args, "a", 15)
+    mcp.json_value.obj_set_i64(mut add_args, "b", 27)
+    let add_res = match mcp.client.call_tool(mut cl, "add", Some(take add_args)) {
+        Ok(take r) => take r,
+        Error(_) => {
+            let _ = stderr.write(err_cap, "REPORT:{\"ok\":false,\"step\":\"call_tool_add\"}\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    let add_text = if list.len(add_res.content) > 0 {
+        match add_res.content[0] {
+            TextContent(text: t, annotations: _) => string.from(t),
+            _ => string.new(),
+        }
+    } else {
+        string.new()
+    }
+    let rl = match mcp.client.list_resources(mut cl, None) {
+        Ok(take r) => take r,
+        Error(_) => {
+            let _ = stderr.write(err_cap, "REPORT:{\"ok\":false,\"step\":\"list_resources\"}\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    let rr = match mcp.client.read_resource(mut cl, "file:///hello.txt") {
+        Ok(take r) => take r,
+        Error(_) => {
+            let _ = stderr.write(err_cap, "REPORT:{\"ok\":false,\"step\":\"read_resource\"}\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    let res_text = if list.len(rr.contents) > 0 {
+        match rr.contents[0] {
+            TextResource(uri: _, mime_type: _, text: t) => string.from(t),
+            _ => string.new(),
+        }
+    } else {
+        string.new()
+    }
+    let missing_is_rnf = match mcp.client.read_resource(mut cl, "file:///does-not-exist.txt") {
+        Error(Protocol(perr)) => mcp.errors.is_resource_not_found(perr),
+        _ => false,
+    }
+    let pl = match mcp.client.list_prompts(mut cl, None) {
+        Ok(take r) => take r,
+        Error(_) => {
+            let _ = stderr.write(err_cap, "REPORT:{\"ok\":false,\"step\":\"list_prompts\"}\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    let mut pargs: Map[String, String] = map.new()
+    map.insert(mut pargs, string.from("topic"), string.from("Hirsel"))
+    let gp = match mcp.client.get_prompt(mut cl, "summarize", Some(take pargs)) {
+        Ok(take r) => take r,
+        Error(_) => {
+            let _ = stderr.write(err_cap, "REPORT:{\"ok\":false,\"step\":\"get_prompt\"}\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    let prompt_text = if list.len(gp.messages) > 0 {
+        match gp.messages[0].content {
+            TextContent(text: t, annotations: _) => string.from(t),
+            _ => string.new(),
+        }
+    } else {
+        string.new()
+    }
+    let mut report: Map[String, mcp.json_value.JsonValue] = map.new()
+    mcp.json_value.obj_set_bool(mut report, "ok", true)
+    mcp.json_value.obj_set_str(mut report, "protocolVersion", init_res.protocol_version)
+    mcp.json_value.obj_set_str(mut report, "serverName", init_res.server_info.name)
+    mcp.json_value.obj_set_u64(mut report, "toolCount", list.len(tl.tools))
+    mcp.json_value.obj_set_str(mut report, "addText", add_text)
+    mcp.json_value.obj_set_u64(mut report, "resourceCount", list.len(rl.resources))
+    mcp.json_value.obj_set_str(mut report, "resourceText", res_text)
+    mcp.json_value.obj_set_bool(mut report, "missingIsResourceNotFound", missing_is_rnf)
+    mcp.json_value.obj_set_u64(mut report, "promptCount", list.len(pl.prompts))
+    mcp.json_value.obj_set_str(mut report, "promptText", prompt_text)
+    let mut line = string.from("REPORT:")
+    string.push(mut line, mcp.json_value.stringify_object(report))
+    string.push(mut line, "\n")
+    let _ = stderr.write(err_cap, line)
+    mcp.client.close(mut cl)
+    Ok(())
+}
+
+fn run_http_server_mode(
+    port_str: String,
+    mode: String,
+    in_cap: Stdin,
+    out_cap: Stdout,
+    net_cap: Net,
+    clock_cap: Clock,
+    tasks_cap: Tasks,
+    rand_cap: Random,
+) -> Result[(), Exit] waits {
+    let parsed_port: Result[u16, ParseError] = int.parse(port_str)
+    let port: u16 = match parsed_port {
+        Ok(p) => p,
+        Error(_) => 0,
+    }
+    let mut cfg = mcp.streamable_http.default_server_config()
+    if mode == "json" {
+        cfg.stateful = true
+        cfg.enable_json_response = true
+    } else if mode == "stateless-json" {
+        cfg.stateful = false
+        cfg.enable_json_response = true
+    } else if mode == "resumable" {
+        cfg.stateful = true
+        cfg.enable_json_response = false
+        cfg.enable_resumability = true
+        cfg.retry_interval_ms = Some(1000)
+    } else {
+        cfg.stateful = true
+        cfg.enable_json_response = false
+    }
+    let bind_addr = Addr(ip: result.unwrap(std.net.parse_ip(b"127.0.0.1")), port: port)
+    let running = match mcp.streamable_http.start_server(
+        net_cap,
+        bind_addr,
+        clock_cap,
+        tasks_cap,
+        rand_cap,
+        build_conformance_server(),
+        take cfg,
+    ) {
+        Ok(take s) => take s,
+        Error(_) => return Error(Exit(status: 2)),
+    }
+    let mut announce = string.from("PORT=")
+    string.push_u64(mut announce, int.widen(running.addr.port))
+    string.push(mut announce, "\n")
+    let _ = stdout.write(out_cap, announce)
+    // Keep serving until stdin reaches EOF
+    let mut scratch: Bytes = list.with_capacity(64)
+    loop {
+        list.clear(mut scratch)
+        match stdin.read(in_cap, mut scratch, Never) {
+            Ok(0) => break,
+            Ok(_) => {},
+            Error(_) => break,
+        }
+    }
+    mcp.streamable_http.stop_server(take running)
+    Ok(())
+}
+
+fn run_http_client_mode(
+    port_str: String,
+    path: String,
+    out_cap: Stdout,
+    net_cap: Net,
+    clock_cap: Clock,
+) -> Result[(), Exit] waits {
+    let parsed_port: Result[u16, ParseError] = int.parse(port_str)
+    let Ok(port) = parsed_port else {
+        return Error(Exit(status: 2))
+    }
+    let addr = Addr(ip: result.unwrap(std.net.parse_ip(b"127.0.0.1")), port: port)
+    let mut authority = string.from("127.0.0.1:")
+    string.push_u64(mut authority, int.widen(port))
+    let mut cl = mcp.streamable_http.http_client_new(
+        net_cap,
+        clock_cap,
+        addr,
+        authority,
+        path,
+        mcp.types.implementation("hirsel-http-client", "0.1.0"),
+        mcp.types.empty_client_capabilities(),
+    )
+    let init_res = match mcp.streamable_http.http_client_connect(mut cl) {
+        Ok(take r) => take r,
+        Error(_) => {
+            let _ = stdout.write(out_cap, "{\"ok\":false,\"step\":\"connect\"}\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    let has_session = cl.session_id != None
+    if let Error(_) = mcp.streamable_http.http_client_ping(mut cl) {
+        let _ = stdout.write(out_cap, "{\"ok\":false,\"step\":\"ping\"}\n")
+        return Error(Exit(status: 1))
+    }
+    let tl = match mcp.streamable_http.http_client_list_tools(mut cl, None) {
+        Ok(take r) => take r,
+        Error(_) => {
+            let _ = stdout.write(out_cap, "{\"ok\":false,\"step\":\"list_tools\"}\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    let mut add_args: Map[String, mcp.json_value.JsonValue] = map.new()
+    mcp.json_value.obj_set_i64(mut add_args, "a", 10)
+    mcp.json_value.obj_set_i64(mut add_args, "b", 32)
+    let add_res = match mcp.streamable_http.http_client_call_tool(mut cl, "add", Some(
+        take add_args)) {
+        Ok(take r) => take r,
+        Error(_) => {
+            let _ = stdout.write(out_cap, "{\"ok\":false,\"step\":\"call_tool\"}\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    let add_text = if list.len(add_res.content) > 0 {
+        match add_res.content[0] {
+            TextContent(text: t, annotations: _) => string.from(t),
+            _ => string.new(),
+        }
+    } else {
+        string.new()
+    }
+    let rr = match mcp.streamable_http.http_client_read_resource(mut cl, "file:///hello.txt") {
+        Ok(take r) => take r,
+        Error(_) => {
+            let _ = stdout.write(out_cap, "{\"ok\":false,\"step\":\"read_resource\"}\n")
+            return Error(Exit(status: 1))
+        },
+    }
+    let res_text = if list.len(rr.contents) > 0 {
+        match rr.contents[0] {
+            TextResource(uri: _, mime_type: _, text: t) => string.from(t),
+            _ => string.new(),
+        }
+    } else {
+        string.new()
+    }
+    let terminated = match mcp.streamable_http.http_client_terminate_session(mut cl) {
+        Ok(()) => true,
+        Error(_) => false,
+    }
+    let mut report: Map[String, mcp.json_value.JsonValue] = map.new()
+    mcp.json_value.obj_set_bool(mut report, "ok", true)
+    mcp.json_value.obj_set_str(mut report, "protocolVersion", init_res.protocol_version)
+    mcp.json_value.obj_set_str(mut report, "serverName", init_res.server_info.name)
+    mcp.json_value.obj_set_bool(mut report, "hasSession", has_session)
+    mcp.json_value.obj_set_u64(mut report, "toolCount", list.len(tl.tools))
+    mcp.json_value.obj_set_str(mut report, "addText", add_text)
+    mcp.json_value.obj_set_str(mut report, "resourceText", res_text)
+    mcp.json_value.obj_set_bool(mut report, "terminated", terminated)
+    let mut line = mcp.json_value.stringify_object(report)
+    string.push(mut line, "\n")
+    let _ = stdout.write(out_cap, line)
+    Ok(())
+}
+
+fn oracle_handle_query(line: String) -> String {
+    let Ok(val) = mcp.json_value.parse(line) else {
+        return string.from("{\"error\":\"invalid query json\"}")
+    }
+    let Some(obj) = mcp.json_value.as_object(val) else {
+        return string.from("{\"error\":\"query must be object\"}")
+    }
+    let Some(op) = mcp.json_value.obj_get_str(obj, "op") else {
+        return string.from("{\"error\":\"missing op\"}")
+    }
+    let mut out: Map[String, mcp.json_value.JsonValue] = map.new()
+    if op == "uri_is_template" {
+        let s = match mcp.json_value.obj_get_str(obj, "input") {
+            Some(take v) => take v,
+            None => string.new(),
+        }
+        mcp.json_value.obj_set_bool(mut out, "result", mcp.uri_template.is_template(s))
+        return mcp.json_value.stringify_object(out)
+    }
+    if op == "uri_expand" {
+        let tpl_s = match mcp.json_value.obj_get_str(obj, "template") {
+            Some(take v) => take v,
+            None => string.new(),
+        }
+        let Ok(tpl) = mcp.uri_template.parse(tpl_s) else {
+            mcp.json_value.obj_set_bool(mut out, "ok", false)
+            return mcp.json_value.stringify_object(out)
+        }
+        let mut vars: Map[String, mcp.uri_template.VariableValue] = map.new()
+        if let Some(vv) = map.get(obj, "vars") {
+            if let Some(vo) = mcp.json_value.as_object(vv) {
+                for (k, v) in vo {
+                    match v {
+                        Str(s) => map.insert(mut vars, string.from(k), Single(string.from(s))),
+                        Array(xs) => {
+                            let mut sl: List[String] = list.new()
+                            for item in xs {
+                                if let Some(s) = mcp.json_value.as_str(item) {
+                                    list.push(mut sl, string.from(s))
+                                }
+                            }
+                            map.insert(mut vars, string.from(k), Multi(take sl))
+                        },
+                        _ => {},
+                    }
+                }
+            }
+        }
+        mcp.json_value.obj_set_bool(mut out, "ok", true)
+        mcp.json_value.obj_set_str(mut out, "result", mcp.uri_template.expand(tpl, vars))
+        return mcp.json_value.stringify_object(out)
+    }
+    if op == "uri_match" {
+        let tpl_s = match mcp.json_value.obj_get_str(obj, "template") {
+            Some(take v) => take v,
+            None => string.new(),
+        }
+        let uri_s = match mcp.json_value.obj_get_str(obj, "uri") {
+            Some(take v) => take v,
+            None => string.new(),
+        }
+        let Ok(tpl) = mcp.uri_template.parse(tpl_s) else {
+            mcp.json_value.obj_set_bool(mut out, "ok", false)
+            return mcp.json_value.stringify_object(out)
+        }
+        mcp.json_value.obj_set_bool(mut out, "ok", true)
+        match mcp.uri_template.match_uri(tpl, uri_s) {
+            None => mcp.json_value.obj_set(mut out, "result", Null),
+            Some(m) => {
+                let mut res_obj: Map[String, mcp.json_value.JsonValue] = map.new()
+                for (k, v) in m {
+                    match v {
+                        Single(s) => mcp.json_value.obj_set_str(mut res_obj, k, s),
+                        Multi(xs) => {
+                            let mut arr: List[mcp.json_value.JsonValue] = list.new()
+                            for x in xs {
+                                list.push(mut arr, mcp.json_value.from_str(x))
+                            }
+                            mcp.json_value.obj_set(mut res_obj, k, Array(take arr))
+                        },
+                    }
+                }
+                mcp.json_value.obj_set(mut out, "result", Object(take res_obj))
+            },
+        }
+        return mcp.json_value.stringify_object(out)
+    }
+    if op == "validate_tool_name" {
+        let nm = match mcp.json_value.obj_get_str(obj, "name") {
+            Some(take v) => take v,
+            None => string.new(),
+        }
+        let res = mcp.validation.validate_tool_name(nm)
+        mcp.json_value.obj_set_bool(mut out, "isValid", res.is_valid)
+        let mut ws: List[mcp.json_value.JsonValue] = list.new()
+        for w in res.warnings {
+            list.push(mut ws, mcp.json_value.from_str(w))
+        }
+        mcp.json_value.obj_set(mut out, "warnings", Array(take ws))
+        return mcp.json_value.stringify_object(out)
+    }
+    if op == "decode_jsonrpc" {
+        let raw = match mcp.json_value.obj_get_str(obj, "raw") {
+            Some(take v) => take v,
+            None => string.new(),
+        }
+        match mcp.types.decode_message(raw) {
+            Ok(msg) => {
+                mcp.json_value.obj_set_bool(mut out, "valid", true)
+                let kind = match msg {
+                    Request(_) => "request",
+                    Notification(_) => "notification",
+                    ResultResponse(_) => "result",
+                    ErrorResponse(_) => "error",
+                }
+                mcp.json_value.obj_set_str(mut out, "kind", kind)
+            },
+            Error(_) => {
+                mcp.json_value.obj_set_bool(mut out, "valid", false)
+            },
+        }
+        return mcp.json_value.stringify_object(out)
+    }
+    if op == "classify_error" {
+        let code = match mcp.json_value.obj_get_i64(obj, "code") {
+            Some(n) => n,
+            None => 0,
+        }
+        let message = match mcp.json_value.obj_get_str(obj, "message") {
+            Some(take s) => take s,
+            None => string.new(),
+        }
+        let data = match map.get(obj, "data") {
+            Some(v) => Some(mcp.json_value.clone_value(v)),
+            None => None,
+        }
+        let perr = mcp.errors.from_wire_error(code, message, take data)
+        let cls = match perr.detail {
+            Generic => "ProtocolError",
+            ResourceNotFoundDetail(uri: _) => "ResourceNotFoundError",
+            UrlElicitationRequiredDetail(elicitations: _) => "UrlElicitationRequiredError",
+            UnsupportedProtocolVersionDetail(requested: _, supported: _) => {
+                "UnsupportedProtocolVersionError"
+            },
+            MissingRequiredClientCapabilityDetail(required_capabilities: _) => {
+                "MissingRequiredClientCapabilityError"
+            },
+        }
+        mcp.json_value.obj_set_str(mut out, "class", cls)
+        return mcp.json_value.stringify_object(out)
+    }
+    if op == "media_type_is_json" {
+        let hdr = match mcp.json_value.obj_get_str(obj, "header") {
+            Some(take v) => take v,
+            None => string.new(),
+        }
+        mcp.json_value.obj_set_bool(mut out, "result", mcp.validation.is_json_content_type(hdr))
+        return mcp.json_value.stringify_object(out)
+    }
+    mcp.json_value.obj_set_str(mut out, "error", "unknown op")
+    mcp.json_value.stringify_object(out)
+}
+
+fn run_oracle(in_cap: Stdin, out_cap: Stdout) -> Result[(), Exit] waits {
+    let mut buf: Bytes = list.new()
+    loop {
+        let mut chunk: Bytes = list.with_capacity(4096)
+        let n = match stdin.read(in_cap, mut chunk, Never) {
+            Ok(k) => k,
+            Error(_) => break,
+        }
+        if n == 0 {
+            break
+        }
+        list.append(mut buf, chunk)
+        loop {
+            let mut nl: Option[u64] = None
+            let mut i: u64 = 0
+            while i < list.len(buf) {
+                if buf[i] == b'\n' {
+                    nl = Some(i)
+                    break
+                }
+                i += 1
+            }
+            let Some(pos) = nl else {
+                break
+            }
+            let mut line_b: Bytes = list.with_capacity(pos)
+            if pos > 0 {
+                list.append(mut line_b, list.slice(buf, 0, pos))
+            }
+            let total = list.len(buf)
+            let mut rest: Bytes = list.with_capacity(total - (pos + 1))
+            if pos + 1 < total {
+                list.append(mut rest, list.slice(buf, pos + 1, total))
+            }
+            buf = take rest
+            if let Ok(take line_s) = string.from_utf8(take line_b) {
+                if string.byte_len(line_s) > 0 {
+                    let mut resp = oracle_handle_query(line_s)
+                    string.push(mut resp, "\n")
+                    let _ = stdout.write(out_cap, resp)
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn main(
+    argv: Args,
+    in_cap: Stdin,
+    out_cap: Stdout,
+    err_cap: Stderr,
+    net_cap: Net,
+    clock_cap: Clock,
+    tasks_cap: Tasks,
+    rand_cap: Random,
+) -> Result[(), Exit] waits {
+    let Some(cmd) = args.get(argv, 0) else {
+        let _ = stderr.write(
+            err_cap,
+            "Usage: hirsel-mcp-harness <stdio-server|stdio-client|http-server|http-client|oracle>\n",
+        )
+        return Error(Exit(status: 2))
+    }
+    if cmd == "stdio-server" {
+        let mut srv = build_conformance_server()
+        let _ = mcp.server.serve_stdio(mut srv, in_cap, out_cap)
+        return Ok(())
+    }
+    if cmd == "stdio-client" {
+        return run_stdio_client(in_cap, out_cap, err_cap)
+    }
+    if cmd == "http-server" {
+        let port_str = match args.get(argv, 1) {
+            Some(s) => string.from(s),
+            None => string.from("0"),
+        }
+        let mode = match args.get(argv, 2) {
+            Some(s) => string.from(s),
+            None => string.from("sse"),
+        }
+        return run_http_server_mode(
+            port_str,
+            mode,
+            in_cap,
+            out_cap,
+            net_cap,
+            clock_cap,
+            tasks_cap,
+            rand_cap,
+        )
+    }
+    if cmd == "http-client" {
+        let port_str = match args.get(argv, 1) {
+            Some(s) => string.from(s),
+            None => string.from("0"),
+        }
+        let path = match args.get(argv, 2) {
+            Some(s) => string.from(s),
+            None => string.from("/mcp"),
+        }
+        return run_http_client_mode(port_str, path, out_cap, net_cap, clock_cap)
+    }
+    if cmd == "oracle" {
+        return run_oracle(in_cap, out_cap)
+    }
+    let _ = stderr.write(err_cap, "Unknown command\n")
+    Error(Exit(status: 2))
+}

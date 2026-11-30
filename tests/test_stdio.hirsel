@@ -1,0 +1,102 @@
+// Port of official TypeScript SDK packages/core-internal/test/shared/stdio.test.ts
+@test
+fn test_read_buffer_basic_and_newline() -> Result[(), String] {
+    let mut rb = stdio.read_buffer_new()
+    match stdio.read_buffer_read_message(mut rb) {
+        Ok(None) => {},
+        _ => return Error(string.from("new buffer should yield None")),
+    }
+    let line = "{\"jsonrpc\":\"2.0\",\"method\":\"foobar\"}"
+    let _ = result.unwrap(stdio.read_buffer_append(mut rb, string.as_bytes(line)))
+    match stdio.read_buffer_read_message(mut rb) {
+        Ok(None) => {},
+        _ => return Error(string.from("buffer without newline should yield None")),
+    }
+    let _ = result.unwrap(stdio.read_buffer_append(mut rb, b"\r\n"))
+    match stdio.read_buffer_read_message(mut rb) {
+        Ok(Some(Notification(n))) => {
+            if n.method != "foobar" {
+                return Error(string.from("wrong method"))
+            }
+        },
+        _ => return Error(string.from("expected Notification(foobar)")),
+    }
+    match stdio.read_buffer_read_message(mut rb) {
+        Ok(None) => {},
+        _ => return Error(string.from("expected None after drain")),
+    }
+    Ok(())
+}
+
+@test
+fn test_read_buffer_non_json_filtering_and_schema_error() -> Result[(), String] {
+    let mut rb = stdio.read_buffer_new()
+    let data =
+        "\nDebug: Starting server\n{incomplete\n{invalidJson: true}\n  {\"jsonrpc\":\"2.0\",\"method\":\"m1\"}  \nDebug 2\n{\"jsonrpc\":\"2.0\",\"method\":\"m2\"}\n"
+    let _ = result.unwrap(stdio.read_buffer_append(mut rb, string.as_bytes(data)))
+    match stdio.read_buffer_read_message(mut rb) {
+        Ok(Some(Notification(n))) => {
+            if n.method != "m1" {
+                return Error(string.from("expected m1"))
+            }
+        },
+        _ => return Error(string.from("failed to read m1")),
+    }
+    match stdio.read_buffer_read_message(mut rb) {
+        Ok(Some(Notification(n))) => {
+            if n.method != "m2" {
+                return Error(string.from("expected m2"))
+            }
+        },
+        _ => return Error(string.from("failed to read m2")),
+    }
+    match stdio.read_buffer_read_message(mut rb) {
+        Ok(None) => {},
+        _ => return Error(string.from("expected None after m2")),
+    }
+    // Valid JSON that fails JSON-RPC schema MUST return SchemaError (not silently skipped)
+    let _ = result.unwrap(stdio.read_buffer_append(mut rb, b"{\"not\":\"a jsonrpc message\"}\n"))
+    match stdio.read_buffer_read_message(mut rb) {
+        Error(SchemaError(_)) => Ok(()),
+        _ => Error(string.from("expected SchemaError for invalid JSON-RPC")),
+    }
+}
+
+@test
+fn test_read_buffer_size_limit_and_recovery() -> Result[(), String] {
+    let mut rb = stdio.read_buffer_with_max_size(100)
+    let mut fifty: Bytes = list.with_capacity(50)
+    let mut i: u64 = 0
+    while i < 50 {
+        list.push(mut fifty, b'a')
+        i += 1
+    }
+    let _ = result.unwrap(stdio.read_buffer_append(mut rb, fifty))
+    let _ = result.unwrap(stdio.read_buffer_append(mut rb, fifty))
+    // Exactly at 100 bytes succeeded!
+    // Clearing and testing overflow clears buffer
+    stdio.read_buffer_clear(mut rb)
+    let _ = result.unwrap(stdio.read_buffer_append(mut rb, fifty))
+    let mut fifty_one: Bytes = list.with_capacity(51)
+    list.append(mut fifty_one, fifty)
+    list.push(mut fifty_one, b'b')
+    match stdio.read_buffer_append(mut rb, fifty_one) {
+        Error(BufferOverflow(100)) => {},
+        _ => return Error(string.from("expected BufferOverflow(100)")),
+    }
+    if stdio.read_buffer_len(rb) != 0 {
+        return Error(string.from("buffer must be cleared on overflow"))
+    }
+    // Can append again after overflow
+    let _ = result.unwrap(stdio.read_buffer_append(mut rb,
+        b"{\"jsonrpc\":\"2.0\",\"method\":\"ok\"}\n"))
+    match stdio.read_buffer_read_message(mut rb) {
+        Ok(Some(Notification(n))) => {
+            if n.method != "ok" {
+                return Error(string.from("wrong method after recovery"))
+            }
+            Ok(())
+        },
+        _ => Error(string.from("expected message after overflow recovery")),
+    }
+}

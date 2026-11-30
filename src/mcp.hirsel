@@ -1,0 +1,20 @@
+// Top-level convenience entry points for github.com/gillesmag/hirsel_mcp.
+pub fn latest_protocol_version() -> String {
+    string.from(constants.LATEST_PROTOCOL_VERSION)
+}
+
+pub fn implementation(name: String, version: String) -> types.Implementation {
+    types.implementation(name, version)
+}
+
+pub fn new_server(name: String, version: String) -> server.McpServer {
+    server.new(types.implementation(name, version))
+}
+
+pub fn new_client(name: String, version: String) -> client.Client {
+    client.new(types.implementation(name, version), client.default_options())
+}
+
+pub fn in_memory_pair() -> (transport.TransportChannel, transport.TransportChannel) {
+    transport.in_memory_pair(64)
+}

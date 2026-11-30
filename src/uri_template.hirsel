@@ -1,0 +1,679 @@
+// RFC 6570 URI Templates implementation matching @modelcontextprotocol/core-internal UriTemplate.
+pub const MAX_TEMPLATE_LENGTH: u64 = 1000000
+
+pub const MAX_VARIABLE_LENGTH: u64 = 1000000
+
+pub const MAX_TEMPLATE_EXPRESSIONS: u64 = 10000
+
+pub type VariableValue: send = Single(String) | Multi(List[String])
+
+pub type TemplateError: send = TooLong(String) | UnclosedExpression | TooManyExpressions
+
+pub type TemplateOperator: key + send = Simple | Reserved | Fragment | Label | Path | Query
+    | Continuation
+
+pub type TemplateExpr: send {
+    name: String,
+    operator: TemplateOperator,
+    names: List[String],
+    exploded: bool,
+}
+
+pub type TemplatePart: send = Literal(String) | Expr(TemplateExpr)
+
+pub type UriTemplate: send {
+    raw: String,
+    parts: List[TemplatePart],
+}
+
+fn clone_var_value(v: VariableValue) -> VariableValue {
+    match v {
+        Single(s) => Single(string.from(s)),
+        Multi(xs) => Multi(json_value.clone_string_list(xs)),
+    }
+}
+
+// Returns true if `s` contains any `{...}` template expression with non-whitespace content.
+pub fn is_template(s: String) -> bool {
+    let raw = string.as_bytes(s)
+    let len = list.len(raw)
+    let mut i: u64 = 0
+    while i < len {
+        if raw[i] == b'{' {
+            let mut j = i + 1
+            let mut valid = true
+            let mut count: u64 = 0
+            while j < len && raw[j] != b'}' {
+                let b = raw[j]
+                if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+                    valid = false
+                    break
+                }
+                count += 1
+                j += 1
+            }
+            if valid && count > 0 && j < len && raw[j] == b'}' {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn parse_operator(expr: String) -> (TemplateOperator, u64) {
+    if string.byte_len(expr) == 0 {
+        return (Simple, 0)
+    }
+    let b = string.as_bytes(expr)[0]
+    if b == b'+' {
+        (Reserved, 1)
+    } else if b == b'#' {
+        (Fragment, 1)
+    } else if b == b'.' {
+        (Label, 1)
+    } else if b == b'/' {
+        (Path, 1)
+    } else if b == b'?' {
+        (Query, 1)
+    } else if b == b'&' {
+        (Continuation, 1)
+    } else {
+        (Simple, 0)
+    }
+}
+
+fn trim_and_strip_star(s: String) -> String {
+    let raw = string.as_bytes(s)
+    let len = list.len(raw)
+    let mut out = string.new()
+    let mut i: u64 = 0
+    while i < len {
+        if raw[i] != b'*' {
+            let mut b: Bytes = list.with_capacity(1)
+            list.push(mut b, raw[i])
+            if let Ok(ch) = string.from_utf8(take b) {
+                string.push(mut out, ch)
+            }
+        }
+        i += 1
+    }
+    // Trim leading/trailing ASCII whitespace
+    let out_bytes = string.as_bytes(out)
+    let olen = list.len(out_bytes)
+    let mut lo: u64 = 0
+    while lo < olen && (out_bytes[lo] == b' ' || out_bytes[lo] == b'\t' || out_bytes[lo] == b'\r' ||
+        out_bytes[lo] == b'\n') {
+        lo += 1
+    }
+    let mut hi: u64 = olen
+    while hi > lo && (out_bytes[hi - 1] == b' ' || out_bytes[hi - 1] == b'\t' || out_bytes[hi -
+        1] == b'\r' || out_bytes[hi - 1] == b'\n') {
+        hi -= 1
+    }
+    string.from(string.slice(out, lo, hi))
+}
+
+fn parse_names(expr: String, offset: u64) -> List[String] {
+    let rest = string.from(string.slice(expr, offset, string.byte_len(expr)))
+    let mut names: List[String] = list.new()
+    let mut at: u64 = 0
+    while let Some((piece, next_at)) = std.string.next_split(rest, at, ",") {
+        let cleaned = trim_and_strip_star(string.from(piece))
+        if string.byte_len(cleaned) > 0 {
+            list.push(mut names, take cleaned)
+        }
+        at = next_at
+    }
+    take names
+}
+
+pub fn parse(template: String) -> Result[UriTemplate, TemplateError] {
+    if string.byte_len(template) > MAX_TEMPLATE_LENGTH {
+        return Error(TooLong(string.from("Template exceeds maximum length")))
+    }
+    let raw = string.as_bytes(template)
+    let len = list.len(raw)
+    let mut parts: List[TemplatePart] = list.new()
+    let mut text_start: u64 = 0
+    let mut i: u64 = 0
+    let mut expr_count: u64 = 0
+    while i < len {
+        if raw[i] == b'{' {
+            if i > text_start {
+                list.push(mut parts, Literal(string.from(string.slice(template, text_start, i))))
+            }
+            let Some(end) = std.string.find(template, i, "}") else {
+                return Error(UnclosedExpression)
+            }
+            expr_count += 1
+            if expr_count > MAX_TEMPLATE_EXPRESSIONS {
+                return Error(TooManyExpressions)
+            }
+            let expr = string.from(string.slice(template, i + 1, end))
+            let (op, offset) = parse_operator(expr)
+            let exploded = std.string.find(expr, 0, "*") != None
+            let names = parse_names(expr, offset)
+            for nm in names {
+                if string.byte_len(nm) > MAX_VARIABLE_LENGTH {
+                    return Error(TooLong(string.from("Variable name exceeds maximum length")))
+                }
+            }
+            let first_name = if list.len(names) > 0 {
+                string.from(names[0])
+            } else {
+                string.new()
+            }
+            list.push(
+                mut parts,
+                Expr(TemplateExpr(
+                    name: take first_name,
+                    operator: op,
+                    names: take names,
+                    exploded: exploded,
+                )),
+            )
+            i = end + 1
+            text_start = i
+        } else {
+            i += 1
+        }
+    }
+    if text_start < len {
+        list.push(mut parts, Literal(string.from(string.slice(template, text_start, len))))
+    }
+    Ok(UriTemplate(raw: string.from(template), parts: take parts))
+}
+
+pub fn to_string(t: UriTemplate) -> String {
+    string.from(t.raw)
+}
+
+pub fn variable_names(t: UriTemplate) -> List[String] {
+    let mut out: List[String] = list.new()
+    for part in t.parts {
+        match part {
+            Literal(_) => {},
+            Expr(e) => {
+                for nm in e.names {
+                    list.push(mut out, string.from(nm))
+                }
+            },
+        }
+    }
+    take out
+}
+
+fn hex_upper(nibble: u8) -> u8 {
+    if nibble < 10 {
+        b'0' + nibble
+    } else {
+        b'A' + (nibble - 10)
+    }
+}
+
+fn is_uri_component_unreserved(b: u8) -> bool {
+    (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'-' ||
+        b == b'_' || b == b'.' || b == b'!' || b == b'~' || b == b'*' || b == b'\'' || b == b'(' ||
+        b == b')'
+}
+
+fn is_uri_unreserved(b: u8) -> bool {
+    is_uri_component_unreserved(b) || b == b';' || b == b',' || b == b'/' || b == b'?' || b ==
+        b':' || b == b'@' || b == b'&' || b == b'=' || b == b'+' || b == b'$' || b == b'#'
+}
+
+fn percent_encode(value: String, allow_reserved: bool) -> String {
+    let raw = string.as_bytes(value)
+    let len = list.len(raw)
+    let mut out: Bytes = list.with_capacity(len)
+    let mut i: u64 = 0
+    while i < len {
+        let b = raw[i]
+        let keep = if allow_reserved {
+            is_uri_unreserved(b)
+        } else {
+            is_uri_component_unreserved(b)
+        }
+        if keep {
+            list.push(mut out, b)
+        } else {
+            list.push(mut out, b'%')
+            list.push(mut out, hex_upper(b >> 4))
+            list.push(mut out, hex_upper(b & 15))
+        }
+        i += 1
+    }
+    result.unwrap(string.from_utf8(take out))
+}
+
+fn encode_for_op(value: String, op: TemplateOperator) -> String {
+    match op {
+        Reserved => percent_encode(value, true),
+        Fragment => percent_encode(value, true),
+        _ => percent_encode(value, false),
+    }
+}
+
+fn expand_part(e: TemplateExpr, vars: Map[String, VariableValue]) -> String {
+    match e.operator {
+        Query => expand_query_part(e, vars, "?"),
+        Continuation => expand_query_part(e, vars, "&"),
+        _ => expand_non_query_part(e, vars),
+    }
+}
+
+fn expand_query_part(
+    e: TemplateExpr,
+    vars: Map[String, VariableValue],
+    prefix: String,
+) -> String {
+    let mut pairs: List[String] = list.new()
+    for nm in e.names {
+        if let Some(val) = map.get(vars, nm) {
+            let mut pair = string.from(nm)
+            string.push(mut pair, "=")
+            match val {
+                Single(s) => string.push(mut pair, encode_for_op(s, e.operator)),
+                Multi(xs) => {
+                    let mut idx: u64 = 0
+                    while idx < list.len(xs) {
+                        if idx > 0 {
+                            string.push(mut pair, ",")
+                        }
+                        string.push(mut pair, encode_for_op(xs[idx], e.operator))
+                        idx += 1
+                    }
+                },
+            }
+            list.push(mut pairs, take pair)
+        }
+    }
+    if list.len(pairs) == 0 {
+        return string.new()
+    }
+    let mut out = string.from(prefix)
+    let mut idx: u64 = 0
+    while idx < list.len(pairs) {
+        if idx > 0 {
+            string.push(mut out, "&")
+        }
+        string.push(mut out, pairs[idx])
+        idx += 1
+    }
+    take out
+}
+
+fn expand_non_query_part(e: TemplateExpr, vars: Map[String, VariableValue]) -> String {
+    if list.len(e.names) > 1 {
+        let mut vals: List[String] = list.new()
+        for nm in e.names {
+            if let Some(v) = map.get(vars, nm) {
+                match v {
+                    Single(s) => list.push(mut vals, string.from(s)),
+                    Multi(xs) => {
+                        if list.len(xs) > 0 {
+                            list.push(mut vals, string.from(xs[0]))
+                        }
+                    },
+                }
+            }
+        }
+        if list.len(vals) == 0 {
+            return string.new()
+        }
+        let mut out = string.new()
+        let mut idx: u64 = 0
+        while idx < list.len(vals) {
+            if idx > 0 {
+                string.push(mut out, ",")
+            }
+            string.push(mut out, vals[idx])
+            idx += 1
+        }
+        return take out
+    }
+    let Some(val) = map.get(vars, e.name) else {
+        return string.new()
+    }
+    let mut encoded: List[String] = list.new()
+    match val {
+        Single(s) => list.push(mut encoded, encode_for_op(s, e.operator)),
+        Multi(xs) => {
+            for item in xs {
+                list.push(mut encoded, encode_for_op(item, e.operator))
+            }
+        },
+    }
+    let (prefix, sep) = match e.operator {
+        Simple => ("", ","),
+        Reserved => ("", ","),
+        Fragment => ("#", ","),
+        Label => (".", "."),
+        Path => ("/", "/"),
+        _ => ("", ","),
+    }
+    let mut out = string.from(prefix)
+    let mut idx: u64 = 0
+    while idx < list.len(encoded) {
+        if idx > 0 {
+            string.push(mut out, sep)
+        }
+        string.push(mut out, encoded[idx])
+        idx += 1
+    }
+    take out
+}
+
+pub fn expand(t: UriTemplate, vars: Map[String, VariableValue]) -> String {
+    let mut out = string.new()
+    let mut has_query_param = false
+    for part in t.parts {
+        match part {
+            Literal(lit) => string.push(mut out, lit),
+            Expr(e) => {
+                let expanded = expand_part(e, vars)
+                if string.byte_len(expanded) == 0 {
+                    continue
+                }
+                let is_q = match e.operator {
+                    Query => true,
+                    Continuation => true,
+                    _ => false,
+                }
+                if is_q && has_query_param && std.string.starts_with(expanded, "?") {
+                    string.push(mut out, "&")
+                    string.push(
+                        mut out,
+                        string.slice(expanded, 1, string.byte_len(expanded)),
+                    )
+                } else {
+                    string.push(mut out, expanded)
+                }
+                if is_q {
+                    has_query_param = true
+                }
+            },
+        }
+    }
+    take out
+}
+
+// Matching engine: compiles template parts into a flat sequence of literal & capture steps
+// and performs greedy backtracking matching identical to TS SDK's regex matcher.
+type MatchStep: send = LitStep(String) | CaptureStep(name: String, exploded: bool,
+    kind: CaptureKind)
+
+type CaptureKind: key + send = NoSlashComma // [^/,]+
+    | ExplodedComma // [^/,]+(?:,[^/,]+)*
+    | GreedyAny // .+
+    | NoAmp // [^&]+
+
+fn compile_match_steps(t: UriTemplate) -> List[MatchStep] {
+    let mut steps: List[MatchStep] = list.new()
+    for part in t.parts {
+        match part {
+            Literal(lit) => list.push(mut steps, LitStep(string.from(lit))),
+            Expr(e) => {
+                match e.operator {
+                    Query => {
+                        let mut i: u64 = 0
+                        while i < list.len(e.names) {
+                            let mut pref = if i == 0 {
+                                string.from("?")
+                            } else {
+                                string.from("&")
+                            }
+                            string.push(mut pref, e.names[i])
+                            string.push(mut pref, "=")
+                            list.push(mut steps, LitStep(take pref))
+                            list.push(
+                                mut steps,
+                                CaptureStep(
+                                    name: string.from(e.names[i]),
+                                    exploded: e.exploded,
+                                    kind: NoAmp,
+                                ),
+                            )
+                            i += 1
+                        }
+                    },
+                    Continuation => {
+                        let mut i: u64 = 0
+                        while i < list.len(e.names) {
+                            let mut pref = string.from("&")
+                            string.push(mut pref, e.names[i])
+                            string.push(mut pref, "=")
+                            list.push(mut steps, LitStep(take pref))
+                            list.push(
+                                mut steps,
+                                CaptureStep(
+                                    name: string.from(e.names[i]),
+                                    exploded: e.exploded,
+                                    kind: NoAmp,
+                                ),
+                            )
+                            i += 1
+                        }
+                    },
+                    Simple => {
+                        let k = if e.exploded {
+                            ExplodedComma
+                        } else {
+                            NoSlashComma
+                        }
+                        list.push(
+                            mut steps,
+                            CaptureStep(name: string.from(e.name), exploded: e.exploded, kind: k),
+                        )
+                    },
+                    Reserved => {
+                        list.push(
+                            mut steps,
+                            CaptureStep(
+                                name: string.from(e.name),
+                                exploded: e.exploded,
+                                kind: GreedyAny,
+                            ),
+                        )
+                    },
+                    Fragment => {
+                        list.push(
+                            mut steps,
+                            CaptureStep(
+                                name: string.from(e.name),
+                                exploded: e.exploded,
+                                kind: GreedyAny,
+                            ),
+                        )
+                    },
+                    Label => {
+                        list.push(mut steps, LitStep(string.from(".")))
+                        list.push(
+                            mut steps,
+                            CaptureStep(
+                                name: string.from(e.name),
+                                exploded: e.exploded,
+                                kind: NoSlashComma,
+                            ),
+                        )
+                    },
+                    Path => {
+                        list.push(mut steps, LitStep(string.from("/")))
+                        let k = if e.exploded {
+                            ExplodedComma
+                        } else {
+                            NoSlashComma
+                        }
+                        list.push(
+                            mut steps,
+                            CaptureStep(name: string.from(e.name), exploded: e.exploded, kind: k),
+                        )
+                    },
+                }
+            },
+        }
+    }
+    take steps
+}
+
+fn valid_capture_span(raw: Bytes, lo: u64, hi: u64, kind: CaptureKind) -> bool {
+    if hi <= lo {
+        return false
+    }
+    match kind {
+        GreedyAny => true,
+        NoAmp => {
+            let mut i = lo
+            while i < hi {
+                if raw[i] == b'&' {
+                    return false
+                }
+                i += 1
+            }
+            true
+        },
+        NoSlashComma => {
+            let mut i = lo
+            while i < hi {
+                if raw[i] == b'/' || raw[i] == b',' {
+                    return false
+                }
+                i += 1
+            }
+            true
+        },
+        ExplodedComma => {
+            // [^/,]+(?:,[^/,]+)* : no '/', no leading/trailing ',', no ',,'
+            if raw[lo] == b',' || raw[hi - 1] == b',' {
+                return false
+            }
+            let mut prev_comma = false
+            let mut i = lo
+            while i < hi {
+                if raw[i] == b'/' {
+                    return false
+                }
+                if raw[i] == b',' {
+                    if prev_comma {
+                        return false
+                    }
+                    prev_comma = true
+                } else {
+                    prev_comma = false
+                }
+                i += 1
+            }
+            true
+        },
+    }
+}
+
+fn max_capture_end(raw: Bytes, lo: u64, kind: CaptureKind) -> u64 {
+    let len = list.len(raw)
+    match kind {
+        GreedyAny => len,
+        NoAmp => {
+            let mut i = lo
+            while i < len && raw[i] != b'&' {
+                i += 1
+            }
+            i
+        },
+        NoSlashComma => {
+            let mut i = lo
+            while i < len && raw[i] != b'/' && raw[i] != b',' {
+                i += 1
+            }
+            i
+        },
+        ExplodedComma => {
+            let mut i = lo
+            while i < len && raw[i] != b'/' {
+                i += 1
+            }
+            i
+        },
+    }
+}
+
+fn match_from(
+    steps: List[MatchStep],
+    step_idx: u64,
+    uri: String,
+    pos: u64,
+    mut captures: List[(String, bool, String)],
+) -> bool {
+    let raw = string.as_bytes(uri)
+    let uri_len = list.len(raw)
+    if step_idx == list.len(steps) {
+        return pos == uri_len
+    }
+    match steps[step_idx] {
+        LitStep(lit) => {
+            let lit_bytes = string.as_bytes(lit)
+            let lit_len = list.len(lit_bytes)
+            if pos + lit_len > uri_len {
+                return false
+            }
+            let mut j: u64 = 0
+            while j < lit_len {
+                if raw[pos + j] != lit_bytes[j] {
+                    return false
+                }
+                j += 1
+            }
+            match_from(steps, step_idx + 1, uri, pos + lit_len, mut captures)
+        },
+        CaptureStep(name: nm, exploded: exp, kind: k) => {
+            let hi_max = max_capture_end(raw, pos, k)
+            let mut end = hi_max
+            while end > pos {
+                if string.is_boundary(uri, end) && valid_capture_span(raw, pos, end, k) {
+                    let val = string.from(string.slice(uri, pos, end))
+                    let saved_len = list.len(captures)
+                    list.push(mut captures, (string.from(nm), exp, take val))
+                    if match_from(steps, step_idx + 1, uri, end, mut captures) {
+                        return true
+                    }
+                    while list.len(captures) > saved_len {
+                        let _ = list.pop(mut captures)
+                    }
+                }
+                end -= 1
+            }
+            false
+        },
+    }
+}
+
+// Matches a URI against this template, returning captured variables or None.
+pub fn match_uri(t: UriTemplate, uri: String) -> Option[Map[String, VariableValue]] {
+    if string.byte_len(uri) > MAX_TEMPLATE_LENGTH {
+        return None
+    }
+    let steps = compile_match_steps(t)
+    let mut captures: List[(String, bool, String)] = list.new()
+    if !match_from(steps, 0, uri, 0, mut captures) {
+        return None
+    }
+    let mut out: Map[String, VariableValue] = map.new()
+    for (nm, exp, val) in captures {
+        if exp && std.string.find(val, 0, ",") != None {
+            let mut parts: List[String] = list.new()
+            let mut at: u64 = 0
+            while let Some((piece, next_at)) = std.string.next_split(val, at, ",") {
+                list.push(mut parts, string.from(piece))
+                at = next_at
+            }
+            map.insert(mut out, string.from(nm), Multi(take parts))
+        } else {
+            map.insert(mut out, string.from(nm), Single(string.from(val)))
+        }
+    }
+    Some(take out)
+}
+
+pub fn clone_template(t: UriTemplate) -> UriTemplate {
+    result.unwrap(parse(t.raw))
+}

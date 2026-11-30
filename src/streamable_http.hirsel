@@ -1,0 +1,1373 @@
+// MCP Streamable HTTP Transport (Server + Client + SSE + EventStore + Session Management).
+// Mirrors @modelcontextprotocol/server WebStandardStreamableHTTPServerTransport and
+// @modelcontextprotocol/client StreamableHTTPClientTransport.
+// ============================================================================
+// Configuration & EventStore
+// ============================================================================
+pub type HttpServerConfig: send {
+    path: String,
+    stateful: bool,
+    enable_json_response: bool,
+    enable_resumability: bool,
+    retry_interval_ms: Option[u64],
+    max_request_body_size: u64,
+    enable_dns_rebinding_protection: bool,
+    allowed_hosts: List[String],
+    allowed_origins: List[String],
+}
+
+pub fn default_server_config() -> HttpServerConfig {
+    HttpServerConfig(
+        path: string.from("/mcp"),
+        stateful: true,
+        enable_json_response: false,
+        enable_resumability: false,
+        retry_interval_ms: None,
+        max_request_body_size: constants.DEFAULT_MAX_REQUEST_BODY_SIZE,
+        enable_dns_rebinding_protection: false,
+        allowed_hosts: list.new(),
+        allowed_origins: list.new(),
+    )
+}
+
+pub type StoredEvent: send {
+    event_id: String,
+    stream_id: String,
+    message: Option[types.JsonRpcMessage],
+}
+
+pub type InMemoryEventStore: send {
+    next_seq: u64,
+    events: List[StoredEvent],
+}
+
+pub fn event_store_new() -> InMemoryEventStore {
+    InMemoryEventStore(next_seq: 1, events: list.new())
+}
+
+pub fn event_store_record(
+    mut store: InMemoryEventStore,
+    stream_id: String,
+    take msg: Option[types.JsonRpcMessage],
+) -> String {
+    let seq = store.next_seq
+    store.next_seq += 1
+    let mut eid = string.from("evt-")
+    string.push_u64(mut eid, seq)
+    list.push(
+        mut store.events,
+        StoredEvent(
+            event_id: string.from(eid),
+            stream_id: string.from(stream_id),
+            message: take msg,
+        ),
+    )
+    take eid
+}
+
+pub fn event_store_replay_after(
+    store: InMemoryEventStore,
+    last_event_id: String,
+) -> Option[(String, List[(String, types.JsonRpcMessage)])] {
+    let mut found_idx: Option[u64] = None
+    let mut target_stream = string.new()
+    let mut i: u64 = 0
+    while i < list.len(store.events) {
+        if store.events[i].event_id == last_event_id {
+            found_idx = Some(i)
+            target_stream = string.from(store.events[i].stream_id)
+            break
+        }
+        i += 1
+    }
+    let Some(idx) = found_idx else {
+        return None
+    }
+    let mut out: List[(String, types.JsonRpcMessage)] = list.new()
+    let mut j = idx + 1
+    while j < list.len(store.events) {
+        if store.events[j].stream_id == target_stream {
+            if let Some(m) = view store.events[j].message {
+                list.push(mut out, (string.from(store.events[j].event_id), types.clone_message(m)))
+            }
+        }
+        j += 1
+    }
+    Some((take target_stream, take out))
+}
+
+// ============================================================================
+// Pure HTTP Request/Response Representation (testable & used by std.http handler)
+// ============================================================================
+pub type HttpRequestData: send {
+    method: String,
+    accept: Option[String],
+    content_type: Option[String],
+    host: Option[String],
+    origin: Option[String],
+    session_id: Option[String],
+    protocol_version: Option[String],
+    last_event_id: Option[String],
+    body: Bytes,
+    body_too_large: bool,
+}
+
+pub type HttpResponseData: send {
+    status: u16,
+    headers: List[(String, String)],
+    body: Bytes,
+}
+
+fn json_error_response(
+    status: u16,
+    code: i64,
+    message: String,
+    extra_headers: List[(String, String)],
+) -> HttpResponseData {
+    let mut err_obj: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_i64(mut err_obj, "code", code)
+    json_value.obj_set_str(mut err_obj, "message", message)
+    let mut root: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut root, "jsonrpc", constants.JSONRPC_VERSION)
+    json_value.obj_set(mut root, "error", Object(take err_obj))
+    json_value.obj_set(mut root, "id", Null)
+    let body_str = json_value.stringify(Object(take root))
+    let mut headers: List[(String, String)] = list.new()
+    list.push(mut headers, (string.from("Content-Type"), string.from("application/json")))
+    for (k, v) in extra_headers {
+        list.push(mut headers, (string.from(k), string.from(v)))
+    }
+    HttpResponseData(status: status, headers: take headers, body: string.into_bytes(take body_str))
+}
+
+fn generate_session_id(rand_cap: Random, seq: u64) -> String {
+    let mut raw: Bytes = list.with_capacity(16)
+    let mut i: u64 = 0
+    while i < 16 {
+        list.push(mut raw, 0u8)
+        i += 1
+    }
+    host.random(rand_cap, mut raw)
+    let mut out = string.with_capacity(40)
+    let mut j: u64 = 0
+    while j < 16 {
+        let b = raw[j]
+        string.push_uint(mut out, int.widen(b), 16, 2, '0')
+        if j == 3 || j == 5 || j == 7 || j == 9 {
+            string.push(mut out, "-")
+        }
+        j += 1
+    }
+    let _ = seq
+    take out
+}
+
+fn list_contains_string(xs: List[String], target: String) -> bool {
+    for x in xs {
+        if x == target {
+            return true
+        }
+    }
+    false
+}
+
+fn format_sse_message(
+    msg: types.JsonRpcMessage,
+    event_id: Option[String],
+) -> String {
+    let mut out = string.from("event: message\n")
+    if let Some(eid) = view event_id {
+        string.push(mut out, "id: ")
+        string.push(mut out, eid)
+        string.push(mut out, "\n")
+    }
+    string.push(mut out, "data: ")
+    string.push(mut out, types.encode_message(msg))
+    string.push(mut out, "\n\n")
+    take out
+}
+
+fn format_sse_priming(event_id: String, retry_ms: Option[u64]) -> String {
+    let mut out = string.from("id: ")
+    string.push(mut out, event_id)
+    string.push(mut out, "\n")
+    if let Some(ms) = retry_ms {
+        string.push(mut out, "retry: ")
+        string.push_u64(mut out, ms)
+        string.push(mut out, "\n")
+    }
+    string.push(mut out, "data: \n\n")
+    take out
+}
+
+// ============================================================================
+// Streamable HTTP Transport Engine (Stateful & Stateless)
+// ============================================================================
+pub type StreamableHttpEngine: send {
+    config: HttpServerConfig,
+    mcp_server: server.McpServer,
+    session_id: Option[String],
+    initialized: bool,
+    closed: bool,
+    next_stream_seq: u64,
+    event_store: InMemoryEventStore,
+    rand_cap: Random,
+}
+
+pub fn engine_new(
+    take mcp_server: server.McpServer,
+    take config: HttpServerConfig,
+    rand_cap: Random,
+) -> StreamableHttpEngine {
+    StreamableHttpEngine(
+        config: take config,
+        mcp_server: take mcp_server,
+        session_id: None,
+        initialized: false,
+        closed: false,
+        next_stream_seq: 1,
+        event_store: event_store_new(),
+        rand_cap: rand_cap,
+    )
+}
+
+fn validate_dns_rebinding(
+    cfg: HttpServerConfig,
+    req: HttpRequestData,
+) -> Option[HttpResponseData] {
+    if !cfg.enable_dns_rebinding_protection {
+        return None
+    }
+    if list.len(cfg.allowed_hosts) > 0 {
+        let valid_host = match view req.host {
+            Some(h) => list_contains_string(cfg.allowed_hosts, h),
+            None => false,
+        }
+        if !valid_host {
+            let mut msg = string.from("Invalid Host header: ")
+            if let Some(h) = view req.host {
+                string.push(mut msg, h)
+            }
+            return Some(json_error_response(403, -32000, msg, list.new()))
+        }
+    }
+    if list.len(cfg.allowed_origins) > 0 {
+        if let Some(orig) = view req.origin {
+            if !list_contains_string(cfg.allowed_origins, orig) {
+                let mut msg = string.from("Invalid Origin header: ")
+                string.push(mut msg, orig)
+                return Some(json_error_response(403, -32000, msg, list.new()))
+            }
+        }
+    }
+    None
+}
+
+fn validate_session(
+    eng: StreamableHttpEngine,
+    req: HttpRequestData,
+) -> Option[HttpResponseData] {
+    if !eng.config.stateful {
+        return None
+    }
+    if !eng.initialized {
+        return Some(json_error_response(
+            400,
+            -32000,
+            "Bad Request: Server not initialized",
+            list.new(),
+        ))
+    }
+    let Some(req_sid) = view req.session_id else {
+        return Some(json_error_response(
+            400,
+            -32000,
+            "Bad Request: Mcp-Session-Id header is required",
+            list.new(),
+        ))
+    }
+    let Some(active_sid) = view eng.session_id else {
+        return Some(json_error_response(404, -32001, "Session not found", list.new()))
+    }
+    if req_sid != active_sid {
+        return Some(json_error_response(404, -32001, "Session not found", list.new()))
+    }
+    None
+}
+
+fn validate_protocol_version_header(
+    eng: StreamableHttpEngine,
+    req: HttpRequestData,
+) -> Option[HttpResponseData] {
+    let Some(pv) = view req.protocol_version else {
+        return None
+    }
+    if !constants.contains_version(eng.mcp_server.supported_protocol_versions, pv) {
+        let mut msg = string.from("Bad Request: Unsupported protocol version: ")
+        string.push(mut msg, pv)
+        return Some(json_error_response(400, -32000, msg, list.new()))
+    }
+    None
+}
+
+fn supports_empty_sse_data(eng: StreamableHttpEngine, pv: String) -> bool {
+    constants.contains_version(eng.mcp_server.supported_protocol_versions, pv) && pv >= "2025-11-25"
+}
+
+fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpResponseData {
+    // Must accept both application/json and text/event-stream
+    let accept_ok = match view req.accept {
+        Some(a) => {
+            validation.header_contains_ignore_case(a, "application/json") &&
+                validation.header_contains_ignore_case(a, "text/event-stream")
+        },
+        None => false,
+    }
+    if !accept_ok {
+        return json_error_response(
+            406,
+            -32000,
+            "Not Acceptable: Client must accept both application/json and text/event-stream",
+            list.new(),
+        )
+    }
+    // Must have Content-Type essence == application/json
+    let ct_ok = match view req.content_type {
+        Some(ct) => validation.is_json_content_type(ct),
+        None => false,
+    }
+    if !ct_ok {
+        return json_error_response(
+            415,
+            -32000,
+            "Unsupported Media Type: Content-Type must be application/json",
+            list.new(),
+        )
+    }
+    if req.body_too_large || list.len(req.body) > eng.config.max_request_body_size {
+        return json_error_response(413, -32000, "Request body too large", list.new())
+    }
+    let mut body_copy: Bytes = list.with_capacity(list.len(req.body))
+    list.append(mut body_copy, req.body)
+    let body_text = match string.from_utf8(take body_copy) {
+        Ok(take s) => take s,
+        Error(_) => {
+            return json_error_response(400, constants.PARSE_ERROR, "Parse error: Invalid JSON",
+                list.new())
+        },
+    }
+    let raw_json = match json_value.parse(body_text) {
+        Ok(take v) => take v,
+        Error(_) => {
+            return json_error_response(400, constants.PARSE_ERROR, "Parse error: Invalid JSON",
+                list.new())
+        },
+    }
+    let mut messages: List[types.JsonRpcMessage] = list.new()
+    let mut is_batch = false
+    match raw_json {
+        Array(arr) => {
+            is_batch = true
+            if list.len(arr) > constants.MAX_BATCH_SIZE {
+                return json_error_response(
+                    400,
+                    constants.INVALID_REQUEST,
+                    "Invalid Request: Batch exceeds maximum size",
+                    list.new(),
+                )
+            }
+            if list.len(arr) == 0 {
+                return json_error_response(
+                    400,
+                    constants.PARSE_ERROR,
+                    "Parse error: Invalid JSON-RPC message",
+                    list.new(),
+                )
+            }
+            for item in arr {
+                match types.decode_message_value(item) {
+                    Ok(take m) => list.push(mut messages, take m),
+                    Error(_) => {
+                        return json_error_response(
+                            400,
+                            constants.PARSE_ERROR,
+                            "Parse error: Invalid JSON-RPC message",
+                            list.new(),
+                        )
+                    },
+                }
+            }
+        },
+        _ => {
+            match types.decode_message_value(raw_json) {
+                Ok(take m) => list.push(mut messages, take m),
+                Error(_) => {
+                    return json_error_response(
+                        400,
+                        constants.PARSE_ERROR,
+                        "Parse error: Invalid JSON-RPC message",
+                        list.new(),
+                    )
+                },
+            }
+        },
+    }
+    if eng.closed {
+        return json_error_response(404, -32001, "Session not found", list.new())
+    }
+    let mut is_init = false
+    let mut init_protocol_version = string.from(constants.DEFAULT_NEGOTIATED_PROTOCOL_VERSION)
+    for m in messages {
+        if types.is_initialize_request(m) {
+            is_init = true
+            match m {
+                Request(r) => {
+                    if let Some(p) = view r.params {
+                        if let Some(pv) = json_value.obj_get_str(p, "protocolVersion") {
+                            init_protocol_version = take pv
+                        }
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+    if is_init {
+        if eng.initialized && eng.config.stateful {
+            return json_error_response(
+                400,
+                constants.INVALID_REQUEST,
+                "Invalid Request: Server already initialized",
+                list.new(),
+            )
+        }
+        if list.len(messages) > 1 {
+            return json_error_response(
+                400,
+                constants.INVALID_REQUEST,
+                "Invalid Request: Only one initialization request is allowed",
+                list.new(),
+            )
+        }
+        if eng.config.stateful {
+            let sid = generate_session_id(eng.rand_cap, eng.next_stream_seq)
+            eng.session_id = Some(take sid)
+        }
+        eng.initialized = true
+    } else {
+        if let Some(take sess_err) = validate_session(eng, req) {
+            return take sess_err
+        }
+        if let Some(take pv_err) = validate_protocol_version_header(eng, req) {
+            return take pv_err
+        }
+    }
+    let mut has_requests = false
+    for m in messages {
+        if types.is_request(m) {
+            has_requests = true
+        }
+    }
+    if !has_requests {
+        for m in messages {
+            let _ = server.handle_message(mut eng.mcp_server, m)
+        }
+        return HttpResponseData(status: 202, headers: list.new(), body: list.new())
+    }
+    // Dispatch all requests
+    let mut responses: List[types.JsonRpcMessage] = list.new()
+    for m in messages {
+        if let Some(take reply) = server.handle_message(mut eng.mcp_server, m) {
+            list.push(mut responses, take reply)
+        }
+    }
+    let mut headers: List[(String, String)] = list.new()
+    if let Some(sid) = view eng.session_id {
+        list.push(mut headers, (string.from("Mcp-Session-Id"), string.from(sid)))
+    }
+    if eng.config.enable_json_response {
+        list.push(mut headers, (string.from("Content-Type"), string.from("application/json")))
+        let body_str = if !is_batch && list.len(responses) == 1 {
+            types.encode_message(responses[0])
+        } else {
+            let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(responses))
+            for r in responses {
+                list.push(mut arr, types.message_to_json(r))
+            }
+            json_value.stringify(Array(take arr))
+        }
+        return HttpResponseData(
+            status: 200,
+            headers: take headers,
+            body: string.into_bytes(take body_str),
+        )
+    }
+    // SSE streaming response format
+    list.push(mut headers, (string.from("Content-Type"), string.from("text/event-stream")))
+    list.push(mut headers, (string.from("Cache-Control"), string.from("no-cache, no-transform")))
+    list.push(mut headers, (string.from("X-Accel-Buffering"), string.from("no")))
+    let stream_seq = eng.next_stream_seq
+    eng.next_stream_seq += 1
+    let mut stream_id = string.from("stream-")
+    string.push_u64(mut stream_id, stream_seq)
+    let client_pv = if is_init {
+        string.from(init_protocol_version)
+    } else {
+        match view req.protocol_version {
+            Some(pv) => string.from(pv),
+            None => string.from(constants.DEFAULT_NEGOTIATED_PROTOCOL_VERSION),
+        }
+    }
+    let mut sse_out = string.new()
+    if eng.config.enable_resumability && supports_empty_sse_data(eng, client_pv) {
+        let priming_id = event_store_record(mut eng.event_store, stream_id, None)
+        string.push(mut sse_out, format_sse_priming(priming_id, eng.config.retry_interval_ms))
+    }
+    for r in responses {
+        let eid: Option[String] = if eng.config.enable_resumability {
+            Some(event_store_record(
+                mut eng.event_store,
+                stream_id,
+                Some(types.clone_message(r)),
+            ))
+        } else {
+            None
+        }
+        string.push(mut sse_out, format_sse_message(r, eid))
+    }
+    HttpResponseData(
+        status: 200,
+        headers: take headers,
+        body: string.into_bytes(take sse_out),
+    )
+}
+
+fn handle_get(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpResponseData {
+    let accept_ok = match view req.accept {
+        Some(a) => validation.header_contains_ignore_case(a, "text/event-stream"),
+        None => false,
+    }
+    if !accept_ok {
+        return json_error_response(
+            406,
+            -32000,
+            "Not Acceptable: Client must accept text/event-stream",
+            list.new(),
+        )
+    }
+    if let Some(take sess_err) = validate_session(eng, req) {
+        return take sess_err
+    }
+    if let Some(take pv_err) = validate_protocol_version_header(eng, req) {
+        return take pv_err
+    }
+    let mut headers: List[(String, String)] = list.new()
+    list.push(mut headers, (string.from("Content-Type"), string.from("text/event-stream")))
+    list.push(mut headers, (string.from("Cache-Control"), string.from("no-cache, no-transform")))
+    list.push(mut headers, (string.from("X-Accel-Buffering"), string.from("no")))
+    if let Some(sid) = view eng.session_id {
+        list.push(mut headers, (string.from("Mcp-Session-Id"), string.from(sid)))
+    }
+    let mut sse_out = string.new()
+    if eng.config.enable_resumability {
+        if let Some(last_id) = view req.last_event_id {
+            match event_store_replay_after(eng.event_store, last_id) {
+                Some((_, take events)) => {
+                    for (eid, msg) in events {
+                        string.push(mut sse_out, format_sse_message(msg, Some(string.from(eid))))
+                    }
+                },
+                None => {
+                    return json_error_response(
+                        400,
+                        -32000,
+                        "Invalid event ID format",
+                        list.new(),
+                    )
+                },
+            }
+        }
+    }
+    HttpResponseData(status: 200, headers: take headers, body: string.into_bytes(take sse_out))
+}
+
+fn handle_delete(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpResponseData {
+    if let Some(take sess_err) = validate_session(eng, req) {
+        return take sess_err
+    }
+    if let Some(take pv_err) = validate_protocol_version_header(eng, req) {
+        return take pv_err
+    }
+    eng.closed = true
+    HttpResponseData(status: 200, headers: list.new(), body: list.new())
+}
+
+pub fn handle_http_request(
+    mut eng: StreamableHttpEngine,
+    req: HttpRequestData,
+) -> HttpResponseData {
+    if eng.closed {
+        return json_error_response(404, -32001, "Session not found", list.new())
+    }
+    if let Some(take dns_err) = validate_dns_rebinding(eng.config, req) {
+        return take dns_err
+    }
+    if req.method == "POST" {
+        return handle_post(mut eng, req)
+    }
+    if req.method == "GET" {
+        return handle_get(mut eng, req)
+    }
+    if req.method == "DELETE" {
+        return handle_delete(mut eng, req)
+    }
+    let mut allow_hdrs: List[(String, String)] = list.new()
+    list.push(mut allow_hdrs, (string.from("Allow"), string.from("GET, POST, DELETE")))
+    json_error_response(405, -32000, "Method not allowed.", allow_hdrs)
+}
+
+// ============================================================================
+// Live HTTP Server Integration (via std.http + std.router)
+// ============================================================================
+type EngineCommand: send {
+    req: HttpRequestData,
+    reply: Sender[HttpResponseData],
+}
+
+type ActorJob: send {
+    engine: StreamableHttpEngine,
+    rx: Receiver[EngineCommand],
+}
+
+fn run_engine_actor(take job: ActorJob) waits {
+    let ActorJob(engine: take eng_init, rx: take rx) = take job
+    let mut eng = take eng_init
+    while let Ok(take cmd) = channel.receive(rx) {
+        let EngineCommand(req: take req, reply: take reply) = take cmd
+        let resp = handle_http_request(mut eng, req)
+        let _ = channel.send(reply, take resp)
+    }
+}
+
+type RouteState: send {
+    tx: Sender[EngineCommand],
+    max_body: u64,
+}
+
+fn header_string(req: std.http.Request, name: Bytes) -> Option[String] {
+    let Some(raw) = std.http.field(req, name) else {
+        return None
+    }
+    let mut b: Bytes = list.with_capacity(list.len(raw))
+    list.append(mut b, raw)
+    match string.from_utf8(take b) {
+        Ok(take s) => Some(take s),
+        Error(_) => None,
+    }
+}
+
+fn mcp_http_handler(
+    req: std.http.Request,
+    scratch: Region,
+    mut body_reader: std.http.Responder,
+    state: RouteState,
+) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    let _ = scratch
+    let method_view = std.http.method(req)
+    let mut method_bytes: Bytes = list.with_capacity(list.len(method_view))
+    list.append(mut method_bytes, method_view)
+    let method = match string.from_utf8(take method_bytes) {
+        Ok(take s) => take s,
+        Error(_) => string.from("UNKNOWN"),
+    }
+    let mut body: Bytes = list.new()
+    let mut too_large = false
+    if method == "POST" {
+        let max_b = state.max_body
+        loop {
+            let mut chunk: Bytes = list.with_capacity(8192)
+            match std.http.read(mut body_reader, mut chunk) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if list.len(body) + list.len(chunk) > max_b {
+                        too_large = true
+                        break
+                    }
+                    list.append(mut body, chunk)
+                },
+                Error(_) => {
+                    too_large = true
+                    break
+                },
+            }
+        }
+    }
+    let req_data = HttpRequestData(
+        method: take method,
+        accept: header_string(req, b"accept"),
+        content_type: header_string(req, b"content-type"),
+        host: header_string(req, b"host"),
+        origin: header_string(req, b"origin"),
+        session_id: header_string(req, b"mcp-session-id"),
+        protocol_version: header_string(req, b"mcp-protocol-version"),
+        last_event_id: header_string(req, b"last-event-id"),
+        body: take body,
+        body_too_large: too_large,
+    )
+    let (reply_tx, reply_rx): (Sender[HttpResponseData], Receiver[HttpResponseData]) = channel.new(
+        1)
+    let cmd = EngineCommand(req: take req_data, reply: take reply_tx)
+    match channel.send(state.tx, take cmd) {
+        Ok(()) => {},
+        Error(_) => return Ok(Reply(std.http.response(503, b"MCP server unavailable", true)?)),
+    }
+    let Ok(take resp_data) = channel.receive(reply_rx) else {
+        return Ok(Reply(std.http.response(503, b"MCP server closed", true)?))
+    }
+    let HttpResponseData(status: status, headers: take hdrs, body: take resp_body) = take resp_data
+    let mut http_resp = std.http.response(status, take resp_body, false)?
+    for (hk, hv) in hdrs {
+        let _ = std.http.header(
+            mut http_resp,
+            string.into_bytes(string.from(hk)),
+            string.into_bytes(string.from(hv)),
+        )
+    }
+    Ok(Reply(take http_resp))
+}
+
+type ServeJob: send {
+    listener: Listener,
+    clock: Clock,
+    tasks: Tasks,
+    actor_tx: Sender[EngineCommand],
+    max_body: u64,
+    path: String,
+    stop_rx: Receiver[u64],
+}
+
+fn run_http_server(take job: ServeJob) waits {
+    let ServeJob(
+        listener: take listener,
+        clock: c,
+        tasks: tasks,
+        actor_tx: take actor_tx,
+        max_body: max_body,
+        path: path,
+        stop_rx: take stop_rx,
+    ) = take job
+    let mut listeners: List[Listener] = list.with_capacity(1)
+    list.push(mut listeners, take listener)
+    let mut b: std.router.Builder[RouteState] = std.router.builder()
+    let _ = std.router.add(mut b, "POST", path, std.router.raw(mcp_http_handler))
+    let _ = std.router.add(mut b, "GET", path, std.router.raw(mcp_http_handler))
+    let _ = std.router.add(mut b, "DELETE", path, std.router.raw(mcp_http_handler))
+    let _ = std.router.add(mut b, "PUT", path, std.router.raw(mcp_http_handler))
+    let _ = std.router.add(mut b, "PATCH", path, std.router.raw(mcp_http_handler))
+    let routes = result.unwrap(std.router.build(take b))
+    let cfg = std.http.defaults()
+    let _ = std.http.serve_with_factory(
+        take listeners,
+        c,
+        tasks,
+        take cfg,
+        take routes,
+        4096,
+        fn() -> RouteState {
+            RouteState(tx: channel.sender(actor_tx), max_body: max_body)
+        },
+        Some(take stop_rx),
+    )
+}
+
+pub type RunningHttpServer {
+    addr: Addr,
+    stop_tx: Sender[u64],
+    server_task: Task[()],
+    actor_task: Task[()],
+    actor_tx: Sender[EngineCommand],
+}
+
+pub fn start_server(
+    net_cap: Net,
+    bind_addr: Addr,
+    clock_cap: Clock,
+    tasks_cap: Tasks,
+    rand_cap: Random,
+    take mcp_server: server.McpServer,
+    take config: HttpServerConfig,
+) -> Result[RunningHttpServer, NetError] waits {
+    let (take listener, addr) = host.listen(net_cap, bind_addr, 32)?
+    let path = string.from(config.path)
+    let max_body = config.max_request_body_size
+    let eng = engine_new(take mcp_server, take config, rand_cap)
+    let (actor_tx, actor_rx): (Sender[EngineCommand], Receiver[EngineCommand]) = channel.new(64)
+    let actor_tx_for_srv = channel.sender(actor_tx)
+    let actor_task = task.spawn(tasks_cap, bytes 16777216, ActorJob(engine: take eng,
+        rx: take actor_rx), run_engine_actor)
+    let (stop_tx, stop_rx): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let server_task = task.spawn(
+        tasks_cap,
+        bytes 16777216,
+        ServeJob(
+            listener: take listener,
+            clock: clock_cap,
+            tasks: tasks_cap,
+            actor_tx: take actor_tx_for_srv,
+            max_body: max_body,
+            path: take path,
+            stop_rx: take stop_rx,
+        ),
+        run_http_server,
+    )
+    Ok(RunningHttpServer(
+        addr: addr,
+        stop_tx: take stop_tx,
+        server_task: take server_task,
+        actor_task: take actor_task,
+        actor_tx: take actor_tx,
+    ))
+}
+
+pub fn stop_server(take srv: RunningHttpServer) waits {
+    let RunningHttpServer(
+        addr: _,
+        stop_tx: take stop_tx,
+        server_task: take server_task,
+        actor_task: take actor_task,
+        actor_tx: take actor_tx,
+    ) = take srv
+    let _ = channel.send(stop_tx, 0u64)
+    drop(take stop_tx)
+    let _ = task.cancel_join(take server_task)
+    drop(take actor_tx)
+    let _ = task.cancel_join(take actor_task)
+}
+
+// ============================================================================
+// Streamable HTTP Client (via std.http_client + std.sse)
+// ============================================================================
+pub type StreamableHttpClient: send {
+    net_cap: Net,
+    clock_cap: Clock,
+    addr: Addr,
+    authority: String,
+    target: String,
+    client_info: types.Implementation,
+    capabilities: types.ClientCapabilities,
+    supported_protocol_versions: List[String],
+    custom_headers: List[(String, String)],
+    timeout_ms: u64,
+    next_id: i64,
+    session_id: Option[String],
+    protocol_version: Option[String],
+    last_event_id: Option[String],
+    server_info: Option[types.Implementation],
+    server_capabilities: Option[types.ServerCapabilities],
+    server_instructions: Option[String],
+    notifications: List[types.JsonRpcNotification],
+}
+
+pub fn http_client_new(
+    net_cap: Net,
+    clock_cap: Clock,
+    addr: Addr,
+    authority: String,
+    target: String,
+    take client_info: types.Implementation,
+    take capabilities: types.ClientCapabilities,
+) -> StreamableHttpClient {
+    StreamableHttpClient(
+        net_cap: net_cap,
+        clock_cap: clock_cap,
+        addr: addr,
+        authority: string.from(authority),
+        target: string.from(target),
+        client_info: take client_info,
+        capabilities: take capabilities,
+        supported_protocol_versions: constants.supported_protocol_versions(),
+        custom_headers: list.new(),
+        timeout_ms: constants.DEFAULT_REQUEST_TIMEOUT_MS,
+        next_id: 1,
+        session_id: None,
+        protocol_version: None,
+        last_event_id: None,
+        server_info: None,
+        server_capabilities: None,
+        server_instructions: None,
+        notifications: list.new(),
+    )
+}
+
+pub fn http_client_add_header(mut cl: StreamableHttpClient, name: String, value: String) {
+    list.push(mut cl.custom_headers, (string.from(name), string.from(value)))
+}
+
+fn find_response_header(head: std.http_client.ResponseHead, target_lower: String) -> Option[
+    String] {
+    let count = std.http_client.field_count(head)
+    let mut i: u64 = 0
+    while i < count {
+        if let Some((nm_raw, val_raw)) = std.http_client.field_at(head, i) {
+            let mut nm_b: Bytes = list.with_capacity(list.len(nm_raw))
+            list.append(mut nm_b, nm_raw)
+            if let Ok(take nm_s) = string.from_utf8(take nm_b) {
+                let mut lower = take nm_s
+                string.make_ascii_lower(mut lower)
+                if lower == target_lower {
+                    let mut val_b: Bytes = list.with_capacity(list.len(val_raw))
+                    list.append(mut val_b, val_raw)
+                    if let Ok(take val_s) = string.from_utf8(take val_b) {
+                        return Some(take val_s)
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    None
+}
+
+pub fn http_client_raw_exchange(
+    cl: StreamableHttpClient,
+    method: String,
+    headers: List[(String, String)],
+    body: Bytes,
+) -> Result[(u16, Option[String], Option[String], Bytes), errors.McpError] waits {
+    let deadline = clock.deadline_after_ms(host.mono_ns(cl.clock_cap), cl.timeout_ms)
+    let mut req_headers: List[std.http_client.Header] = list.new()
+    for (hk, hv) in headers {
+        list.push(
+            mut req_headers,
+            std.http_client.Header(
+                name: string.from(hk),
+                value: Public(string.into_bytes(string.from(hv))),
+            ),
+        )
+    }
+    let req = std.http_client.Request(
+        method: string.from(method),
+        target: string.from(cl.target),
+        headers: take req_headers,
+        body: Fixed(list.len(body)),
+    )
+    let mut conn = match std.http_client.dial(
+        cl.net_cap,
+        cl.addr,
+        cl.authority,
+        cl.clock_cap,
+        take req,
+        deadline,
+    ) {
+        Ok(take c) => take c,
+        Error(_) => {
+            return Error(Sdk(errors.sdk_error(SendFailed, "HTTP dial failed")))
+        },
+    }
+    if list.len(body) > 0 {
+        if let Error(_) = std.http_client.write(mut conn, body) {
+            std.http_client.close(take conn)
+            return Error(Sdk(errors.sdk_error(SendFailed, "HTTP body write failed")))
+        }
+    }
+    if let Error(_) = std.http_client.finish_request(mut conn, 16777216) {
+        std.http_client.close(take conn)
+        return Error(Sdk(errors.sdk_error(SendFailed, "HTTP response head read failed")))
+    }
+    let head = std.http_client.copy_head(conn)
+    let status = std.http_client.status(head)
+    let ct = find_response_header(head, "content-type")
+    let sid = find_response_header(head, "mcp-session-id")
+    let mut resp_body: Bytes = list.new()
+    loop {
+        let mut chunk: Bytes = list.with_capacity(8192)
+        match std.http_client.read(mut conn, mut chunk) {
+            Ok(0) => break,
+            Ok(_) => list.append(mut resp_body, chunk),
+            Error(_) => {
+                std.http_client.close(take conn)
+                return Error(Sdk(errors.sdk_error(ConnectionClosed, "HTTP body read failed")))
+            },
+        }
+    }
+    std.http_client.close(take conn)
+    Ok((status, take ct, take sid, take resp_body))
+}
+
+fn parse_sse_messages(
+    body: Bytes,
+) -> Result[(List[types.JsonRpcMessage], Option[String]), errors.McpError] {
+    let mut dec = std.sse.decoder(16777216)
+    let mut msgs: List[types.JsonRpcMessage] = list.new()
+    let feed_res = std.sse.feed(mut dec, body, fn(
+        _ev_name: Bytes,
+        data: Bytes,
+        _ev_id: Bytes,
+    ) -> std.sse.FeedControl[String] {
+        if list.len(data) == 0 {
+            return Continue
+        }
+        let mut data_copy: Bytes = list.with_capacity(list.len(data))
+        list.append(mut data_copy, data)
+        let Ok(take data_str) = string.from_utf8(take data_copy) else {
+            return Fail(string.from("Non-UTF8 SSE event data"))
+        }
+        match types.decode_message(data_str) {
+            Ok(take msg) => {
+                list.push(mut msgs, take msg)
+                Continue
+            },
+            Error(_) => Fail(string.from("Invalid JSON-RPC message in SSE stream")),
+        }
+    })
+    match feed_res {
+        Ok(_) => {},
+        Error(_) => {
+            return Error(Sdk(errors.sdk_error(InvalidResult, "Failed to decode SSE response")))
+        },
+    }
+    let last_id: Option[String] = {
+        let last_id_raw = std.sse.last_event_id(dec)
+        if list.len(last_id_raw) > 0 {
+            let mut id_buf: Bytes = list.with_capacity(list.len(last_id_raw))
+            list.append(mut id_buf, last_id_raw)
+            match string.from_utf8(take id_buf) {
+                Ok(take s) => Some(take s),
+                Error(_) => None,
+            }
+        } else {
+            None
+        }
+    }
+    std.sse.finish(mut dec)
+    Ok((take msgs, take last_id))
+}
+
+fn build_post_headers(cl: StreamableHttpClient, include_version: bool) -> List[(String, String)] {
+    let mut hdrs: List[(String, String)] = list.new()
+    for (k, v) in cl.custom_headers {
+        list.push(mut hdrs, (string.from(k), string.from(v)))
+    }
+    list.push(
+        mut hdrs,
+        (string.from("Accept"), string.from("application/json, text/event-stream")),
+    )
+    list.push(mut hdrs, (string.from("Content-Type"), string.from("application/json")))
+    if let Some(sid) = view cl.session_id {
+        list.push(mut hdrs, (string.from("Mcp-Session-Id"), string.from(sid)))
+    }
+    if include_version {
+        if let Some(pv) = view cl.protocol_version {
+            list.push(mut hdrs, (string.from("MCP-Protocol-Version"), string.from(pv)))
+        }
+    }
+    take hdrs
+}
+
+pub fn http_client_send_notification(
+    mut cl: StreamableHttpClient,
+    method: String,
+    take params: Option[Map[String, json_value.JsonValue]],
+) -> Result[(), errors.McpError] waits {
+    let msg: types.JsonRpcMessage = Notification(types.JsonRpcNotification(
+        method: string.from(method),
+        params: take params,
+    ))
+    let body = string.into_bytes(types.encode_message(msg))
+    let hdrs = build_post_headers(cl, true)
+    let (status, _, take new_sid, _) = http_client_raw_exchange(cl, "POST", hdrs, body)?
+    if let Some(take sid) = take new_sid {
+        cl.session_id = Some(take sid)
+    }
+    if status == 202 || status == 200 {
+        return Ok(())
+    }
+    if status == 401 {
+        return Error(Sdk(errors.sdk_http_error(
+            ClientHttpAuthentication,
+            "HTTP 401 Unauthorized",
+            status,
+        )))
+    }
+    if status == 403 {
+        return Error(Sdk(errors.sdk_http_error(ClientHttpForbidden, "HTTP 403 Forbidden", status)))
+    }
+    Error(Sdk(errors.sdk_http_error(
+        ClientHttpUnexpectedContent,
+        "Unexpected HTTP status for notification",
+        status,
+    )))
+}
+
+pub fn http_client_request_raw(
+    mut cl: StreamableHttpClient,
+    method: String,
+    take params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.McpError] waits {
+    let id_num = cl.next_id
+    cl.next_id += 1
+    let id: types.RequestId = IntId(id_num)
+    let msg: types.JsonRpcMessage = Request(types.JsonRpcRequest(
+        id: types.clone_request_id(id),
+        method: string.from(method),
+        params: take params,
+    ))
+    let body = string.into_bytes(types.encode_message(msg))
+    let include_ver = method != "initialize"
+    let hdrs = build_post_headers(cl, include_ver)
+    let (status, take ct, take new_sid, take resp_body) = http_client_raw_exchange(cl, "POST", hdrs,
+        body)?
+    if let Some(take sid) = take new_sid {
+        cl.session_id = Some(take sid)
+    }
+    if status == 401 {
+        return Error(Sdk(errors.sdk_http_error(
+            ClientHttpAuthentication,
+            "HTTP 401 Unauthorized",
+            status,
+        )))
+    }
+    if status == 403 {
+        return Error(Sdk(errors.sdk_http_error(ClientHttpForbidden, "HTTP 403 Forbidden", status)))
+    }
+    if status < 200 || status >= 300 {
+        return Error(Sdk(errors.sdk_http_error(
+            ClientHttpUnexpectedContent,
+            "HTTP request returned non-2xx status",
+            status,
+        )))
+    }
+    let is_sse = match view ct {
+        Some(c) => validation.is_event_stream_content_type(c),
+        None => false,
+    }
+    let is_json = match view ct {
+        Some(c) => validation.is_json_content_type(c),
+        None => false,
+    }
+    let mut parsed_msgs: List[types.JsonRpcMessage] = list.new()
+    if is_sse {
+        let (take sse_msgs, take last_id) = parse_sse_messages(resp_body)?
+        if let Some(take lid) = take last_id {
+            cl.last_event_id = Some(take lid)
+        }
+        parsed_msgs = take sse_msgs
+    } else if is_json {
+        let Ok(take body_str) = string.from_utf8(take resp_body) else {
+            return Error(Sdk(errors.sdk_error(InvalidResult, "Non-UTF8 JSON response")))
+        }
+        let Ok(take decoded) = types.decode_message(body_str) else {
+            return Error(Sdk(errors.sdk_error(InvalidResult, "Invalid JSON-RPC response")))
+        }
+        list.push(mut parsed_msgs, take decoded)
+    } else {
+        return Error(Sdk(errors.sdk_http_error(
+            ClientHttpUnexpectedContent,
+            "Unexpected Content-Type in Streamable HTTP response",
+            status,
+        )))
+    }
+    for m in parsed_msgs {
+        match m {
+            Notification(n) => {
+                let np = match n.params {
+                    Some(pm) => Some(json_value.clone_object(pm)),
+                    None => None,
+                }
+                list.push(
+                    mut cl.notifications,
+                    types.JsonRpcNotification(method: string.from(n.method), params: take np),
+                )
+            },
+            ResultResponse(res) => {
+                if res.id == id {
+                    return Ok(json_value.clone_object(res.result))
+                }
+            },
+            ErrorResponse(err) => {
+                let matches = match view err.id {
+                    Some(rid) => rid == id,
+                    None => true,
+                }
+                if matches {
+                    let edata = match err.error.data {
+                        Some(d) => Some(json_value.clone_value(d)),
+                        None => None,
+                    }
+                    let perr = errors.from_wire_error(err.error.code, err.error.message, take edata)
+                    return Error(Protocol(take perr))
+                }
+            },
+            Request(_) => {},
+        }
+    }
+    Error(Sdk(errors.sdk_error(InvalidResult, "No matching JSON-RPC response received")))
+}
+
+pub fn http_client_connect(
+    mut cl: StreamableHttpClient,
+) -> Result[types.InitializeResult, errors.McpError] waits {
+    let legacy = constants.legacy_protocol_versions(cl.supported_protocol_versions)
+    let req_ver = if list.len(legacy) > 0 {
+        string.from(legacy[0])
+    } else {
+        string.from(constants.LATEST_PROTOCOL_VERSION)
+    }
+    let params = types.initialize_params_to_json(types.InitializeRequestParams(
+        protocol_version: take req_ver,
+        capabilities: types.clone_client_capabilities(cl.capabilities),
+        client_info: types.clone_implementation(cl.client_info),
+    ))
+    let raw = http_client_request_raw(mut cl, "initialize", Some(take params))?
+    let init_res = match types.initialize_result_from_json(raw) {
+        Ok(take r) => take r,
+        Error(_) => {
+            return Error(Sdk(errors.sdk_error(InvalidResult, "Invalid InitializeResult")))
+        },
+    }
+    cl.protocol_version = Some(string.from(init_res.protocol_version))
+    cl.server_info = Some(types.clone_implementation(init_res.server_info))
+    cl.server_capabilities = Some(types.clone_server_capabilities(init_res.capabilities))
+    cl.server_instructions = match init_res.instructions {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    http_client_send_notification(mut cl, "notifications/initialized", None)?
+    Ok(take init_res)
+}
+
+pub fn http_client_ping(mut cl: StreamableHttpClient) -> Result[(), errors.McpError] waits {
+    let _ = http_client_request_raw(mut cl, "ping", None)?
+    Ok(())
+}
+
+pub fn http_client_list_tools(
+    mut cl: StreamableHttpClient,
+    cursor: Option[String],
+) -> Result[types.ListToolsResult, errors.McpError] waits {
+    let params = match cursor {
+        Some(c) => {
+            let mut m: Map[String, json_value.JsonValue] = map.new()
+            json_value.obj_set_str(mut m, "cursor", c)
+            Some(take m)
+        },
+        None => None,
+    }
+    let raw = http_client_request_raw(mut cl, "tools/list", take params)?
+    match types.list_tools_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListToolsResult"))),
+    }
+}
+
+pub fn http_client_call_tool(
+    mut cl: StreamableHttpClient,
+    name: String,
+    take arguments: Option[Map[String, json_value.JsonValue]],
+) -> Result[types.CallToolResult, errors.McpError] waits {
+    let params = types.call_tool_params_to_json(types.CallToolParams(
+        name: string.from(name),
+        arguments: take arguments,
+    ))
+    let raw = http_client_request_raw(mut cl, "tools/call", Some(take params))?
+    match types.call_tool_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid CallToolResult"))),
+    }
+}
+
+pub fn http_client_list_resources(
+    mut cl: StreamableHttpClient,
+    cursor: Option[String],
+) -> Result[types.ListResourcesResult, errors.McpError] waits {
+    let params = match cursor {
+        Some(c) => {
+            let mut m: Map[String, json_value.JsonValue] = map.new()
+            json_value.obj_set_str(mut m, "cursor", c)
+            Some(take m)
+        },
+        None => None,
+    }
+    let raw = http_client_request_raw(mut cl, "resources/list", take params)?
+    match types.list_resources_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListResourcesResult"))),
+    }
+}
+
+pub fn http_client_read_resource(
+    mut cl: StreamableHttpClient,
+    uri: String,
+) -> Result[types.ReadResourceResult, errors.McpError] waits {
+    let mut p: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut p, "uri", uri)
+    let raw = http_client_request_raw(mut cl, "resources/read", Some(take p))?
+    match types.read_resource_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ReadResourceResult"))),
+    }
+}
+
+pub fn http_client_list_prompts(
+    mut cl: StreamableHttpClient,
+    cursor: Option[String],
+) -> Result[types.ListPromptsResult, errors.McpError] waits {
+    let params = match cursor {
+        Some(c) => {
+            let mut m: Map[String, json_value.JsonValue] = map.new()
+            json_value.obj_set_str(mut m, "cursor", c)
+            Some(take m)
+        },
+        None => None,
+    }
+    let raw = http_client_request_raw(mut cl, "prompts/list", take params)?
+    match types.list_prompts_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListPromptsResult"))),
+    }
+}
+
+pub fn http_client_get_prompt(
+    mut cl: StreamableHttpClient,
+    name: String,
+    arguments: Option[Map[String, String]],
+) -> Result[types.GetPromptResult, errors.McpError] waits {
+    let mut p: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut p, "name", name)
+    if let Some(args) = view arguments {
+        let mut ao: Map[String, json_value.JsonValue] = map.new()
+        for (k, v) in args {
+            json_value.obj_set_str(mut ao, k, v)
+        }
+        json_value.obj_set(mut p, "arguments", Object(take ao))
+    }
+    let raw = http_client_request_raw(mut cl, "prompts/get", Some(take p))?
+    match types.get_prompt_result_from_json(raw) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid GetPromptResult"))),
+    }
+}
+
+pub fn http_client_terminate_session(mut cl: StreamableHttpClient) -> Result[(),
+    errors.McpError] waits {
+    let mut hdrs: List[(String, String)] = list.new()
+    for (k, v) in cl.custom_headers {
+        list.push(mut hdrs, (string.from(k), string.from(v)))
+    }
+    if let Some(sid) = view cl.session_id {
+        list.push(mut hdrs, (string.from("Mcp-Session-Id"), string.from(sid)))
+    }
+    if let Some(pv) = view cl.protocol_version {
+        list.push(mut hdrs, (string.from("MCP-Protocol-Version"), string.from(pv)))
+    }
+    let (status, _, _, _) = http_client_raw_exchange(cl, "DELETE", hdrs, list.new())?
+    if status == 200 || status == 204 || status == 405 {
+        cl.session_id = None
+        return Ok(())
+    }
+    Error(Sdk(errors.sdk_http_error(
+        ClientHttpFailedToTerminateSession,
+        "Failed to terminate MCP session",
+        status,
+    )))
+}

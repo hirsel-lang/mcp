@@ -1,0 +1,19 @@
+# hirsel.lock: written by hirsel; do not edit.
+version = 2
+
+[[package]]
+id = "github.com/gillesmag/hirsel_mcp@0"
+version = "0.1.0"
+source = "member:."
+edges = ["std@1"]
+
+[[package]]
+id = "local/hirsel_mcp_conformance@0"
+version = "0.1.0"
+source = "member:conformance/hirsel_harness"
+edges = ["github.com/gillesmag/hirsel_mcp@0", "std@1"]
+
+[[package]]
+id = "std@1"
+source = "toolchain"
+edges = []

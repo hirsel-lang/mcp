@@ -1,0 +1,1089 @@
+// MCP Server and high-level McpServer implementation.
+// Mirrors @modelcontextprotocol/server Server and McpServer.
+pub type ToolHandler = own[send] fn(Map[String, json_value.JsonValue]) -> Result[
+    types.CallToolResult, errors.ProtocolError]
+
+pub type ResourceHandler = own[send] fn(String) -> Result[types.ReadResourceResult,
+    errors.ProtocolError]
+
+pub type ResourceTemplateHandler = own[send] fn(String, Map[String, uri_template.VariableValue]) ->
+    Result[types.ReadResourceResult, errors.ProtocolError]
+
+pub type PromptHandler = own[send] fn(Map[String, String]) -> Result[types.GetPromptResult,
+    errors.ProtocolError]
+
+pub type CompletionHandler = own[send] fn(String, String, Option[Map[String, String]]) -> Result[
+    types.CompleteResult, errors.ProtocolError]
+
+pub type CustomRequestHandler = own[send] fn(Option[Map[String, json_value.JsonValue]]) -> Result[
+    Map[String, json_value.JsonValue], errors.ProtocolError]
+
+pub type CustomNotificationHandler = own[send] fn(Option[Map[String, json_value.JsonValue]])
+
+pub type RegisteredTool: send {
+    tool: types.Tool,
+    enabled: bool,
+    handler: ToolHandler,
+}
+
+pub type RegisteredResource: send {
+    resource_def: types.Resource,
+    enabled: bool,
+    handler: ResourceHandler,
+}
+
+pub type RegisteredResourceTemplate: send {
+    template_def: types.ResourceTemplate,
+    parsed_template: uri_template.UriTemplate,
+    enabled: bool,
+    handler: ResourceTemplateHandler,
+}
+
+pub type RegisteredPrompt: send {
+    prompt: types.Prompt,
+    enabled: bool,
+    handler: PromptHandler,
+}
+
+pub type ServerOptions: send {
+    capabilities: types.ServerCapabilities,
+    instructions: Option[String],
+    supported_protocol_versions: List[String],
+    max_tool_input_elements: Option[u64],
+    page_size: Option[u64],
+}
+
+pub fn default_options() -> ServerOptions {
+    ServerOptions(
+        capabilities: types.empty_server_capabilities(),
+        instructions: None,
+        supported_protocol_versions: constants.supported_protocol_versions(),
+        max_tool_input_elements: None,
+        page_size: None,
+    )
+}
+
+pub type McpServer: send {
+    server_info: types.Implementation,
+    capabilities: types.ServerCapabilities,
+    instructions: Option[String],
+    supported_protocol_versions: List[String],
+    max_tool_input_elements: Option[u64],
+    page_size: Option[u64],
+    // Connection / lifecycle state
+    initialized: bool,
+    negotiated_protocol_version: Option[String],
+    client_info: Option[types.Implementation],
+    client_capabilities: Option[types.ClientCapabilities],
+    min_log_level: Option[types.LoggingLevel],
+    // Registries (insertion-ordered keys for deterministic listing per spec)
+    tool_order: List[String],
+    tools: Map[String, RegisteredTool],
+    resource_order: List[String],
+    resources: Map[String, RegisteredResource],
+    template_order: List[String],
+    templates: Map[String, RegisteredResourceTemplate],
+    prompt_order: List[String],
+    prompts: Map[String, RegisteredPrompt],
+    // Completions
+    prompt_completers: Map[String, CompletionHandler],
+    resource_completers: Map[String, CompletionHandler],
+    // Subscriptions & cancellations
+    subscribed_uris: Map[String, bool],
+    cancelled_requests: Map[types.RequestId, Option[String]],
+    // Custom low-level handlers
+    custom_requests: Map[String, CustomRequestHandler],
+    custom_notifications: Map[String, CustomNotificationHandler],
+}
+
+pub fn new(take info: types.Implementation) -> McpServer {
+    with_options(take info, default_options())
+}
+
+pub fn with_options(take info: types.Implementation, take opts: ServerOptions) -> McpServer {
+    let ServerOptions(
+        capabilities: take caps,
+        instructions: take inst,
+        supported_protocol_versions: take versions,
+        max_tool_input_elements: max_elems,
+        page_size: page_sz,
+    ) = take opts
+    McpServer(
+        server_info: take info,
+        capabilities: take caps,
+        instructions: take inst,
+        supported_protocol_versions: take versions,
+        max_tool_input_elements: max_elems,
+        page_size: page_sz,
+        initialized: false,
+        negotiated_protocol_version: None,
+        client_info: None,
+        client_capabilities: None,
+        min_log_level: None,
+        tool_order: list.new(),
+        tools: map.new(),
+        resource_order: list.new(),
+        resources: map.new(),
+        template_order: list.new(),
+        templates: map.new(),
+        prompt_order: list.new(),
+        prompts: map.new(),
+        prompt_completers: map.new(),
+        resource_completers: map.new(),
+        subscribed_uris: map.new(),
+        cancelled_requests: map.new(),
+        custom_requests: map.new(),
+        custom_notifications: map.new(),
+    )
+}
+
+pub fn enable_modern_protocol(mut srv: McpServer) {
+    if !constants.contains_version(
+        srv.supported_protocol_versions,
+        constants.FIRST_MODERN_PROTOCOL_VERSION,
+    ) {
+        list.push(
+            mut srv.supported_protocol_versions,
+            string.from(constants.FIRST_MODERN_PROTOCOL_VERSION),
+        )
+    }
+}
+
+pub fn enable_logging(mut srv: McpServer) {
+    srv.capabilities.logging = true
+}
+
+pub fn set_request_handler(
+    mut srv: McpServer,
+    method: String,
+    take handler: CustomRequestHandler,
+) {
+    map.insert(mut srv.custom_requests, string.from(method), take handler)
+}
+
+pub fn set_notification_handler(
+    mut srv: McpServer,
+    method: String,
+    take handler: CustomNotificationHandler,
+) {
+    map.insert(mut srv.custom_notifications, string.from(method), take handler)
+}
+
+fn ensure_tools_capability(mut srv: McpServer) {
+    match srv.capabilities.tools {
+        Some(_) => {},
+        None => {
+            srv.capabilities.tools = Some(types.ListChangedCapability(list_changed: Some(true)))
+        },
+    }
+}
+
+fn ensure_resources_capability(mut srv: McpServer) {
+    match srv.capabilities.resources {
+        Some(_) => {},
+        None => {
+            srv.capabilities.resources = Some(types.ResourcesCapability(subscribe: Some(true),
+                list_changed: Some(true)))
+        },
+    }
+}
+
+fn ensure_prompts_capability(mut srv: McpServer) {
+    match srv.capabilities.prompts {
+        Some(_) => {},
+        None => {
+            srv.capabilities.prompts = Some(types.ListChangedCapability(list_changed: Some(true)))
+        },
+    }
+}
+
+fn list_remove_string(mut xs: List[String], target: String) {
+    let mut i: u64 = 0
+    while i < list.len(xs) {
+        if xs[i] == target {
+            let _ = list.remove(mut xs, i)
+            return
+        }
+        i += 1
+    }
+}
+
+// ============================================================================
+// Tool Registration & Management
+// ============================================================================
+pub fn register_tool(
+    mut srv: McpServer,
+    take tool: types.Tool,
+    take handler: ToolHandler,
+) -> Result[(), String] {
+    let name = string.from(tool.name)
+    if map.contains(srv.tools, name) {
+        let mut msg = string.from("Tool ")
+        string.push(mut msg, name)
+        string.push(mut msg, " is already registered")
+        return Error(take msg)
+    }
+    ensure_tools_capability(mut srv)
+    list.push(mut srv.tool_order, string.from(name))
+    map.insert(
+        mut srv.tools,
+        take name,
+        RegisteredTool(tool: take tool, enabled: true, handler: take handler),
+    )
+    Ok(())
+}
+
+pub fn set_tool_enabled(mut srv: McpServer, name: String, enabled: bool) -> bool {
+    match map.update(mut srv.tools, name, fn(mut entry: RegisteredTool) {
+        entry.enabled = enabled
+    }) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+pub fn remove_tool(mut srv: McpServer, name: String) -> bool {
+    match map.remove(mut srv.tools, name) {
+        Some(_) => {
+            list_remove_string(mut srv.tool_order, name)
+            true
+        },
+        None => false,
+    }
+}
+
+// ============================================================================
+// Resource & Resource Template Registration
+// ============================================================================
+pub fn register_resource(
+    mut srv: McpServer,
+    take res: types.Resource,
+    take handler: ResourceHandler,
+) -> Result[(), String] {
+    let uri = string.from(res.uri)
+    if map.contains(srv.resources, uri) {
+        let mut msg = string.from("Resource ")
+        string.push(mut msg, uri)
+        string.push(mut msg, " is already registered")
+        return Error(take msg)
+    }
+    ensure_resources_capability(mut srv)
+    list.push(mut srv.resource_order, string.from(uri))
+    map.insert(
+        mut srv.resources,
+        take uri,
+        RegisteredResource(resource_def: take res, enabled: true, handler: take handler),
+    )
+    Ok(())
+}
+
+pub fn set_resource_enabled(mut srv: McpServer, uri: String, enabled: bool) -> bool {
+    match map.update(mut srv.resources, uri, fn(mut entry: RegisteredResource) {
+        entry.enabled = enabled
+    }) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+pub fn remove_resource(mut srv: McpServer, uri: String) -> bool {
+    match map.remove(mut srv.resources, uri) {
+        Some(_) => {
+            list_remove_string(mut srv.resource_order, uri)
+            true
+        },
+        None => false,
+    }
+}
+
+pub fn register_resource_template(
+    mut srv: McpServer,
+    take tpl: types.ResourceTemplate,
+    take handler: ResourceTemplateHandler,
+) -> Result[(), String] {
+    let name = string.from(tpl.name)
+    if map.contains(srv.templates, name) {
+        let mut msg = string.from("Resource template ")
+        string.push(mut msg, name)
+        string.push(mut msg, " is already registered")
+        return Error(take msg)
+    }
+    let parsed = match uri_template.parse(tpl.uri_template) {
+        Ok(take p) => take p,
+        Error(_) => return Error(string.from("Invalid URI template")),
+    }
+    ensure_resources_capability(mut srv)
+    list.push(mut srv.template_order, string.from(name))
+    map.insert(
+        mut srv.templates,
+        take name,
+        RegisteredResourceTemplate(
+            template_def: take tpl,
+            parsed_template: take parsed,
+            enabled: true,
+            handler: take handler,
+        ),
+    )
+    Ok(())
+}
+
+pub fn set_resource_template_enabled(mut srv: McpServer, name: String, enabled: bool) -> bool {
+    match map.update(mut srv.templates, name, fn(mut entry: RegisteredResourceTemplate) {
+        entry.enabled = enabled
+    }) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+pub fn remove_resource_template(mut srv: McpServer, name: String) -> bool {
+    match map.remove(mut srv.templates, name) {
+        Some(_) => {
+            list_remove_string(mut srv.template_order, name)
+            true
+        },
+        None => false,
+    }
+}
+
+// ============================================================================
+// Prompt & Completion Registration
+// ============================================================================
+pub fn register_prompt(
+    mut srv: McpServer,
+    take prompt: types.Prompt,
+    take handler: PromptHandler,
+) -> Result[(), String] {
+    let name = string.from(prompt.name)
+    if map.contains(srv.prompts, name) {
+        let mut msg = string.from("Prompt ")
+        string.push(mut msg, name)
+        string.push(mut msg, " is already registered")
+        return Error(take msg)
+    }
+    ensure_prompts_capability(mut srv)
+    list.push(mut srv.prompt_order, string.from(name))
+    map.insert(
+        mut srv.prompts,
+        take name,
+        RegisteredPrompt(prompt: take prompt, enabled: true, handler: take handler),
+    )
+    Ok(())
+}
+
+pub fn set_prompt_enabled(mut srv: McpServer, name: String, enabled: bool) -> bool {
+    match map.update(mut srv.prompts, name, fn(mut entry: RegisteredPrompt) {
+        entry.enabled = enabled
+    }) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+pub fn remove_prompt(mut srv: McpServer, name: String) -> bool {
+    match map.remove(mut srv.prompts, name) {
+        Some(_) => {
+            list_remove_string(mut srv.prompt_order, name)
+            true
+        },
+        None => false,
+    }
+}
+
+pub fn register_prompt_completer(
+    mut srv: McpServer,
+    prompt_name: String,
+    take handler: CompletionHandler,
+) {
+    srv.capabilities.completions = true
+    map.insert(mut srv.prompt_completers, string.from(prompt_name), take handler)
+}
+
+pub fn register_resource_completer(
+    mut srv: McpServer,
+    uri_template_str: String,
+    take handler: CompletionHandler,
+) {
+    srv.capabilities.completions = true
+    map.insert(mut srv.resource_completers, string.from(uri_template_str), take handler)
+}
+
+// ============================================================================
+// Logging & Notification Helpers
+// ============================================================================
+pub fn should_send_log(srv: McpServer, level: types.LoggingLevel) -> bool {
+    match srv.min_log_level {
+        None => true,
+        Some(min_lvl) => {
+            types.logging_level_severity(level) >= types.logging_level_severity(min_lvl)
+        },
+    }
+}
+
+pub fn is_subscribed(srv: McpServer, uri: String) -> bool {
+    map.contains(srv.subscribed_uris, uri)
+}
+
+pub fn is_request_cancelled(srv: McpServer, id: types.RequestId) -> bool {
+    map.contains(srv.cancelled_requests, id)
+}
+
+pub fn tool_list_changed_notification() -> types.JsonRpcMessage {
+    Notification(types.JsonRpcNotification(
+        method: string.from("notifications/tools/list_changed"),
+        params: None,
+    ))
+}
+
+pub fn resource_list_changed_notification() -> types.JsonRpcMessage {
+    Notification(types.JsonRpcNotification(
+        method: string.from("notifications/resources/list_changed"),
+        params: None,
+    ))
+}
+
+pub fn prompt_list_changed_notification() -> types.JsonRpcMessage {
+    Notification(types.JsonRpcNotification(
+        method: string.from("notifications/prompts/list_changed"),
+        params: None,
+    ))
+}
+
+pub fn resource_updated_notification(uri: String) -> types.JsonRpcMessage {
+    let mut p: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(mut p, "uri", uri)
+    Notification(types.JsonRpcNotification(
+        method: string.from("notifications/resources/updated"),
+        params: Some(take p),
+    ))
+}
+
+pub fn logging_message_notification(params: types.LoggingMessageParams) -> types.JsonRpcMessage {
+    Notification(types.JsonRpcNotification(
+        method: string.from("notifications/message"),
+        params: Some(types.logging_message_to_json(params)),
+    ))
+}
+
+pub fn progress_notification(params: types.ProgressNotificationParams) -> types.JsonRpcMessage {
+    Notification(types.JsonRpcNotification(
+        method: string.from("notifications/progress"),
+        params: Some(types.progress_params_to_json(params)),
+    ))
+}
+
+pub fn cancelled_notification(params: types.CancelledNotificationParams) -> types.JsonRpcMessage {
+    Notification(types.JsonRpcNotification(
+        method: string.from("notifications/cancelled"),
+        params: Some(types.cancelled_params_to_json(params)),
+    ))
+}
+
+// ============================================================================
+// Pagination Helper
+// ============================================================================
+fn parse_cursor(params: Option[Map[String, json_value.JsonValue]]) -> Result[u64,
+    errors.ProtocolError] {
+    let Some(p) = view params else {
+        return Ok(0)
+    }
+    let Some(cv) = map.get(p, "cursor") else {
+        return Ok(0)
+    }
+    let Some(cs) = json_value.as_str(cv) else {
+        return Error(errors.protocol_error(InvalidParams, "cursor must be a string"))
+    }
+    let parsed: Result[u64, ParseError] = int.parse(cs)
+    match parsed {
+        Ok(n) => Ok(n),
+        Error(_) => Error(errors.protocol_error(InvalidParams, "Invalid cursor")),
+    }
+}
+
+fn page_bounds(total: u64, offset: u64, page_size: Option[u64]) -> (u64, u64, Option[String]) {
+    let start = if offset > total {
+        total
+    } else {
+        offset
+    }
+    match page_size {
+        None => (start, total, None),
+        Some(ps) => {
+            if ps == 0 {
+                return (start, total, None)
+            }
+            let end = if start + ps < total {
+                start + ps
+            } else {
+                total
+            }
+            let next_cursor = if end < total {
+                let mut cs = string.new()
+                string.push_u64(mut cs, end)
+                Some(take cs)
+            } else {
+                None
+            }
+            (start, end, take next_cursor)
+        },
+    }
+}
+
+// ============================================================================
+// Core Request & Notification Dispatch
+// ============================================================================
+fn handle_initialize(
+    mut srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    let Some(p) = view params else {
+        return Error(errors.protocol_error(InvalidParams, "Missing initialize params"))
+    }
+    let init_params = match types.initialize_params_from_json(p) {
+        Ok(take ip) => take ip,
+        Error(_) => return Error(errors.protocol_error(InvalidParams, "Invalid initialize params")),
+    }
+    let negotiated = constants.negotiate_legacy_version(srv.supported_protocol_versions,
+        init_params.protocol_version)
+    srv.negotiated_protocol_version = Some(string.from(negotiated))
+    srv.client_info = Some(types.clone_implementation(init_params.client_info))
+    srv.client_capabilities = Some(types.clone_client_capabilities(init_params.capabilities))
+    let inst = match srv.instructions {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let res = types.InitializeResult(
+        protocol_version: take negotiated,
+        capabilities: types.clone_server_capabilities(srv.capabilities),
+        server_info: types.clone_implementation(srv.server_info),
+        instructions: take inst,
+    )
+    Ok(types.initialize_result_to_json(res))
+}
+
+fn handle_discover(
+    srv: McpServer,
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    let modern = constants.modern_protocol_versions(srv.supported_protocol_versions)
+    if list.len(modern) == 0 {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    let inst = match srv.instructions {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    let res = types.DiscoverResult(
+        protocol_versions: take modern,
+        server_info: types.clone_implementation(srv.server_info),
+        capabilities: types.clone_server_capabilities(srv.capabilities),
+        instructions: take inst,
+    )
+    Ok(types.discover_result_to_json(res))
+}
+
+fn handle_list_tools(
+    srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    if srv.capabilities.tools == None {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    let offset = parse_cursor(params)?
+    let mut enabled_tools: List[types.Tool] = list.new()
+    for name in srv.tool_order {
+        if let Some(entry) = map.get(srv.tools, name) {
+            if entry.enabled {
+                list.push(mut enabled_tools, types.clone_tool(entry.tool))
+            }
+        }
+    }
+    let (start, end, take next_cursor) = page_bounds(list.len(enabled_tools), offset, srv.page_size)
+    let mut page: List[types.Tool] = list.with_capacity(end - start)
+    let mut i = start
+    while i < end {
+        list.push(mut page, types.clone_tool(enabled_tools[i]))
+        i += 1
+    }
+    Ok(types.list_tools_result_to_json(types.ListToolsResult(
+        tools: take page,
+        next_cursor: take next_cursor,
+    )))
+}
+
+fn handle_call_tool(
+    srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    if srv.capabilities.tools == None {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    let Some(p) = view params else {
+        return Error(errors.protocol_error(InvalidParams, "Missing tools/call params"))
+    }
+    let call_params = match types.call_tool_params_from_json(p) {
+        Ok(take cp) => take cp,
+        Error(_) => return Error(errors.protocol_error(InvalidParams, "Invalid tools/call params")),
+    }
+    let Some(entry) = map.get(srv.tools, call_params.name) else {
+        let mut msg = string.from("Tool ")
+        string.push(mut msg, call_params.name)
+        string.push(mut msg, " not found")
+        return Error(errors.protocol_error(InvalidParams, msg))
+    }
+    if !entry.enabled {
+        let mut msg = string.from("Tool ")
+        string.push(mut msg, call_params.name)
+        string.push(mut msg, " disabled")
+        return Error(errors.protocol_error(InvalidParams, msg))
+    }
+    let args: Map[String, json_value.JsonValue] = match call_params.arguments {
+        Some(m) => json_value.clone_object(m),
+        None => map.new(),
+    }
+    if let Some(max_elems) = srv.max_tool_input_elements {
+        let count = json_value.count_elements_bounded(
+            Object(json_value.clone_object(args)),
+            max_elems,
+        )
+        if count > max_elems {
+            return Error(errors.protocol_error(
+                InvalidParams,
+                "Tool input exceeds maximum element budget",
+            ))
+        }
+    }
+    let res = (entry.handler)(args)?
+    Ok(types.call_tool_result_to_json(res))
+}
+
+fn handle_list_resources(
+    srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    if srv.capabilities.resources == None {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    let offset = parse_cursor(params)?
+    let mut enabled_res: List[types.Resource] = list.new()
+    for uri in srv.resource_order {
+        if let Some(entry) = map.get(srv.resources, uri) {
+            if entry.enabled {
+                list.push(mut enabled_res, types.clone_resource(entry.resource_def))
+            }
+        }
+    }
+    let (start, end, take next_cursor) = page_bounds(list.len(enabled_res), offset, srv.page_size)
+    let mut page: List[types.Resource] = list.with_capacity(end - start)
+    let mut i = start
+    while i < end {
+        list.push(mut page, types.clone_resource(enabled_res[i]))
+        i += 1
+    }
+    Ok(types.list_resources_result_to_json(types.ListResourcesResult(
+        resources: take page,
+        next_cursor: take next_cursor,
+    )))
+}
+
+fn handle_list_resource_templates(
+    srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    if srv.capabilities.resources == None {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    let offset = parse_cursor(params)?
+    let mut enabled_tpls: List[types.ResourceTemplate] = list.new()
+    for name in srv.template_order {
+        if let Some(entry) = map.get(srv.templates, name) {
+            if entry.enabled {
+                list.push(mut enabled_tpls, types.clone_resource_template(entry.template_def))
+            }
+        }
+    }
+    let (start, end, take next_cursor) = page_bounds(list.len(enabled_tpls), offset, srv.page_size)
+    let mut page: List[types.ResourceTemplate] = list.with_capacity(end - start)
+    let mut i = start
+    while i < end {
+        list.push(mut page, types.clone_resource_template(enabled_tpls[i]))
+        i += 1
+    }
+    Ok(types.list_resource_templates_result_to_json(types.ListResourceTemplatesResult(
+        resource_templates: take page,
+        next_cursor: take next_cursor,
+    )))
+}
+
+fn handle_read_resource(
+    srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    if srv.capabilities.resources == None {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    let Some(p) = view params else {
+        return Error(errors.protocol_error(InvalidParams, "Missing resources/read params"))
+    }
+    let Some(uri) = json_value.obj_get_str(p, "uri") else {
+        return Error(errors.protocol_error(InvalidParams, "resources/read requires uri string"))
+    }
+    if let Some(entry) = map.get(srv.resources, uri) {
+        if !entry.enabled {
+            return Error(errors.resource_not_found(uri))
+        }
+        let res = (entry.handler)(uri)?
+        return Ok(types.read_resource_result_to_json(res))
+    }
+    for name in srv.template_order {
+        if let Some(entry) = map.get(srv.templates, name) {
+            if entry.enabled {
+                if let Some(take vars) = uri_template.match_uri(entry.parsed_template, uri) {
+                    let res = (entry.handler)(uri, vars)?
+                    return Ok(types.read_resource_result_to_json(res))
+                }
+            }
+        }
+    }
+    Error(errors.resource_not_found(uri))
+}
+
+fn handle_subscribe(
+    mut srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    let Some(res_cap) = view srv.capabilities.resources else {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    if res_cap.subscribe != Some(true) {
+        return Error(errors.protocol_error(MethodNotFound, "Resource subscriptions not supported"))
+    }
+    let Some(p) = view params else {
+        return Error(errors.protocol_error(InvalidParams, "Missing subscribe params"))
+    }
+    let Some(uri) = json_value.obj_get_str(p, "uri") else {
+        return Error(errors.protocol_error(InvalidParams, "subscribe requires uri string"))
+    }
+    map.insert(mut srv.subscribed_uris, take uri, true)
+    let empty: Map[String, json_value.JsonValue] = map.new()
+    Ok(take empty)
+}
+
+fn handle_unsubscribe(
+    mut srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    let Some(res_cap) = view srv.capabilities.resources else {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    if res_cap.subscribe != Some(true) {
+        return Error(errors.protocol_error(MethodNotFound, "Resource subscriptions not supported"))
+    }
+    let Some(p) = view params else {
+        return Error(errors.protocol_error(InvalidParams, "Missing unsubscribe params"))
+    }
+    let Some(uri) = json_value.obj_get_str(p, "uri") else {
+        return Error(errors.protocol_error(InvalidParams, "unsubscribe requires uri string"))
+    }
+    let _ = map.remove(mut srv.subscribed_uris, uri)
+    let empty: Map[String, json_value.JsonValue] = map.new()
+    Ok(take empty)
+}
+
+fn handle_list_prompts(
+    srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    if srv.capabilities.prompts == None {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    let offset = parse_cursor(params)?
+    let mut enabled_prompts: List[types.Prompt] = list.new()
+    for name in srv.prompt_order {
+        if let Some(entry) = map.get(srv.prompts, name) {
+            if entry.enabled {
+                list.push(mut enabled_prompts, types.clone_prompt(entry.prompt))
+            }
+        }
+    }
+    let (start, end, take next_cursor) = page_bounds(list.len(enabled_prompts), offset,
+        srv.page_size)
+    let mut page: List[types.Prompt] = list.with_capacity(end - start)
+    let mut i = start
+    while i < end {
+        list.push(mut page, types.clone_prompt(enabled_prompts[i]))
+        i += 1
+    }
+    Ok(types.list_prompts_result_to_json(types.ListPromptsResult(
+        prompts: take page,
+        next_cursor: take next_cursor,
+    )))
+}
+
+fn handle_get_prompt(
+    srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    if srv.capabilities.prompts == None {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    let Some(p) = view params else {
+        return Error(errors.protocol_error(InvalidParams, "Missing prompts/get params"))
+    }
+    let Some(name) = json_value.obj_get_str(p, "name") else {
+        return Error(errors.protocol_error(InvalidParams, "prompts/get requires name string"))
+    }
+    let Some(entry) = map.get(srv.prompts, name) else {
+        let mut msg = string.from("Prompt ")
+        string.push(mut msg, name)
+        string.push(mut msg, " not found")
+        return Error(errors.protocol_error(InvalidParams, msg))
+    }
+    if !entry.enabled {
+        let mut msg = string.from("Prompt ")
+        string.push(mut msg, name)
+        string.push(mut msg, " disabled")
+        return Error(errors.protocol_error(InvalidParams, msg))
+    }
+    let mut args: Map[String, String] = map.new()
+    if let Some(av) = map.get(p, "arguments") {
+        let Some(ao) = json_value.as_object(av) else {
+            return Error(errors.protocol_error(InvalidParams,
+                "prompts/get arguments must be object"))
+        }
+        for (k, v) in ao {
+            let Some(vs) = json_value.as_str(v) else {
+                return Error(errors.protocol_error(
+                    InvalidParams,
+                    "prompts/get argument values must be strings",
+                ))
+            }
+            map.insert(mut args, string.from(k), string.from(vs))
+        }
+    }
+    // Check required prompt arguments
+    if let Some(spec_args) = view entry.prompt.arguments {
+        for sa in spec_args {
+            if sa.required == Some(true) && !map.contains(args, sa.name) {
+                let mut msg = string.from("Missing required prompt argument: ")
+                string.push(mut msg, sa.name)
+                return Error(errors.protocol_error(InvalidParams, msg))
+            }
+        }
+    }
+    let res = (entry.handler)(args)?
+    Ok(types.get_prompt_result_to_json(res))
+}
+
+fn handle_complete(
+    srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    if !srv.capabilities.completions {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    let Some(p) = view params else {
+        return Error(errors.protocol_error(InvalidParams, "Missing completion/complete params"))
+    }
+    let cp = match types.complete_params_from_json(p) {
+        Ok(take c) => take c,
+        Error(_) => {
+            return Error(errors.protocol_error(InvalidParams, "Invalid completion/complete params"))
+        },
+    }
+    match cp.target {
+        PromptRef(name: nm, title: _) => {
+            if let Some(handler) = map.get(srv.prompt_completers, nm) {
+                let res = (handler)(cp.argument_name, cp.argument_value, cp.context_arguments)?
+                return Ok(types.complete_result_to_json(res))
+            }
+            if !map.contains(srv.prompts, nm) {
+                let mut msg = string.from("Prompt ")
+                string.push(mut msg, nm)
+                string.push(mut msg, " not found")
+                return Error(errors.protocol_error(InvalidParams, msg))
+            }
+            Ok(types.complete_result_to_json(types.CompleteResult(
+                values: list.new(),
+                total: Some(0),
+                has_more: Some(false),
+            )))
+        },
+        ResourceRef(uri: u) => {
+            if let Some(handler) = map.get(srv.resource_completers, u) {
+                let res = (handler)(cp.argument_name, cp.argument_value, cp.context_arguments)?
+                return Ok(types.complete_result_to_json(res))
+            }
+            Ok(types.complete_result_to_json(types.CompleteResult(
+                values: list.new(),
+                total: Some(0),
+                has_more: Some(false),
+            )))
+        },
+    }
+}
+
+fn handle_set_log_level(
+    mut srv: McpServer,
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    if !srv.capabilities.logging {
+        return Error(errors.protocol_error(MethodNotFound, "Method not found"))
+    }
+    let Some(p) = view params else {
+        return Error(errors.protocol_error(InvalidParams, "Missing logging/setLevel params"))
+    }
+    let Some(ls) = json_value.obj_get_str(p, "level") else {
+        return Error(errors.protocol_error(InvalidParams, "logging/setLevel requires level string"))
+    }
+    let level = match types.logging_level_from_str(ls) {
+        Ok(lvl) => lvl,
+        Error(_) => return Error(errors.protocol_error(InvalidParams, "Invalid logging level")),
+    }
+    srv.min_log_level = Some(level)
+    let empty: Map[String, json_value.JsonValue] = map.new()
+    Ok(take empty)
+}
+
+fn dispatch_request(
+    mut srv: McpServer,
+    req: types.JsonRpcRequest,
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    let method = view req.method
+    if method == "initialize" {
+        return handle_initialize(mut srv, req.params)
+    }
+    if method == "server/discover" {
+        return handle_discover(srv)
+    }
+    if method == "ping" {
+        let empty: Map[String, json_value.JsonValue] = map.new()
+        return Ok(take empty)
+    }
+    if method == "tools/list" {
+        return handle_list_tools(srv, req.params)
+    }
+    if method == "tools/call" {
+        return handle_call_tool(srv, req.params)
+    }
+    if method == "resources/list" {
+        return handle_list_resources(srv, req.params)
+    }
+    if method == "resources/templates/list" {
+        return handle_list_resource_templates(srv, req.params)
+    }
+    if method == "resources/read" {
+        return handle_read_resource(srv, req.params)
+    }
+    if method == "resources/subscribe" {
+        return handle_subscribe(mut srv, req.params)
+    }
+    if method == "resources/unsubscribe" {
+        return handle_unsubscribe(mut srv, req.params)
+    }
+    if method == "prompts/list" {
+        return handle_list_prompts(srv, req.params)
+    }
+    if method == "prompts/get" {
+        return handle_get_prompt(srv, req.params)
+    }
+    if method == "completion/complete" {
+        return handle_complete(srv, req.params)
+    }
+    if method == "logging/setLevel" {
+        return handle_set_log_level(mut srv, req.params)
+    }
+    let req_params: Option[Map[String, json_value.JsonValue]] = match req.params {
+        Some(m) => Some(json_value.clone_object(m)),
+        None => None,
+    }
+    if let Some(handler) = map.get(srv.custom_requests, method) {
+        return (handler)(req_params)
+    }
+    Error(errors.protocol_error(MethodNotFound, "Method not found"))
+}
+
+fn dispatch_notification(mut srv: McpServer, notif: types.JsonRpcNotification) {
+    if notif.method == "notifications/initialized" {
+        srv.initialized = true
+    } else if notif.method == "notifications/cancelled" {
+        if let Some(p) = view notif.params {
+            if let Ok(take cp) = types.cancelled_params_from_json(p) {
+                let types.CancelledNotificationParams(request_id: take opt_rid,
+                    reason: take opt_reason) = take cp
+                if let Some(take rid) = take opt_rid {
+                    map.insert(mut srv.cancelled_requests, take rid, take opt_reason)
+                }
+            }
+        }
+    }
+    if let Some(handler) = map.get(srv.custom_notifications, notif.method) {
+        (handler)(notif.params)
+    }
+}
+
+// Handles a single incoming JSON-RPC message synchronously, returning Some(response) for requests
+// and None for notifications or responses.
+pub fn handle_message(
+    mut srv: McpServer,
+    msg: types.JsonRpcMessage,
+) -> Option[types.JsonRpcMessage] {
+    match msg {
+        Request(r) => {
+            let req_id = types.clone_request_id(r.id)
+            match dispatch_request(mut srv, r) {
+                Ok(take res) => {
+                    Some(ResultResponse(types.JsonRpcResultResponse(
+                        id: take req_id,
+                        result: take res,
+                    )))
+                },
+                Error(take err) => Some(types.make_error_response(Some(take req_id), err)),
+            }
+        },
+        Notification(n) => {
+            dispatch_notification(mut srv, n)
+            None
+        },
+        ResultResponse(_) => None,
+        ErrorResponse(_) => None,
+    }
+}
+
+// Serves an McpServer over a TransportChannel until the transport closes.
+pub fn serve_transport(mut srv: McpServer, take tr: transport.TransportChannel) waits {
+    while let Ok(take msg) = transport.receive(tr) {
+        if let Some(take reply) = handle_message(mut srv, msg) {
+            if transport.send(tr, take reply) != Ok(()) {
+                break
+            }
+        }
+    }
+    transport.close(take tr)
+}
+
+// Serves an McpServer over Stdin/Stdout using newline-delimited JSON-RPC framing.
+pub fn serve_stdio(
+    mut srv: McpServer,
+    input: Stdin,
+    output: Stdout,
+) -> Result[(), stdio.StdioError] waits {
+    let mut rb = stdio.read_buffer_new()
+    loop {
+        match stdio.read_stdin_message(input, mut rb) {
+            Ok(Some(take msg)) => {
+                if let Some(take reply) = handle_message(mut srv, msg) {
+                    stdio.write_stdout_message(output, reply)?
+                }
+            },
+            Ok(None) => return Ok(()),
+            Error(SchemaError(take reason)) => {
+                let err_resp = types.make_error_response(
+                    None,
+                    errors.protocol_error(InvalidRequest, reason),
+                )
+                stdio.write_stdout_message(output, err_resp)?
+            },
+            Error(take other) => return Error(take other),
+        }
+    }
+}

@@ -1,0 +1,43 @@
+pkg_v1.Workspace(
+    members: ["conformance/hirsel_harness"],
+    root_package: Some(Package(
+        name: "github.com/gillesmag/hirsel_mcp",
+        version: "0.1.0",
+        description: Some("Model Context Protocol (MCP) SDK for Hirsel, spec-accurate and compatible with the official TypeScript SDK"),
+        charge: ChargeV1,
+        sources: [
+            ("src/json_value.hirsel", "json_value"),
+            ("src/constants.hirsel", "constants"),
+            ("src/errors.hirsel", "errors"),
+            ("src/validation.hirsel", "validation"),
+            ("src/uri_template.hirsel", "uri_template"),
+            ("src/types.hirsel", "types"),
+            ("src/stdio.hirsel", "stdio"),
+            ("src/transport.hirsel", "transport"),
+            ("src/server.hirsel", "server"),
+            ("src/client.hirsel", "client"),
+            ("src/streamable_http.hirsel", "streamable_http"),
+            ("src/mcp.hirsel", "mcp"),
+        ],
+        dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+        tests: Some(Tests(
+            sources: [
+                ("tests/test_core.hirsel", "tests"),
+                ("tests/test_uri_template.hirsel", "tests"),
+                ("tests/test_validation.hirsel", "tests"),
+                ("tests/test_stdio.hirsel", "tests"),
+                ("tests/test_server_client.hirsel", "tests"),
+                ("tests/test_streamable_http.hirsel", "tests"),
+            ],
+            root_limit: Some(67108864),
+            grants: [
+                Clock,
+                Random,
+                Tasks,
+                Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
+            ],
+            runs: [],
+        )),
+    )),
+)

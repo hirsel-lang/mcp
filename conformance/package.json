@@ -1,0 +1,16 @@
+{
+  "name": "hirsel-mcp-conformance",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Differential and cross-implementation interoperability regression tests comparing github.com/gillesmag/hirsel_mcp against the official @modelcontextprotocol TypeScript SDK",
+  "scripts": {
+    "test": "node --test differential.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/core": "^2.4.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "zod": "^4.0.0"
+  }
+}

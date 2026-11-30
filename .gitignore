@@ -1,0 +1,8 @@
+.hirsel-core/
+.hirsel-debug/
+/target/
+*.hprof
+*.tape
+*.hpak
+conformance/node_modules/
+conformance/hirsel_harness/hirsel-mcp-harness
