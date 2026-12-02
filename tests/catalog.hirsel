@@ -7,8 +7,10 @@ const CATALOG_MEMORY: u64 = 1048576
 
 type NoArguments: codec + send {}
 
-fn answer(_arguments: NoArguments, _caller: server.Caller[()]) -> server.ToolReply {
-    Value(string.from("answered"))
+fn answer(name: String, _arguments: NoArguments, _caller: server.Caller[()]) -> server.ToolReply {
+    let mut text = string.from("answered ")
+    string.push(mut text, name)
+    Value(take text)
 }
 
 // Lists `first`, and `second` once the tool file names it.
@@ -19,7 +21,7 @@ fn counted_tools(directory: Dir, path: String) -> List[server.Tool[()]] waits {
     let mut names = string.new()
     result.unwrap(std.file.read_string(directory, mut names, path))
     let mut tools: List[server.Tool[()]] = list.new()
-    let handler: fn(NoArguments, server.Caller[()]) -> server.ToolReply waits = answer
+    let handler: fn(String, NoArguments, server.Caller[()]) -> server.ToolReply waits = answer
     let first: std.json.Format[NoArguments] = result.unwrap(std.json.interop())
     list.push(mut tools, result.unwrap(server.tool("first", "The first tool", take first,
         list.new(), Immediate(handler))))
@@ -94,7 +96,7 @@ fn lists_tool(body: String, name: String) -> bool {
 }
 
 fn watched_catalog(directory: Dir) -> server.Catalog[()] {
-    server.dynamic(server.Watched(directory, path: string.from(CATALOG_FILE), poll_ms: 10,
+    server.watched(server.Watched(directory, path: string.from(CATALOG_FILE), poll_ms: 10,
         load: counted_tools), CATALOG_MEMORY, CATALOG_MEMORY)
 }
 
@@ -126,7 +128,7 @@ fn dynamic_catalog_reloads_only_on_change(n: Net, c: Clock, tasks: Tasks, direct
         watched_catalog(directory))
     for _ in 0u64 .. 8 {
         let body = catalog_call(n, c, peer, session, "tools/call", "{\"name\":\"first\"}")
-        if std.string.find(body, 0, "answered") == None {
+        if std.string.find(body, 0, "answered first") == None {
             fail("catalog law: tools/call did not run the listed tool")
         }
     }
@@ -167,7 +169,7 @@ fn dynamic_catalog_reloads_only_on_change(n: Net, c: Clock, tasks: Tasks, direct
         fail("catalog law: one rewrite fired list_changed more than once")
     }
     let called = catalog_call(n, c, peer, session, "tools/call", "{\"name\":\"second\"}")
-    if std.string.find(called, 0, "answered") == None {
+    if std.string.find(called, 0, "answered second") == None {
         fail("catalog law: tools/call did not see the rewritten tool file")
     }
     if !lists_tool(catalog_call(n, c, peer, session, "tools/list", "{}"), "second") {
@@ -204,7 +206,7 @@ fn fixed_catalog_builds_once(n: Net, c: Clock, tasks: Tasks, directory: Dir) -> 
     write_catalog(directory, CATALOG_FILE, "first second")
     for _ in 0u64 .. 8 {
         let body = catalog_call(n, c, peer, session, "tools/call", "{\"name\":\"first\"}")
-        assert(std.string.find(body, 0, "answered") != None)
+        assert(std.string.find(body, 0, "answered first") != None)
         let listing = catalog_call(n, c, peer, session, "tools/list", "{}")
         assert(lists_tool(listing, "first") && !lists_tool(listing, "second"))
     }

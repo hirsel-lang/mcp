@@ -157,6 +157,12 @@ connection's state, and `server.bearer` as the verifier. `admit` receives the
 token's bound `store.Caller` and builds the tool context. Route the endpoint to
 `server.handle`, and the document to `server.protected_resource`.
 
+`jwtbind.verify_public` returns the bound caller and expiry. Applications that
+authorize against custom claims can supply their own connection verifier and
+return `server.Admitted` with that verified context. Verify the signature and
+the issuer, audience and lifetime before using claims for admission. The MCP
+bearer helper leaves claim policy with the verifier.
+
 Build a tool with `server.tool(name, description, format, annotations, handler)`.
 Supply a `std.json.Format[A]`, such as one from `std.json.interop()`. The format
 produces the advertised input schema and decodes each call. An omitted
@@ -164,8 +170,9 @@ produces the advertised input schema and decodes each call. An omitted
 server returns JSON-RPC `-32602` with the decoder's path and reason before
 running the handler.
 
-A `Streamed` handler takes `(A, mut server.Call, Clock, server.Caller[Ctx])`.
-An `Immediate` handler takes `(A, server.Caller[Ctx])`. Only the server can
+A `Streamed` handler takes `(String, A, mut server.Call, Clock, server.Caller[Ctx])`.
+An `Immediate` handler takes `(String, A, server.Caller[Ctx])`. The string is the
+dispatched tool name. Only the server can
 construct a Caller. `server.context(caller)` borrows the verifier's result,
 which can include an account identity and the handles that account may use.
 Every progress step of the invocation receives the same caller. Keep mutable
@@ -186,7 +193,12 @@ and verifier to `server.serve`, which installs these hooks.
 
 Streamed handlers may yield progress steps before a final text result or tool
 error. Resource handlers return text. A fixed catalog takes a function returning
-its tools. A dynamic catalog (`server.Watched`) loads its tools from a file
+its tools. Use `server.dynamic(load, catalog_bytes, arguments_bytes)` for a
+caller-specific catalog. Both `tools/list` and `tools/call` rebuild the catalog
+within its byte budget using the caller admitted on that request. A call to a
+tool absent from that caller's catalog gets the unknown-tool error.
+
+A shared watched catalog (`server.watched`) loads its tools from a file
 below a directory grant. Each server keeps one copy in the catalog task:
 `tools/call`, `tools/list` and every `subscriptions/listen` stream read it.
 Every read stats the file. A change to the inode, size or modification

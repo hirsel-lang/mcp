@@ -23,8 +23,11 @@ fn verify_account(token: Option[String], calls: Sender[(Principal, u32)]) -> Opt
         calls: channel.sender(calls))))
 }
 
-fn read_document(arguments: ReadDocument, mut call: server.Call, clock: Clock,
+fn read_document(name: String, arguments: ReadDocument, mut call: server.Call, clock: Clock,
     caller: server.Caller[DocumentContext]) -> server.Step {
+    if name != "read_document" {
+        return ToolError(string.from("unexpected tool name"))
+    }
     let ctx = server.context(caller)
     result.unwrap(channel.try_send(ctx.calls, (ctx.account, arguments.page)))
     match ctx.account {

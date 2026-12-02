@@ -2,12 +2,12 @@ pub opaque type Tool[Ctx: send]: send {
     name: String,
     description: String,
     schema_document: String,
-    decode: own[send] fn(String) -> Result[Prepared[Ctx], std.json.TypedError]
+    decode: own[send] fn(String, String) -> Result[Prepared[Ctx], std.json.TypedError]
 }
 
 pub type Handler[A: codec + send, Ctx: send]: send =
-    Streamed(fn(A, mut Call, Clock, Caller[Ctx]) -> Step waits)
-    | Immediate(fn(A, Caller[Ctx]) -> ToolReply waits)
+    Streamed(fn(String, A, mut Call, Clock, Caller[Ctx]) -> Step waits)
+    | Immediate(fn(String, A, Caller[Ctx]) -> ToolReply waits)
 
 type Prepared[Ctx: send]: send =
     StreamedCall(own[send] fn(mut Call, Clock, Caller[Ctx]) -> Step waits)
@@ -35,16 +35,17 @@ pub fn tool[A: codec + send, Ctx: send](name: String, description: String,
     if kind != "object" {
         return Error(Shape)
     }
-    let decode: own[send] fn(String) -> Result[Prepared[Ctx], std.json.TypedError] = fn(
-        raw: String) -> Result[Prepared[Ctx], std.json.TypedError] {
+    let decode: own[send] fn(String, String) -> Result[Prepared[Ctx], std.json.TypedError] = fn(
+        called: String, raw: String) -> Result[Prepared[Ctx], std.json.TypedError] {
         let arguments = std.json.from_string_in_scope(format, raw)?
+        let dispatched = string.from(called)
         match handler {
             Streamed(step) => Ok(StreamedCall(fn(mut call: Call, clock: Clock, caller: Caller[
                 Ctx]) -> Step waits {
-                step(arguments, mut call, clock, caller)
+                step(dispatched, arguments, mut call, clock, caller)
             })),
             Immediate(run) => Ok(ImmediateCall(fn(caller: Caller[Ctx]) -> ToolReply waits {
-                run(arguments, caller)
+                run(dispatched, arguments, caller)
             })),
         }
     }
@@ -69,7 +70,7 @@ pub type TextResourceHandler: shareable + send {
     read: fn() -> Result[String, String] waits
 }
 
-/// A dynamic catalog: `load` builds the tools from the file at `path` below `directory`.
+/// A shared catalog: `load` builds the same tools for every caller from the file at `path`.
 pub type Watched[Ctx: send]: shareable + send {
     directory: Dir,
     path: String,
@@ -78,7 +79,12 @@ pub type Watched[Ctx: send]: shareable + send {
     load: fn(Dir, String) -> List[Tool[Ctx]] waits
 }
 
-type ToolSource[Ctx: send]: send = Fixed(Snapshot[Ctx]) | Dynamic(Watched[Ctx])
+type Loader[Ctx: send] = fn(Caller[Ctx]) -> List[Tool[Ctx]] waits
+
+type ToolSource[Ctx: send]: send =
+    Fixed(Snapshot[Ctx])
+    | Watched(Watched[Ctx])
+    | Dynamic(Loader[Ctx])
 
 pub opaque type Catalog[Ctx: send]: send {
     source: ToolSource[Ctx],
@@ -131,8 +137,8 @@ pub opaque type Tools[Ctx: send]: send {
 }
 
 type Ask[Ctx: send]: send =
-    Decode(String, String, Sender[Lookup[Ctx]])
-    | Listing(Sender[Option[String]])
+    Decode(String, String, Caller[Ctx], Sender[(Lookup[Ctx], Caller[Ctx])])
+    | Listing(Caller[Ctx], Sender[Option[String]])
     | Generation(Sender[u64])
 
 // What `tools/call` finds for a tool name. `Unloaded` means the catalog exceeded its budget.
@@ -166,21 +172,27 @@ pub fn fixed[Ctx: send](catalog_bytes: u64, arguments_bytes: u64, load: scoped[v
     Ok(Catalog(source: Fixed(take built), catalog_bytes, arguments_bytes))
 }
 
-pub fn dynamic[Ctx: send](take source: Watched[Ctx], catalog_bytes: u64, arguments_bytes: u64) ->
+pub fn watched[Ctx: send](take source: Watched[Ctx], catalog_bytes: u64, arguments_bytes: u64) ->
     Catalog[Ctx] {
-    Catalog(source: Dynamic(take source), catalog_bytes, arguments_bytes)
+    Catalog(source: Watched(take source), catalog_bytes, arguments_bytes)
 }
 
-/// Starts the server's one tool catalog. Dynamic tools are loaded on the first read and
+/// Builds tools for the admitted caller on each tools/list and tools/call request.
+pub fn dynamic[Ctx: send](load: Loader[Ctx], catalog_bytes: u64, arguments_bytes: u64) -> Catalog[
+    Ctx] {
+    Catalog(source: Dynamic(load), catalog_bytes, arguments_bytes)
+}
+
+/// Starts the server's tool catalog. Watched tools are loaded on the first read and
 /// reloaded when the tool file changes. Keep the task alive while serving.
 pub fn catalog[Ctx: send](tasks: Tasks, take config: Catalog[Ctx]) -> Result[(Tools[Ctx], Task[()]),
     Capacity] {
-    let poll_ms = if let Dynamic(source) = view config.source {
+    let poll_ms = if let Watched(source) = view config.source {
         Some(order.max(source.poll_ms, 1))
     } else {
         None
     }
-    let task_bytes = 65536 + config.catalog_bytes + config.arguments_bytes
+    let task_bytes = 65536u64 + config.catalog_bytes + config.arguments_bytes
     let (to, from): (Sender[Ask[Ctx]], Receiver[Ask[Ctx]]) = channel.new(16)
     match task.try_spawn(tasks, bytes task_bytes, (take from, take config), keep) {
         Ok(take owner) => Ok((Tools(owner: take to, poll_ms), take owner)),
@@ -242,12 +254,17 @@ fn lookup[Ctx: send](shelf: Shelf[Ctx], name: String, arguments: String, argumen
     let Some(saved) = view shelf.snapshot else {
         return Unloaded
     }
-    let Some(at) = position(saved.tools, name) else {
+    decode_tool(saved.tools, name, arguments, arguments_bytes)
+}
+
+fn decode_tool[Ctx: send](tools: List[Tool[Ctx]], name: String, arguments: String,
+    arguments_bytes: u64) -> Lookup[Ctx] {
+    let Some(at) = position(tools, name) else {
         return Unknown
     }
-    let decode = view saved.tools[at].decode
+    let decode = view tools[at].decode
     let answered = bound bytes arguments_bytes {
-        lookup_of(decode(arguments))
+        lookup_of(decode(name, arguments))
     }
     match take answered {
         Ok(take found) => take found,
@@ -266,25 +283,50 @@ fn keep[Ctx: send](take job: (Receiver[Ask[Ctx]], Catalog[Ctx])) waits {
     let (take asks, take config) = take job
     let Catalog(source: take source, catalog_bytes, arguments_bytes) = take config
     let mut held: Shelf[Ctx] = Shelf(snapshot: None, loaded: false, stamp: None, generation: 0)
-    let watched = match take source {
+    let mut dynamic_load: Option[Loader[Ctx]] = None
+    let watched_file = match take source {
         Fixed(take saved) => {
             held.snapshot = Some(take saved)
             None
         },
-        Dynamic(take watched) => Some(take watched),
+        Watched(take file) => Some(take file),
+        Dynamic(load) => {
+            dynamic_load = Some(load)
+            None
+        },
     }
     while let Ok(take ask) = channel.receive(asks) {
-        if let Some(file) = view watched {
+        if let Some(file) = view watched_file {
             refresh(mut held, file, catalog_bytes)
         }
         match take ask {
-            Decode(take name, take arguments, take reply) => {
-                let _ = channel.try_send(reply, lookup(held, name, arguments, arguments_bytes))
+            Decode(take name, take arguments, take caller, take reply) => {
+                let found = match dynamic_load {
+                    Some(load) => {
+                        let built = bound bytes catalog_bytes {
+                            load(caller)
+                        }
+                        match take built {
+                            Ok(entries) => decode_tool(entries, name, arguments, arguments_bytes),
+                            Error(_) => Unloaded,
+                        }
+                    },
+                    None => lookup(held, name, arguments, arguments_bytes),
+                }
+                let _ = channel.try_send(reply, (take found, take caller))
             },
-            Listing(take reply) => {
-                let listing = match held.snapshot {
-                    Some(saved) => Some(string.from(saved.listing)),
-                    None => None,
+            Listing(take caller, take reply) => {
+                let listing = match dynamic_load {
+                    Some(load) => {
+                        let built = bound bytes catalog_bytes {
+                            tools_json(load(caller))
+                        }
+                        loaded_text(take built)
+                    },
+                    None => match held.snapshot {
+                        Some(saved) => Some(string.from(saved.listing)),
+                        None => None,
+                    },
                 }
                 let _ = channel.try_send(reply, take listing)
             },
@@ -295,23 +337,25 @@ fn keep[Ctx: send](take job: (Receiver[Ask[Ctx]], Catalog[Ctx])) waits {
     }
 }
 
-fn ask_decode[Ctx: send](owner: Sender[Ask[Ctx]], name: String, arguments: String) -> Lookup[
-    Ctx] waits {
-    let (to, from): (Sender[Lookup[Ctx]], Receiver[Lookup[Ctx]]) = channel.new(1)
+fn ask_decode[Ctx: send](owner: Sender[Ask[Ctx]], name: String, arguments: String,
+    take caller: Caller[Ctx]) -> Result[(Lookup[Ctx], Caller[Ctx]), ()] waits {
+    let (to, from): (Sender[(Lookup[Ctx], Caller[Ctx])], Receiver[(Lookup[Ctx], Caller[Ctx])]) =
+        channel.new(1)
     if let Error(_) = channel.send(owner, Decode(string.from(name), string.from(arguments),
-        take to)) {
-        return Stopped
+        take caller, take to)) {
+        return Error(())
     }
     match channel.receive(from) {
-        Ok(take found) => take found,
-        Error(_) => Stopped,
+        Ok(take answered) => Ok(take answered),
+        Error(_) => Error(()),
     }
 }
 
 // The catalog's tool listing: None when it exceeds its budget, Err when the task has ended.
-fn ask_listing[Ctx: send](owner: Sender[Ask[Ctx]]) -> Result[Option[String], ()] waits {
+fn ask_listing[Ctx: send](owner: Sender[Ask[Ctx]], take caller: Caller[Ctx]) -> Result[Option[
+    String], ()] waits {
     let (to, from): (Sender[Option[String]], Receiver[Option[String]]) = channel.new(1)
-    if let Error(_) = channel.send(owner, Listing(take to)) {
+    if let Error(_) = channel.send(owner, Listing(take caller, take to)) {
         return Error(())
     }
     match channel.receive(from) {
@@ -720,6 +764,13 @@ fn argument_message(error: std.json.TypedError) -> String {
     take message
 }
 
+fn loaded_text(take built: Result[String, Capacity]) -> Option[String] {
+    match take built {
+        Ok(take listing) => Some(take listing),
+        Error(_) => None,
+    }
+}
+
 fn call_tool[Ctx: send](req: std.http.Request, state: Server, tools: Tools[Ctx], id: rpc.Id,
     params: rpc.Fields, take caller: Caller[Ctx], handoff: Sender[Invocation[Ctx]]) -> Result[
     std.http.Outcome, std.http.HandlerError] waits {
@@ -730,7 +781,11 @@ fn call_tool[Ctx: send](req: std.http.Request, state: Server, tools: Tools[Ctx],
         Some(raw) => string.from(raw),
         None => string.from("{}"),
     }
-    let prepared = match ask_decode(tools.owner, name, arguments) {
+    let (take found, take seated) = match ask_decode(tools.owner, name, arguments, take caller) {
+        Ok(take answered) => take answered,
+        Error(()) => return failure(503, id, -32603, "Tool catalog stopped"),
+    }
+    let prepared = match take found {
         Found(take prepared) => take prepared,
         Invalid(take message) => return failure(400, id, -32602, message),
         Unknown => return failure(400, id, -32602, "Unknown tool"),
@@ -740,7 +795,7 @@ fn call_tool[Ctx: send](req: std.http.Request, state: Server, tools: Tools[Ctx],
         Stopped => return failure(503, id, -32603, "Tool catalog stopped"),
     }
     let handler = match take prepared {
-        ImmediateCall(call) => return immediate_tool(state, id, caller, call),
+        ImmediateCall(call) => return immediate_tool(state, id, seated, call),
         StreamedCall(take call) => take call,
     }
     let room = stream_bounds(state)
@@ -748,7 +803,7 @@ fn call_tool[Ctx: send](req: std.http.Request, state: Server, tools: Tools[Ctx],
     std.stream.header(mut spec, b"Content-Type", b"text/event-stream")?
     std.stream.header(mut spec, b"Cache-Control", b"no-store")?
     let call = Call(scratch: list.new())
-    let invocation = Invocation(job: Calling(ToolCall(caller: take caller, call: take call,
+    let invocation = Invocation(job: Calling(ToolCall(caller: take seated, call: take call,
         handler: take handler, id: option.unwrap(rpc.id_value(id_json(id))), token: progress_token(
         params), info: server_info(state))))
     if let Error(_) = channel.try_send(handoff, take invocation) {
@@ -884,7 +939,7 @@ fn dispatch[Ctx: send](req: std.http.Request, state: Server, tools: Tools[Ctx], 
         }
         rpc.put(mut body, "capabilities", string.from(capabilities))
     } else if method == "ping" {} else if method == "tools/list" {
-        let listing = match ask_listing(tools.owner) {
+        let listing = match ask_listing(tools.owner, take caller) {
             Ok(Some(take text)) => take text,
             Ok(None) => return failure(500, id, -32603, "Tool catalog exceeds its budget"),
             Error(()) => return failure(503, id, -32603, "Tool catalog stopped"),

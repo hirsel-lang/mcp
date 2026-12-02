@@ -10,15 +10,15 @@ type ProgressInput: codec + send {
 
 type EmptyInput: codec + send {}
 
-fn echo(arguments: EchoInput, mut call: mcp.server.Call, clock: Clock, _caller: mcp.server.Caller[
-    ()]) -> mcp.server.Step {
+fn echo(_name: String, arguments: EchoInput, mut call: mcp.server.Call, clock: Clock,
+    _caller: mcp.server.Caller[()]) -> mcp.server.Step {
     match arguments.text {
         Some(value) => Text(string.from(value)),
         None => ToolError(string.from("missing text")),
     }
 }
 
-fn progress(arguments: ProgressInput, mut call: mcp.server.Call, clock: Clock,
+fn progress(_name: String, arguments: ProgressInput, mut call: mcp.server.Call, clock: Clock,
     _caller: mcp.server.Caller[()]) -> mcp.server.Step waits {
     if list.len(call.scratch) == 0 {
         list.push(mut call.scratch, 1u8)
@@ -30,7 +30,7 @@ fn progress(arguments: ProgressInput, mut call: mcp.server.Call, clock: Clock,
     Text(string.from("complete"))
 }
 
-fn added(_arguments: EmptyInput, mut call: mcp.server.Call, clock: Clock,
+fn added(_name: String, _arguments: EmptyInput, mut call: mcp.server.Call, clock: Clock,
     _caller: mcp.server.Caller[()]) -> mcp.server.Step {
     ToolError("missing text")
 }
@@ -81,7 +81,7 @@ fn serve(n: Net, c: Clock, tasks: Tasks, random: Random, dir: Dir, out: Stdout,
         version: string.from("1")), origins: take origins, resources: take resources,
         event_max: 65536, producer_bytes: MEMORY, producer_steps: 10000000, challenge: string.from(
         "Bearer"))
-    let source = mcp.server.dynamic(mcp.server.Watched(directory: dir, path: string.from(
+    let source = mcp.server.watched(mcp.server.Watched(directory: dir, path: string.from(
         "catalog.changed"), poll_ms: 100, load: loader), MEMORY, MEMORY)
     let (take registry, _owner) = result.unwrap(mcp.sessions.start(tasks, c, random, 256, 3600000))
     let mut routes: std.router.Builder[mcp.server.Endpoint[(), ()]] = std.router.builder()

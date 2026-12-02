@@ -298,16 +298,16 @@ type WeatherInput: codec + send {
     location: String
 }
 
-fn weather(arguments: WeatherInput, mut call: server.Call, c: Clock, _caller: server.Caller[()]) ->
-    server.Step {
+fn weather(_name: String, arguments: WeatherInput, mut call: server.Call, c: Clock,
+    _caller: server.Caller[()]) -> server.Step {
     if arguments.location != "New York" {
         return ToolError(string.from("expected New York"))
     }
     Text(string.from(WEATHER_TEXT))
 }
 
-fn refused_weather[Ctx: send](arguments: WeatherInput, _caller: server.Caller[Ctx]) ->
-    server.ToolReply {
+fn refused_weather[Ctx: send](_name: String, arguments: WeatherInput, _caller: server.Caller[
+    Ctx]) -> server.ToolReply {
     if arguments.location != "New York" {
         return Failed("expected New York")
     }
@@ -343,8 +343,8 @@ fn read_fixture(ctx: FixtureContext) -> Result[String, ()] waits {
     Ok(string.from_utf8(take buffer) ?=> |_| ())
 }
 
-fn fixture_weather(_arguments: WeatherInput, mut call: server.Call, c: Clock, caller: server.Caller[
-    FixtureContext]) -> server.Step waits {
+fn fixture_weather(_name: String, _arguments: WeatherInput, mut call: server.Call, c: Clock,
+    caller: server.Caller[FixtureContext]) -> server.Step waits {
     if list.len(call.scratch) == 0 {
         list.push(mut call.scratch, 1u8)
         return Progress(1, Some(2), None)
@@ -387,11 +387,12 @@ fn serve_weather(take job: LiveServer) waits {
     })
 }
 
-fn weather_tools[Ctx: send](handler: fn(WeatherInput, mut server.Call, Clock, server.Caller[Ctx]) ->
-    server.Step waits) -> List[server.Tool[Ctx]] {
+fn weather_tools[Ctx: send](handler: fn(String, WeatherInput, mut server.Call, Clock, server.Caller[
+    Ctx]) -> server.Step waits) -> List[server.Tool[Ctx]] {
     let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
     let refusal_format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
-    let refusal: fn(WeatherInput, server.Caller[Ctx]) -> server.ToolReply waits = refused_weather
+    let refusal: fn(String, WeatherInput, server.Caller[Ctx]) -> server.ToolReply waits =
+        refused_weather
     let mut tools: List[server.Tool[Ctx]] = list.new()
     list.push(mut tools, result.unwrap(server.tool("get_weather", "Get current weather",
         take format, list.new(), Streamed(handler))))

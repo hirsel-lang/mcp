@@ -43,25 +43,52 @@ const BEFORE_E_MS: u64 = 1767225599000u64
 const WHOAMI: String =
     "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"whoami\",\"arguments\":{\"location\":\"here\"}}}"
 
+const PRIVATE_TOOL: String =
+    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"private\",\"arguments\":{\"location\":\"here\"}}}"
+
+const LIST_TOOLS: String = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\",\"params\":{}}"
+
+fn private_listed(reply: WireReply) -> bool {
+    assert(reply.status == 200)
+    let Reply(_, take value) = result.unwrap(rpc.incoming(reply.body)) else {
+        fail("tools/list did not return a JSON-RPC result")
+    }
+    let tools = result.unwrap(metadata.tools(value))
+    let mut listed = false
+    for tool in tools.tools {
+        if metadata.tool_name(tool) == "private" {
+            listed = true
+        }
+    }
+    listed
+}
+
 fn seat(caller: store.Caller, _app: ()) -> Option[store.Caller] {
     Some(clone(caller))
 }
 
-// The seated caller as "<issuer byte>:<subject>".
-fn whoami(_arguments: WeatherInput, caller: server.Caller[store.Caller]) -> server.ToolReply {
+// The dispatched name and seated caller as "<tool>:<issuer byte>:<subject>".
+fn whoami(name: String, _arguments: WeatherInput, caller: server.Caller[store.Caller]) ->
+    server.ToolReply {
     let seated = server.context(caller)
-    let mut text = string.new()
+    let mut text = string.from(name)
+    string.push(mut text, ":")
     string.push_u64(mut text, int.widen(seated.issuer))
     string.push(mut text, ":")
     string.push(mut text, result.unwrap(string.from_utf8(clone(seated.subject))))
     Value(take text)
 }
 
-fn whoami_tools() -> List[server.Tool[store.Caller]] {
+fn whoami_tools(caller: server.Caller[store.Caller]) -> List[server.Tool[store.Caller]] {
     let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
     let mut tools: List[server.Tool[store.Caller]] = list.new()
     list.push(mut tools, result.unwrap(server.tool("whoami", "The seated caller", take format,
         list.new(), Immediate(whoami))))
+    if server.context(caller).subject == b"alice" {
+        let private_format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
+        list.push(mut tools, result.unwrap(server.tool("private", "A caller-specific tool",
+            take private_format, list.new(), Immediate(whoami))))
+    }
     take tools
 }
 
@@ -74,7 +101,7 @@ fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant)) waits {
     let mut state = server.Server(identity: rpc.Identity(name: "ExampleServer", version: "1.0.0"),
         origins: list.new(), resources: list.new(), event_max: 4096, producer_bytes: 65536,
         producer_steps: 1000000, challenge: string.from("Bearer"))
-    let source = result.unwrap(server.fixed(SIM_MEMORY, SIM_MEMORY, whoami_tools))
+    let source = server.dynamic(whoami_tools, SIM_MEMORY, SIM_MEMORY)
     let mut routes: std.router.Builder[server.Endpoint[server.Bearer[(), store.Caller],
         store.Caller]] = std.router.builder()
     result.unwrap(server.mount_bearer(mut routes, mut state, grant, 8192, 262144, server.handle,
@@ -148,9 +175,12 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     if wire_request(peer, "POST", LEGACY_INITIALIZED, version, session, false).status != 202 {
         fail("alice's session did not become ready")
     }
-    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "9:alice" {
+    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "whoami:9:alice" {
         fail("alice's token did not seat alice")
     }
+    assert(private_listed(wire_request(peer, "POST", LIST_TOOLS, version, session, false)))
+    assert(tool_text(wire_request(peer, "POST", PRIVATE_TOOL, version, session, false)) ==
+        "private:9:alice")
     // Each refused token, and none at all, gets 401 with the RFC 9728 challenge.
     for token in[T_EXPIRED, T_OTHER_AUD, T_OTHER_ISS, T_UNKNOWN_KID] {
         peer.authorization = bearer_of(token)
@@ -174,13 +204,18 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     if wire_request(peer, "POST", LEGACY_INITIALIZED, version, bob_session, false).status != 202 {
         fail("bob's session did not become ready")
     }
-    if tool_text(wire_request(peer, "POST", WHOAMI, version, bob_session, false)) != "9:bob" {
+    if tool_text(wire_request(peer, "POST", WHOAMI, version, bob_session, false)) !=
+        "whoami:9:bob" {
         fail("bob's token did not seat bob")
     }
+    assert(!private_listed(wire_request(peer, "POST", LIST_TOOLS, version, bob_session, false)))
+    let hidden = wire_request(peer, "POST", PRIVATE_TOOL, version, bob_session, false)
+    assert(hidden.status == 400 && string.find(hidden.body, 0, "Unknown tool") != None)
     peer.authorization = bearer_of(T_ALICE)
-    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "9:alice" {
+    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "whoami:9:alice" {
         fail("alice lost her session to bob's requests")
     }
+    assert(private_listed(wire_request(peer, "POST", LIST_TOOLS, version, session, false)))
     // RFC 9728 §2-§3: the document at the derived well-known path, unauthenticated, names the
     // resource exactly as the tokens' aud and the issuer as its authorization server.
     peer.authorization = None
