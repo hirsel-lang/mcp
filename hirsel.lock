@@ -2,6 +2,13 @@
 version = 2
 
 [[package]]
+id = "hirsel.ai/bitpack@1"
+version = "1.0.0"
+root = "sha256:fd8965f3285d418d92a77a72f13fec1166fd287a48ddbdaaf9a6a02c5b851416"
+source = "git:https://github.com/hirsel-lang/bitpack#0d14540a5197a5ca7c7786be5d10043b02a8585d"
+edges = ["std@1"]
+
+[[package]]
 id = "hirsel.ai/h2@4"
 version = "4.1.0"
 root = "sha256:bbf14fdc411a7a8e23323dfe9fb83a2794f6dda7efd66c0d4e1f439f31a977fc"
@@ -9,10 +16,31 @@ source = "via:runner@1"
 edges = ["std@1"]
 
 [[package]]
+id = "hirsel.ai/h3@1"
+version = "1.0.0"
+root = "sha256:68e0e187fe9edd24d05ea9a1f47072bdc4f403c57fee6a2f9a195ad491bb81e4"
+source = "via:runner@1"
+edges = ["hirsel.ai/quic@1", "std@1"]
+
+[[package]]
 id = "hirsel.ai/mcp@1"
 version = "1.0.0"
 source = "member:."
-edges = ["jwtbind@1", "std@1", "store@1"]
+edges = ["hirsel.ai/bitpack@1", "jwtbind@1", "std@1", "store@1"]
+
+[[package]]
+id = "hirsel.ai/quic@1"
+version = "1.0.0"
+root = "sha256:221216c7acc6a2cdc2396bad50bb2b204cfb3dae6f26614a32764fb934ce9c0f"
+source = "via:hirsel.ai/h3@1"
+edges = ["std@1"]
+
+[[package]]
+id = "hirsel.ai/s3@1"
+version = "1.0.0"
+root = "sha256:4d56ab6b0314f041cb9911078f6f592d4abc9fe9dbfa0286ce38fd9a95d44e40"
+source = "via:runner@1"
+edges = ["std@1"]
 
 [[package]]
 id = "jwtbind@1"
@@ -34,7 +62,7 @@ edges = ["hirsel.ai/mcp@1", "std@1"]
 [[package]]
 id = "runner@1"
 source = "toolchain"
-edges = ["hirsel.ai/h2@4", "std@1", "store@1"]
+edges = ["hirsel.ai/h2@4", "hirsel.ai/h3@1", "hirsel.ai/quic@1", "hirsel.ai/s3@1", "std@1", "store@1"]
 
 [[package]]
 id = "std@1"
@@ -44,4 +72,4 @@ edges = []
 [[package]]
 id = "store@1"
 source = "toolchain"
-edges = ["std@1"]
+edges = ["hirsel.ai/s3@1", "std@1"]

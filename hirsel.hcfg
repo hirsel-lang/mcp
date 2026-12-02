@@ -26,7 +26,14 @@ pkg_v1.Workspace(
             ("src/bearer.hirsel", "server"),
             ("src/sessions.hirsel", "sessions"),
         ],
-        dependencies: [
+        dependencies: [("bitpack", Published(
+    package: "hirsel.ai/bitpack",
+    major: 1,
+    root: "sha256:fd8965f3285d418d92a77a72f13fec1166fd287a48ddbdaaf9a6a02c5b851416",
+    locator: Git(url: "https://github.com/hirsel-lang/bitpack",
+        rev: "0d14540a5197a5ca7c7786be5d10043b02a8585d", reference: None, dir: None),
+    authority: [],
+)), 
             ("std", Toolchain(package: "std", major: 1, authority: [])),
             ("store", Toolchain(package: "store", major: 1, authority: [])),
             ("jwtbind", Toolchain(package: "jwtbind", major: 1, authority: [])),

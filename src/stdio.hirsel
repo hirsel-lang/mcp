@@ -8,7 +8,7 @@ pub type StdioError: send =
     | Eof
 
 pub type ReadBuffer: send {
-    buf: Bytes,
+    queue: bitpack.Queue,
     max_buffer_size: u64,
 }
 
@@ -17,24 +17,25 @@ pub fn read_buffer_new() -> ReadBuffer {
 }
 
 pub fn read_buffer_with_max_size(max_size: u64) -> ReadBuffer {
-    ReadBuffer(buf: list.new(), max_buffer_size: max_size)
+    ReadBuffer(queue: result.unwrap(bitpack.open(max_size)), max_buffer_size: max_size)
 }
 
 pub fn read_buffer_clear(mut rb: ReadBuffer) {
-    list.clear(mut rb.buf)
+    let unread = list.len(bitpack.unread(rb.queue))
+    let _ = bitpack.consume(mut rb.queue, unread)
 }
 
 pub fn read_buffer_len(rb: ReadBuffer) -> u64 {
-    list.len(rb.buf)
+    list.len(bitpack.unread(rb.queue))
 }
 
 pub fn read_buffer_append(mut rb: ReadBuffer, chunk: Bytes) -> Result[(), StdioError] {
-    let new_size = list.len(rb.buf) + list.len(chunk)
-    if new_size > rb.max_buffer_size {
-        list.clear(mut rb.buf)
+    let unread = list.len(bitpack.unread(rb.queue))
+    if list.len(chunk) > rb.max_buffer_size - unread {
+        let _ = bitpack.consume(mut rb.queue, unread)
         return Error(BufferOverflow(rb.max_buffer_size))
     }
-    list.append(mut rb.buf, chunk)
+    let _ = bitpack.feed_prefix(mut rb.queue, chunk)
     Ok(())
 }
 
@@ -56,22 +57,28 @@ pub fn serialize_message(msg: types.JsonRpcMessage) -> String {
 pub fn read_buffer_read_message(
     mut rb: ReadBuffer,
 ) -> Result[Option[types.JsonRpcMessage], StdioError] {
-    while list.len(rb.buf) > 0 {
-        let Some(nl_idx) = list.find_byte(rb.buf, 0, list.len(rb.buf), b'\n') else {
-            return Ok(None)
-        }
-        let line_end = if nl_idx > 0 && rb.buf[nl_idx - 1] == b'\r' {
-            nl_idx - 1
-        } else {
-            nl_idx
-        }
-        let outcome = {
-            match string.view_utf8(list.slice(rb.buf, 0, line_end)) {
+    loop {
+        let (nl_idx, outcome) = {
+            let unread = bitpack.unread(rb.queue)
+            let len = list.len(unread)
+            if len == 0 {
+                return Ok(None)
+            }
+            let Some(nl_idx) = list.find_byte(unread, 0, len, b'\n') else {
+                return Ok(None)
+            }
+            let line_end = if nl_idx > 0 && unread[nl_idx - 1] == b'\r' {
+                nl_idx - 1
+            } else {
+                nl_idx
+            }
+            let outcome = match string.view_utf8(list.slice(unread, 0, line_end)) {
                 Some(line) => Some(deserialize_message(line)),
                 None => None,
             }
+            (nl_idx, take outcome)
         }
-        list.drop_prefix(mut rb.buf, nl_idx + 1)
+        let _ = bitpack.consume(mut rb.queue, nl_idx + 1)
         let Some(take decoded) = take outcome else {
             continue
         }
@@ -81,7 +88,6 @@ pub fn read_buffer_read_message(
             Error(InvalidSchema(take reason)) => return Error(SchemaError(take reason)),
         }
     }
-    Ok(None)
 }
 
 // Writes a JSON-RPC message as newline-delimited UTF-8 to Stdout.
