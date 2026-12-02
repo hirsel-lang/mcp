@@ -1,6 +1,6 @@
 # hirsel-mcp (`hirsel.ai/mcp`)
 
-A specification-accurate **Model Context Protocol (MCP)** SDK implemented in pure [Hirsel](https://hirsel.ai) (`v0.4.2-pre`), modeled directly on the official [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (`@modelcontextprotocol/core`, `@modelcontextprotocol/client`, `@modelcontextprotocol/server` v2.4.0).
+A specification-accurate **Model Context Protocol (MCP)** SDK implemented in pure [Hirsel](https://hirsel.ai), modeled directly on the official [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (`@modelcontextprotocol/core`, `@modelcontextprotocol/client`, `@modelcontextprotocol/server` v2.4.0).
 
 ## Features
 
@@ -39,7 +39,13 @@ A specification-accurate **Model Context Protocol (MCP)** SDK implemented in pur
 
 ## Usage
 
-Add `hirsel.ai/mcp` to your `hirsel.hcfg` dependencies, then build a server or client:
+Use a Hirsel toolchain with package content v5 support. Add the package from GitHub with an explicit authority ceiling:
+
+```sh
+hirsel add github:hirsel-lang/mcp --allow Net,Clock,Random,Stdout,Stdin,Tasks,Secret,Dir,Stderr
+```
+
+Then build a server or client:
 
 ```hirsel
 pub fn main(input: Stdin, output: Stdout) -> Result[(), Exit] waits {
@@ -76,7 +82,7 @@ pub fn main(input: Stdin, output: Stdout) -> Result[(), Exit] waits {
 ```sh
 hirsel check
 hirsel test
-hirsel pack -o /tmp/hirsel-mcp.hpak
+hirsel pack -o /tmp/hirsel-mcp.hpkg
 ```
 
 ### Live Differential & Interoperability Regression Suite

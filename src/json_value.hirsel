@@ -1,5 +1,10 @@
 // Owned JSON value tree, parsing, serialization, and helpers for MCP wire payloads.
-pub type JsonValue: send = Null | Bool(bool) | Number(String) | Str(String) | Array(List[JsonValue])
+pub type JsonValue: send =
+    Null
+    | Bool(bool)
+    | Number(String)
+    | Str(String)
+    | Array(List[JsonValue])
     | Object(Map[String, JsonValue])
 
 pub type JsonParseError: send = Syntax(u64) | NotFinite(u64) | Depth | Capacity | Other(String)
@@ -122,56 +127,51 @@ pub fn parse(raw: String) -> Result[JsonValue, JsonParseError] {
     }, tree_to_value, wrap_json_error)
 }
 
-fn write_value(w: std.json.Writer, depth: u64, v: JsonValue) {
+fn write_value(w: std.json.Writer, mut out: String, depth: u64, v: JsonValue) {
     match v {
-        Null => std.json.write_null(w),
-        Bool(b) => std.json.write_bool(w, b),
-        Number(n) => std.json.write_number_spelling(w, n),
-        Str(s) => std.json.write_string_value(w, s),
-        Array(xs) => {
-            std.json.array(w, depth, fn(aw, mut items) {
-                for item in xs {
-                    std.json.element(aw, mut items)
-                    write_value(aw, items.depth, item)
-                }
-            })
-        },
-        Object(m) => {
-            std.json.object(w, depth, fn(ow, mut items) {
-                for (k, val) in m {
-                    std.json.write_member(ow, mut items, k)
-                    write_value(ow, items.depth, val)
-                }
-            })
-        },
+        Null => std.json.write_null(w, mut out),
+        Bool(b) => std.json.write_bool(w, mut out, b),
+        Number(n) => std.json.write_number_spelling(w, mut out, n),
+        Str(s) => std.json.write_string_value(w, mut out, s),
+        Array(xs) => std.json.array(w, mut out, depth, fn(aw, mut sink, mut items) {
+            for item in xs {
+                std.json.element(aw, mut sink, mut items)
+                write_value(aw, mut sink, items.depth, item)
+            }
+        }),
+        Object(m) => write_object(w, mut out, depth, m),
     }
 }
 
-pub fn stringify(v: JsonValue) -> String {
+fn write_object(w: std.json.Writer, mut out: String, depth: u64, m: Map[String, JsonValue]) {
+    std.json.object(w, mut out, depth, fn(ow, mut sink, mut items) {
+        for (k, val) in m {
+            std.json.write_member(ow, mut sink, mut items, k)
+            write_value(ow, mut sink, items.depth, val)
+        }
+    })
+}
+
+fn render(v: JsonValue, pretty: bool) -> String {
     let mut out = string.new()
-    std.json.write(mut out, false, fn(w) {
-        write_value(w, 0, v)
+    std.json.write(mut out, pretty, fn(w, mut sink) {
+        write_value(w, mut sink, 0, v)
     })
     take out
 }
 
+pub fn stringify(v: JsonValue) -> String {
+    render(v, false)
+}
+
 pub fn stringify_pretty(v: JsonValue) -> String {
-    let mut out = string.new()
-    std.json.write(mut out, true, fn(w) {
-        write_value(w, 0, v)
-    })
-    take out
+    render(v, true)
 }
 
 pub fn stringify_object(m: Map[String, JsonValue]) -> String {
     let mut out = string.new()
-    std.json.write(mut out, false, fn(w) {
-        std.json.object(w, 0, fn(ow, mut items) {
-            for (k, val) in m {
-                std.json.write_member(ow, mut items, k)
-                write_value(ow, items.depth, val)
-            }
-        })
+    std.json.write(mut out, false, fn(w, mut sink) {
+        write_object(w, mut sink, 0, m)
     })
     take out
 }

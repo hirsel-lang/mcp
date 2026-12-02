@@ -14,10 +14,10 @@ hirsel check
 hirsel check conformance/hirsel_harness
 
 echo "==> 3. Pure Hirsel test suite (hirsel test)"
-hirsel test
+hirsel test . --rerun --test-timeout 300 -j 2
 
 echo "==> 4. Pack verification (hirsel pack)"
-TMP_PACK="$(mktemp --suffix=.hpak)"
+TMP_PACK="$(mktemp --suffix=.hpkg)"
 trap 'rm -f "$TMP_PACK"' EXIT
 hirsel pack -o "$TMP_PACK"
 
@@ -27,6 +27,6 @@ hirsel build conformance/hirsel_harness -o conformance/hirsel_harness/hirsel-mcp
 echo "==> 6. Run differential & live cross-SDK regression tests vs official @modelcontextprotocol TS SDK"
 cd "$ROOT_DIR/conformance"
 if [ ! -d node_modules ]; then
-    pnpm install --frozen-lockfile || pnpm install
+    pnpm install --frozen-lockfile
 fi
 pnpm test

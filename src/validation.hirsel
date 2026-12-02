@@ -10,15 +10,6 @@ fn is_valid_tool_name_byte(b: u8) -> bool {
         b == b'-' || b == b'.'
 }
 
-fn contains_char(xs: List[char], c: char) -> bool {
-    for x in xs {
-        if x == c {
-            return true
-        }
-    }
-    false
-}
-
 fn is_valid_tool_name_char(c: char) -> bool {
     let n = char.to_u32(c)
     if n > 127 {
@@ -49,13 +40,13 @@ pub fn validate_tool_name(name: String) -> ToolNameValidationResult {
         list.push(mut warnings, take msg)
         return ToolNameValidationResult(is_valid: false, warnings: take warnings)
     }
-    if std.string.find(name, 0, " ") != None {
+    if std.string.contains(name, " ") {
         list.push(
             mut warnings,
             string.from("Tool name contains spaces, which may cause parsing issues"),
         )
     }
-    if std.string.find(name, 0, ",") != None {
+    if std.string.contains(name, ",") {
         list.push(
             mut warnings,
             string.from("Tool name contains commas, which may cause parsing issues"),
@@ -80,7 +71,7 @@ pub fn validate_tool_name(name: String) -> ToolNameValidationResult {
     let mut invalid_chars: List[char] = list.new()
     let mut scan: u64 = 0
     while let Some((c, next_scan)) = string.next_scalar(name, scan) {
-        if !is_valid_tool_name_char(c) && !contains_char(invalid_chars, c) {
+        if !is_valid_tool_name_char(c) && !list.contains(invalid_chars, c) {
             list.push(mut invalid_chars, c)
         }
         scan = next_scan
@@ -107,12 +98,6 @@ pub fn validate_tool_name(name: String) -> ToolNameValidationResult {
         return ToolNameValidationResult(is_valid: false, warnings: take warnings)
     }
     ToolNameValidationResult(is_valid: true, warnings: take warnings)
-}
-
-fn is_tchar(b: u8) -> bool {
-    (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'!' ||
-        b == b'#' || b == b'$' || b == b'%' || b == b'&' || b == b'\'' || b == b'*' || b == b'+' ||
-        b == b'-' || b == b'.' || b == b'^' || b == b'_' || b == b'`' || b == b'|' || b == b'~'
 }
 
 fn trim_ascii_whitespace(s: String) -> String {
@@ -145,7 +130,7 @@ fn is_valid_media_essence(s: String) -> bool {
                 return false
             }
             slash = Some(i)
-        } else if !is_tchar(raw[i]) {
+        } else if !std.http1.token(raw[i]) {
             return false
         }
         i += 1
@@ -222,5 +207,5 @@ pub fn header_contains_ignore_case(header: String, needle: String) -> bool {
     string.make_ascii_lower(mut lower_h)
     let mut lower_n = string.from(needle)
     string.make_ascii_lower(mut lower_n)
-    std.string.find(lower_h, 0, lower_n) != None
+    std.string.contains(lower_h, lower_n)
 }

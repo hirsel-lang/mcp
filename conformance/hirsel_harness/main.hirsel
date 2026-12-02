@@ -406,7 +406,7 @@ fn run_http_server_mode(
         cfg.stateful = true
         cfg.enable_json_response = false
     }
-    let bind_addr = Addr(ip: result.unwrap(std.net.parse_ip(b"127.0.0.1")), port: port)
+    let bind_addr = Addr(ip: result.unwrap(std.net.parse_ip("127.0.0.1")), port: port)
     let running = match mcp.streamable_http.start_server(
         net_cap,
         bind_addr,
@@ -448,7 +448,7 @@ fn run_http_client_mode(
     let Ok(port) = parsed_port else {
         return Error(Exit(status: 2))
     }
-    let addr = Addr(ip: result.unwrap(std.net.parse_ip(b"127.0.0.1")), port: port)
+    let addr = Addr(ip: result.unwrap(std.net.parse_ip("127.0.0.1")), port: port)
     let mut authority = string.from("127.0.0.1:")
     string.push_u64(mut authority, int.widen(port))
     let mut cl = mcp.streamable_http.http_client_new(

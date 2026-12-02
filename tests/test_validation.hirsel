@@ -1,13 +1,4 @@
 // Port of official TypeScript SDK toolNameValidation.test.ts and mediaType tests.
-fn warnings_contain(ws: List[String], expected: String) -> bool {
-    for w in ws {
-        if w == expected {
-            return true
-        }
-    }
-    false
-}
-
 @test
 fn test_tool_name_valid_cases() -> Result[(), String] {
     let mut valid_names: List[String] = list.new()
@@ -17,7 +8,9 @@ fn test_tool_name_valid_cases() -> Result[(), String] {
     list.push(mut valid_names, string.from("admin.tools.list"))
     list.push(mut valid_names, string.from("DATA_EXPORT_v2.1"))
     list.push(mut valid_names, string.from("a"))
-    list.push(mut valid_names, std.string.repeat("a", 128))
+    let mut at_limit = string.with_capacity(128)
+    std.string.push_repeat(mut at_limit, "a", 128)
+    list.push(mut valid_names, take at_limit)
     for nm in valid_names {
         let res = validation.validate_tool_name(nm)
         if !res.is_valid || list.len(res.warnings) != 0 {
@@ -30,45 +23,47 @@ fn test_tool_name_valid_cases() -> Result[(), String] {
 @test
 fn test_tool_name_invalid_and_warnings() -> Result[(), String] {
     let r_empty = validation.validate_tool_name("")
-    if r_empty.is_valid || !warnings_contain(r_empty.warnings, "Tool name cannot be empty") {
+    if r_empty.is_valid || !list.contains(r_empty.warnings, "Tool name cannot be empty") {
         return Error(string.from("empty name check failed"))
     }
-    let r_long = validation.validate_tool_name(std.string.repeat("a", 129))
-    if r_long.is_valid || !warnings_contain(
+    let mut over_limit = string.with_capacity(129)
+    std.string.push_repeat(mut over_limit, "a", 129)
+    let r_long = validation.validate_tool_name(over_limit)
+    if r_long.is_valid || !list.contains(
         r_long.warnings,
         "Tool name exceeds maximum length of 128 characters (current: 129)",
     ) {
         return Error(string.from("129-char name check failed"))
     }
     let r_space = validation.validate_tool_name("get user profile")
-    if r_space.is_valid || !warnings_contain(
+    if r_space.is_valid || !list.contains(
         r_space.warnings,
         "Tool name contains spaces, which may cause parsing issues",
-    ) || !warnings_contain(r_space.warnings, "Tool name contains invalid characters: \" \"") {
+    ) || !list.contains(r_space.warnings, "Tool name contains invalid characters: \" \"") {
         return Error(string.from("space name check failed"))
     }
     let r_multi = validation.validate_tool_name("user name@domain,com")
-    if r_multi.is_valid || !warnings_contain(
+    if r_multi.is_valid || !list.contains(
         r_multi.warnings,
         "Tool name contains invalid characters: \" \", \"@\", \",\"",
     ) {
         return Error(string.from("multi invalid char check failed"))
     }
     let r_unicode = validation.validate_tool_name("user-ñame")
-    if r_unicode.is_valid || !warnings_contain(r_unicode.warnings,
+    if r_unicode.is_valid || !list.contains(r_unicode.warnings,
         "Tool name contains invalid characters: \"ñ\"") {
         return Error(string.from("unicode check failed"))
     }
     // Valid with warnings (leading/trailing dash or dot)
     let r_dash = validation.validate_tool_name("-get-user")
-    if !r_dash.is_valid || !warnings_contain(
+    if !r_dash.is_valid || !list.contains(
         r_dash.warnings,
         "Tool name starts or ends with a dash, which may cause parsing issues in some contexts",
     ) {
         return Error(string.from("leading dash warning check failed"))
     }
     let r_dot = validation.validate_tool_name(".get.user.")
-    if !r_dot.is_valid || !warnings_contain(
+    if !r_dot.is_valid || !list.contains(
         r_dot.warnings,
         "Tool name starts or ends with a dot, which may cause parsing issues in some contexts",
     ) {

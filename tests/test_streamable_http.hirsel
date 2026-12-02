@@ -354,7 +354,7 @@ fn test_live_streamable_http_sse_and_json_modes(
     let mut cfg_sse = streamable_http.default_server_config()
     cfg_sse.enable_json_response = false
     cfg_sse.enable_resumability = true
-    let loopback = Addr(ip: result.unwrap(std.net.parse_ip(b"127.0.0.1")), port: 0)
+    let loopback = Addr(ip: result.unwrap(std.net.parse_ip("127.0.0.1")), port: 0)
     let running_sse = result.unwrap(streamable_http.start_server(
         net_cap,
         loopback,

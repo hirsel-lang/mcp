@@ -162,29 +162,24 @@ fn generate_session_id(rand_cap: Random, seq: u64) -> String {
     take out
 }
 
-fn list_contains_string(xs: List[String], target: String) -> bool {
-    for x in xs {
-        if x == target {
-            return true
-        }
+fn format_sse_message(msg: types.JsonRpcMessage, event_id: Option[String]) -> Option[String] {
+    let data = types.encode_message(msg)
+    let raw = string.as_bytes(data)
+    let id_bytes = match event_id {
+        Some(id) => string.byte_len(id) + string.byte_len("id: \n"),
+        None => 0,
     }
-    false
-}
-
-fn format_sse_message(
-    msg: types.JsonRpcMessage,
-    event_id: Option[String],
-) -> String {
-    let mut out = string.from("event: message\n")
-    if let Some(eid) = view event_id {
-        string.push(mut out, "id: ")
-        string.push(mut out, eid)
-        string.push(mut out, "\n")
+    let mut room = list.len(raw) + id_bytes + string.byte_len("event: message\ndata: \n\n")
+    let mut at = 0u64
+    while let Some(end) = list.find_byte2(raw, at, list.len(raw), b'\r', b'\n') {
+        room += string.byte_len("data: ")
+        at = end + 1
     }
-    string.push(mut out, "data: ")
-    string.push(mut out, types.encode_message(msg))
-    string.push(mut out, "\n\n")
-    take out
+    let mut event = std.sse.buffer(room)
+    let Ok(()) = std.sse.event(mut event, Some("message"), event_id, raw) else {
+        return None
+    }
+    Some(result.unwrap(string.from_utf8(std.sse.into_bytes(take event))))
 }
 
 fn format_sse_priming(event_id: String, retry_ms: Option[u64]) -> String {
@@ -240,7 +235,7 @@ fn validate_dns_rebinding(
     }
     if list.len(cfg.allowed_hosts) > 0 {
         let valid_host = match view req.host {
-            Some(h) => list_contains_string(cfg.allowed_hosts, h),
+            Some(h) => list.contains(cfg.allowed_hosts, h),
             None => false,
         }
         if !valid_host {
@@ -253,7 +248,7 @@ fn validate_dns_rebinding(
     }
     if list.len(cfg.allowed_origins) > 0 {
         if let Some(orig) = view req.origin {
-            if !list_contains_string(cfg.allowed_origins, orig) {
+            if !list.contains(cfg.allowed_origins, orig) {
                 let mut msg = string.from("Invalid Origin header: ")
                 string.push(mut msg, orig)
                 return Some(json_error_response(403, -32000, msg, list.new()))
@@ -533,7 +528,10 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespo
         } else {
             None
         }
-        string.push(mut sse_out, format_sse_message(r, eid))
+        let Some(event) = format_sse_message(r, eid) else {
+            return json_error_response(500, -32603, "Invalid event data", list.new())
+        }
+        string.push(mut sse_out, event)
     }
     HttpResponseData(
         status: 200,
@@ -574,7 +572,11 @@ fn handle_get(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespon
             match event_store_replay_after(eng.event_store, last_id) {
                 Some((_, take events)) => {
                     for (eid, msg) in events {
-                        string.push(mut sse_out, format_sse_message(msg, Some(string.from(eid))))
+                        let Some(event) = format_sse_message(msg, Some(string.from(eid))) else {
+                            return json_error_response(500, -32603, "Invalid event data",
+                                list.new())
+                        }
+                        string.push(mut sse_out, event)
                     }
                 },
                 None => {
@@ -655,15 +657,9 @@ type RouteState: send {
 }
 
 fn header_string(req: std.http.Request, name: Bytes) -> Option[String] {
-    let Some(raw) = std.http.field(req, name) else {
-        return None
-    }
-    let mut b: Bytes = list.with_capacity(list.len(raw))
-    list.append(mut b, raw)
-    match string.from_utf8(take b) {
-        Ok(take s) => Some(take s),
-        Error(_) => None,
-    }
+    let raw = std.http.field(req, name)?
+    let text = string.view_utf8(raw)?
+    Some(string.from(text))
 }
 
 fn mcp_http_handler(
@@ -673,19 +669,18 @@ fn mcp_http_handler(
     state: RouteState,
 ) -> Result[std.http.Outcome, std.http.HandlerError] waits {
     let _ = scratch
-    let method_view = std.http.method(req)
-    let mut method_bytes: Bytes = list.with_capacity(list.len(method_view))
-    list.append(mut method_bytes, method_view)
-    let method = match string.from_utf8(take method_bytes) {
-        Ok(take s) => take s,
-        Error(_) => string.from("UNKNOWN"),
+    let raw = std.http.method(req)
+    let method = match string.view_utf8(raw) {
+        Some(text) => string.from(text),
+        None => "UNKNOWN",
     }
     let mut body: Bytes = list.new()
     let mut too_large = false
     if method == "POST" {
         let max_b = state.max_body
+        let mut chunk: Bytes = list.with_capacity(8192)
         loop {
-            let mut chunk: Bytes = list.with_capacity(8192)
+            list.clear(mut chunk)
             match std.http.read(mut body_reader, mut chunk) {
                 Ok(0) => break,
                 Ok(_) => {
@@ -766,10 +761,12 @@ fn run_http_server(take job: ServeJob) waits {
     let _ = std.router.add(mut b, "PATCH", path, std.router.raw(mcp_http_handler))
     let routes = result.unwrap(std.router.build(take b))
     let cfg = std.http.defaults()
+    let (diagnostics, _) = provide.stderr(bytes 0, None)
     let _ = std.http.serve_with_factory(
         take listeners,
         c,
         tasks,
+        diagnostics,
         take cfg,
         take routes,
         4096,
@@ -903,27 +900,15 @@ pub fn http_client_add_header(mut cl: StreamableHttpClient, name: String, value:
     list.push(mut cl.custom_headers, (string.from(name), string.from(value)))
 }
 
-fn find_response_header(head: std.http_client.ResponseHead, target_lower: String) -> Option[
-    String] {
-    let count = std.http_client.field_count(head)
-    let mut i: u64 = 0
-    while i < count {
-        if let Some((nm_raw, val_raw)) = std.http_client.field_at(head, i) {
-            let mut nm_b: Bytes = list.with_capacity(list.len(nm_raw))
-            list.append(mut nm_b, nm_raw)
-            if let Ok(take nm_s) = string.from_utf8(take nm_b) {
-                let mut lower = take nm_s
-                string.make_ascii_lower(mut lower)
-                if lower == target_lower {
-                    let mut val_b: Bytes = list.with_capacity(list.len(val_raw))
-                    list.append(mut val_b, val_raw)
-                    if let Ok(take val_s) = string.from_utf8(take val_b) {
-                        return Some(take val_s)
-                    }
+fn find_response_header(head: std.http_client.ResponseHead, target: Bytes) -> Option[String] {
+    for i in 0u64 .. std.http_client.field_count(head) {
+        if let Some((name, value)) = std.http_client.field_at(head, i) {
+            if std.http1.equal_ascii(name, target) {
+                if let Some(text) = string.view_utf8(value) {
+                    return Some(string.from(text))
                 }
             }
         }
-        i += 1
     }
     None
 }
@@ -976,11 +961,12 @@ pub fn http_client_raw_exchange(
     }
     let head = std.http_client.copy_head(conn)
     let status = std.http_client.status(head)
-    let ct = find_response_header(head, "content-type")
-    let sid = find_response_header(head, "mcp-session-id")
+    let ct = find_response_header(head, b"content-type")
+    let sid = find_response_header(head, b"mcp-session-id")
     let mut resp_body: Bytes = list.new()
+    let mut chunk: Bytes = list.with_capacity(8192)
     loop {
-        let mut chunk: Bytes = list.with_capacity(8192)
+        list.clear(mut chunk)
         match std.http_client.read(mut conn, mut chunk) {
             Ok(0) => break,
             Ok(_) => list.append(mut resp_body, chunk),

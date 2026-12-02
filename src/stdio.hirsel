@@ -1,7 +1,11 @@
 // Stdio framing (ReadBuffer, serialize/deserialize) and stream helpers.
 // Mirrors @modelcontextprotocol/core-internal shared/stdio.ts.
-pub type StdioError: send = BufferOverflow(u64) | SchemaError(String) | ReadFailed(String)
-    | WriteFailed(String) | Eof
+pub type StdioError: send =
+    BufferOverflow(u64)
+    | SchemaError(String)
+    | ReadFailed(String)
+    | WriteFailed(String)
+    | Eof
 
 pub type ReadBuffer: send {
     buf: Bytes,
@@ -34,18 +38,6 @@ pub fn read_buffer_append(mut rb: ReadBuffer, chunk: Bytes) -> Result[(), StdioE
     Ok(())
 }
 
-fn find_newline(buf: Bytes) -> Option[u64] {
-    let len = list.len(buf)
-    let mut i: u64 = 0
-    while i < len {
-        if buf[i] == b'\n' {
-            return Some(i)
-        }
-        i += 1
-    }
-    None
-}
-
 pub fn deserialize_message(line: String) -> Result[types.JsonRpcMessage, types.WireDecodeError] {
     types.decode_message(line)
 }
@@ -65,7 +57,7 @@ pub fn read_buffer_read_message(
     mut rb: ReadBuffer,
 ) -> Result[Option[types.JsonRpcMessage], StdioError] {
     while list.len(rb.buf) > 0 {
-        let Some(nl_idx) = find_newline(rb.buf) else {
+        let Some(nl_idx) = list.find_byte(rb.buf, 0, list.len(rb.buf), b'\n') else {
             return Ok(None)
         }
         let line_end = if nl_idx > 0 && rb.buf[nl_idx - 1] == b'\r' {
@@ -73,23 +65,17 @@ pub fn read_buffer_read_message(
         } else {
             nl_idx
         }
-        let mut line_bytes: Bytes = list.with_capacity(line_end)
-        if line_end > 0 {
-            list.append(mut line_bytes, list.slice(rb.buf, 0, line_end))
+        let outcome = {
+            match string.view_utf8(list.slice(rb.buf, 0, line_end)) {
+                Some(line) => Some(deserialize_message(line)),
+                None => None,
+            }
         }
-        // Shift remaining bytes after '\n'
-        let remaining_start = nl_idx + 1
-        let total = list.len(rb.buf)
-        let mut rest: Bytes = list.with_capacity(total - remaining_start)
-        if remaining_start < total {
-            list.append(mut rest, list.slice(rb.buf, remaining_start, total))
+        list.drop_prefix(mut rb.buf, nl_idx + 1)
+        let Some(take decoded) = take outcome else {
+            continue
         }
-        rb.buf = take rest
-        let line = match string.from_utf8(take line_bytes) {
-            Ok(take s) => take s,
-            Error(_) => continue,
-        }
-        match deserialize_message(line) {
+        match take decoded {
             Ok(take msg) => return Ok(Some(take msg)),
             Error(InvalidJson(_)) => continue,
             Error(InvalidSchema(take reason)) => return Error(SchemaError(take reason)),

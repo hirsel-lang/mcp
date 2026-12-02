@@ -1,6 +1,7 @@
 pkg_v1.Package(
     name: "local/hirsel_mcp_conformance",
     version: "0.1.0",
+    min_hirsel: "0.4.4",
     charge: ChargeV1,
     sources: [("main.hirsel", "main")],
     dependencies: [
@@ -9,7 +10,7 @@ pkg_v1.Package(
             package: "hirsel.ai/mcp",
             major: 0,
             path: "../..",
-            authority: [Net, Clock, Random, Tasks, Stdin, Stdout, Secret],
+            authority: [Net, Clock, Random, Tasks, Stdin, Stdout, Stderr, Dir, Secret],
         )),
     ],
     program: Some(Program(
