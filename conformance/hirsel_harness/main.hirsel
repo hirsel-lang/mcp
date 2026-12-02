@@ -1,4 +1,4 @@
-// Conformance & differential test harness consuming github.com/gillesmag/hirsel_mcp as a package.
+// Conformance & differential test harness consuming hirsel.ai/mcp as a package.
 // Modes:
 //   stdio-server              Runs a full-featured Hirsel MCP server on stdin/stdout
 //   stdio-client              Runs a Hirsel MCP client on stdin/stdout, writes JSON report to stderr

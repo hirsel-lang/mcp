@@ -1,10 +1,10 @@
-# hirsel-mcp (`github.com/gillesmag/hirsel_mcp`)
+# hirsel-mcp (`hirsel.ai/mcp`)
 
 A specification-accurate **Model Context Protocol (MCP)** SDK implemented in pure [Hirsel](https://hirsel.ai) (`v0.4.2-pre`), modeled directly on the official [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (`@modelcontextprotocol/core`, `@modelcontextprotocol/client`, `@modelcontextprotocol/server` v2.4.0).
 
 ## Features
 
-- **100% Pure Hirsel Library Package** (`github.com/gillesmag/hirsel_mcp@0`) — packable with `hirsel pack`, auditable with `hirsel audit`, and directly consumable as a Hirsel package dependency.
+- **100% Pure Hirsel Library Package** (`hirsel.ai/mcp@0`) — packable with `hirsel pack`, auditable with `hirsel audit`, and directly consumable as a Hirsel package dependency.
 - **Full MCP Wire Protocol & Dual-Era Support**:
   - Legacy handshake era (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, `2024-10-07`) via `initialize` + `notifications/initialized`
   - Modern era (`2026-07-28`) protocol-era helpers, reserved `_meta` keys, and `server/discover`
@@ -39,7 +39,7 @@ A specification-accurate **Model Context Protocol (MCP)** SDK implemented in pur
 
 ## Usage
 
-Add `github.com/gillesmag/hirsel_mcp` to your `hirsel.hcfg` dependencies, then build a server or client:
+Add `hirsel.ai/mcp` to your `hirsel.hcfg` dependencies, then build a server or client:
 
 ```hirsel
 pub fn main(input: Stdin, output: Stdout) -> Result[(), Exit] waits {
@@ -81,7 +81,7 @@ hirsel pack -o /tmp/hirsel-mcp.hpak
 
 ### Live Differential & Interoperability Regression Suite
 
-`conformance/` compiles a Hirsel harness package (which consumes `github.com/gillesmag/hirsel_mcp` as a real Hirsel package dependency) and runs side-by-side differential and live cross-SDK tests against the real official `@modelcontextprotocol/core`, `@modelcontextprotocol/client`, and `@modelcontextprotocol/server` packages:
+`conformance/` compiles a Hirsel harness package (which consumes `hirsel.ai/mcp` as a real Hirsel package dependency) and runs side-by-side differential and live cross-SDK tests against the real official `@modelcontextprotocol/core`, `@modelcontextprotocol/client`, and `@modelcontextprotocol/server` packages:
 
 1. **Differential Oracle** — compares `UriTemplate` (`isTemplate`, `expand`, `match`), `JSONRPCMessageSchema`, `ProtocolError.fromError`, `isJsonContentType`, and `ReadBuffer` directly between Hirsel and the official TypeScript SDK.
 2. **Stdio Interop (TS Client ↔ Hirsel Server)** — official `StdioClientTransport` + `Client` talking to Hirsel `McpServer`.

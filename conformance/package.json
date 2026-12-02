@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Differential and cross-implementation interoperability regression tests comparing github.com/gillesmag/hirsel_mcp against the official @modelcontextprotocol TypeScript SDK",
+  "description": "Differential and cross-implementation interoperability regression tests comparing hirsel.ai/mcp against the official @modelcontextprotocol TypeScript SDK",
   "scripts": {
     "test": "node --test differential.test.ts"
   },

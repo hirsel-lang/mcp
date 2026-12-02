@@ -6,7 +6,7 @@ pkg_v1.Package(
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("mcp", Path(
-            package: "github.com/gillesmag/hirsel_mcp",
+            package: "hirsel.ai/mcp",
             major: 0,
             path: "../..",
             authority: [Net, Clock, Random, Tasks, Stdin, Stdout, Secret],

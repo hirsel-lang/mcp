@@ -1,7 +1,7 @@
 pkg_v1.Workspace(
     members: ["conformance/hirsel_harness"],
     root_package: Some(Package(
-        name: "github.com/gillesmag/hirsel_mcp",
+        name: "hirsel.ai/mcp",
         version: "0.1.0",
         description: Some("Model Context Protocol (MCP) SDK for Hirsel, spec-accurate and compatible with the official TypeScript SDK"),
         charge: ChargeV1,
