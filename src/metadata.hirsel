@@ -1,0 +1,326 @@
+pub const VERSION_FIELD: String = constants.PROTOCOL_VERSION_META_KEY
+
+pub const CLIENT_INFO: String = constants.CLIENT_INFO_META_KEY
+
+pub const CLIENT_CAPABILITIES: String = constants.CLIENT_CAPABILITIES_META_KEY
+
+pub const SERVER_INFO: String = constants.SERVER_INFO_META_KEY
+
+pub const SUBSCRIPTION_ID: String = constants.SUBSCRIPTION_ID_META_KEY
+
+pub fn named_parameter(method: String) -> Option[View[String]] in method {
+    if method == "tools/call" || method == "prompts/get" {
+        Some("name")
+    } else if method == "resources/read" {
+        Some("uri")
+    } else {
+        None
+    }
+}
+
+fn sentinel(value: String) -> bool {
+    std.string.starts_with(value, "=?base64?") && std.string.ends_with(value, "?=")
+}
+
+fn ascii_header(value: String) -> bool {
+    if std.string.trim_ascii(value) != value || sentinel(value) {
+        return false
+    }
+    for c in string.as_bytes(value) {
+        if c != 9 && (c < 32 || c > 126) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn header_value(value: String) -> String {
+    if ascii_header(value) {
+        return string.from(value)
+    }
+    let mut escaped = string.from("=?base64?")
+    std.base64.encode(mut escaped, string.as_bytes(value))
+    string.push(mut escaped, "?=")
+    take escaped
+}
+
+pub fn header_matches(raw: Bytes, expected: String) -> bool {
+    let wire = match string.from_utf8(std.http.copy_bytes(raw)) {
+        Ok(take v) => take v,
+        Error(_) => return false,
+    }
+    if !sentinel(wire) {
+        return ascii_header(wire) && wire == expected
+    }
+    let end = string.byte_len(wire) - 2
+    if end < 9 {
+        return false
+    }
+    let mut decoded: Bytes = list.new()
+    std.base64.decode(mut decoded, string.as_bytes(string.slice(wire, 9, end))) && decoded ==
+        string.as_bytes(expected)
+}
+
+pub fn media(value: String, expected: String) -> bool {
+    let mime = match std.string.split_once(value, ";") {
+        Some((kind, _)) => kind,
+        None => string.slice(value, 0, string.byte_len(value)),
+    }
+    std.http1.equal_ascii(string.as_bytes(std.string.trim_ascii(mime)), string.as_bytes(expected))
+}
+
+pub opaque type ToolDefinition: shareable + send {
+    source: String,
+    name: String,
+    description: Option[String],
+    schema: String,
+    mirrored: List[Mirror]
+}
+
+type ValueKind: key = TextValue | IntegerValue | BooleanValue
+
+type Mirror: shareable + send {
+    header: String,
+    path: List[String],
+    kind: ValueKind
+}
+
+pub fn tool_name(tool: ToolDefinition) -> View[String] in tool {
+    view tool.name
+}
+
+pub fn tool_description(tool: ToolDefinition) -> Option[View[String]] in tool {
+    match tool.description {
+        Some(text) => Some(text),
+        None => None,
+    }
+}
+
+pub fn tool_schema(tool: ToolDefinition) -> View[String] in tool {
+    view tool.schema
+}
+
+pub fn tool_source(tool: ToolDefinition) -> View[String] in tool {
+    view tool.source
+}
+
+/// A tool definition the client refused, naming the tool (when its name could
+/// be read) and the dotted path of the offending field.
+pub type Malformed: send {
+    tool: Option[String],
+    field: String
+}
+
+/// A `tools/list` page: the definitions that passed and the ones refused.
+pub type Listed: send {
+    tools: List[ToolDefinition],
+    rejected: List[Malformed]
+}
+
+fn located(at: List[String], last: String) -> String {
+    let mut out = string.from("inputSchema")
+    for part in at {
+        string.push(mut out, ".")
+        string.push(mut out, part)
+    }
+    if last != "" {
+        string.push(mut out, ".")
+        string.push(mut out, last)
+    }
+    take out
+}
+
+fn annotation(fields: rpc.Fields, raw: String, path: List[String], at: List[String],
+    mut mirrors: List[Mirror]) -> Result[(), String] {
+    let field = located(at, "x-mcp-header")
+    let Some(take suffix) = rpc.text(raw) else {
+        return Error(take field)
+    }
+    if suffix == "" || list.len(path) == 0 {
+        return Error(take field)
+    }
+    for c in string.as_bytes(suffix) {
+        if !std.http1.token(c) {
+            return Error(take field)
+        }
+    }
+    let Some(take type_name) = rpc.field_text(fields, "type") else {
+        return Error(take field)
+    }
+    let kind = if type_name == "string" {
+        TextValue
+    } else if type_name == "integer" {
+        IntegerValue
+    } else if type_name == "boolean" {
+        BooleanValue
+    } else {
+        return Error(take field)
+    }
+    let mut header = string.from("Mcp-Param-")
+    string.push(mut header, suffix)
+    for entry in mirrors {
+        if std.http1.equal_ascii(string.as_bytes(entry.header), string.as_bytes(header)) {
+            return Error(take field)
+        }
+    }
+    let mut copied: List[String] = list.with_capacity(list.len(path))
+    for key in path {
+        list.push(mut copied, string.from(key))
+    }
+    list.push(mut mirrors, Mirror(header: take header, path: take copied, kind))
+    Ok(())
+}
+
+fn scan(source: String, property_chain: bool, mut path: List[String], mut at: List[String],
+    mut mirrors: List[Mirror]) -> Result[(), String] {
+    if let Ok(take fields) = rpc.object(source) {
+        if let Some(raw) = map.get(fields, "x-mcp-header") {
+            if !property_chain {
+                return Error(located(at, "x-mcp-header"))
+            }
+            annotation(fields, raw, path, at, mut mirrors)?
+        }
+        for (key, child) in fields {
+            list.push(mut at, string.from(key))
+            if key == "properties" && property_chain {
+                if let Ok(take properties) = rpc.object(child) {
+                    for (name, node) in properties {
+                        list.push(mut path, string.from(name))
+                        list.push(mut at, string.from(name))
+                        scan(node, true, mut path, mut at, mut mirrors)?
+                        let _ = list.pop(mut at)
+                        let _ = list.pop(mut path)
+                    }
+                } else {
+                    scan(child, false, mut path, mut at, mut mirrors)?
+                }
+            } else if key != "x-mcp-header" {
+                scan(child, false, mut path, mut at, mut mirrors)?
+            }
+            let _ = list.pop(mut at)
+        }
+    } else if let Ok(take items) = rpc.array(source) {
+        for i in 0u64 .. list.len(items) {
+            let mut index = string.new()
+            string.push_u64(mut index, i)
+            list.push(mut at, take index)
+            scan(items[i], false, mut path, mut at, mut mirrors)?
+            let _ = list.pop(mut at)
+        }
+    }
+    Ok(())
+}
+
+fn refused(take name: Option[String], field: String) -> Malformed {
+    Malformed(tool: name, field: string.from(field))
+}
+
+pub fn definition(source: String) -> Result[ToolDefinition, Malformed] {
+    let Ok(take fields) = rpc.object(source) else {
+        return Error(refused(None, "definition"))
+    }
+    let Some(take name) = rpc.field_text(fields, "name") else {
+        return Error(refused(None, "name"))
+    }
+    let description = match map.get(fields, "description") {
+        Some(raw) => match rpc.text(raw) {
+            Some(take text) => Some(take text),
+            None => return Error(refused(Some(take name), "description")),
+        },
+        None => None,
+    }
+    let Some(schema) = map.get(fields, "inputSchema") else {
+        return Error(refused(Some(take name), "inputSchema"))
+    }
+    let Ok(take schema_fields) = rpc.object(schema) else {
+        return Error(refused(Some(take name), "inputSchema"))
+    }
+    let Some(take kind) = rpc.field_text(schema_fields, "type") else {
+        return Error(refused(Some(take name), "inputSchema.type"))
+    }
+    if kind != "object" {
+        return Error(refused(Some(take name), "inputSchema.type"))
+    }
+    let mut mirrored: List[Mirror] = list.new()
+    let mut path: List[String] = list.new()
+    let mut at: List[String] = list.new()
+    if let Error(take field) = scan(schema, true, mut path, mut at, mut mirrored) {
+        return Error(Malformed(tool: Some(take name), field: take field))
+    }
+    Ok(ToolDefinition(source: string.from(source), name: take name, description: take description,
+        schema: string.from(schema), mirrored: take mirrored))
+}
+
+/// Reads a `tools/list` result. A malformed definition is excluded from
+/// `tools` and reported in `rejected`; it never hides the valid ones.
+pub fn tools(result_body: String) -> Result[Listed, Malformed] {
+    let Ok(take fields) = rpc.object(result_body) else {
+        return Error(refused(None, "result"))
+    }
+    let Some(raw) = map.get(fields, "tools") else {
+        return Error(refused(None, "tools"))
+    }
+    let Ok(take rows) = rpc.array(raw) else {
+        return Error(refused(None, "tools"))
+    }
+    let mut parsed: List[ToolDefinition] = list.new()
+    let mut rejected: List[Malformed] = list.new()
+    for row in rows {
+        match definition(row) {
+            Ok(take tool) => list.push(mut parsed, take tool),
+            Error(take issue) => list.push(mut rejected, take issue),
+        }
+    }
+    Ok(Listed(tools: take parsed, rejected: take rejected))
+}
+
+fn argument(arguments: String, path: List[String], index: u64) -> Option[String] {
+    if index == list.len(path) {
+        return if arguments == "null" {
+            None
+        } else {
+            Some(string.from(arguments))
+        }
+    }
+    let Ok(take fields) = rpc.object(arguments) else {
+        return None
+    }
+    let Some(child) = map.get(fields, path[index]) else {
+        return None
+    }
+    argument(child, path, index + 1)
+}
+
+fn mirror_text(raw: String, kind: ValueKind) -> Result[String, ()] {
+    match kind {
+        TextValue => match rpc.text(raw) {
+            Some(take value) => Ok(take value),
+            None => Error(()),
+        },
+        BooleanValue => if raw == "true" || raw == "false" {
+            Ok(string.from(raw))
+        } else {
+            Error(())
+        },
+        IntegerValue => {
+            let Ok(value) = std.json.decode(raw, std.json.read_i64) else {
+                return Error(())
+            }
+            if value < -9007199254740991 || value > 9007199254740991 {
+                return Error(())
+            }
+            Ok(rpc.typed_json(value))
+        },
+    }
+}
+
+pub fn tool_headers(tool: ToolDefinition, arguments: String) -> Result[List[(String, String)], ()] {
+    let mut headers: List[(String, String)] = list.new()
+    for entry in tool.mirrored {
+        if let Some(take raw) = argument(arguments, entry.path, 0) {
+            let value = mirror_text(raw, entry.kind)?
+            list.push(mut headers, (string.from(entry.header), header_value(value)))
+        }
+    }
+    Ok(take headers)
+}

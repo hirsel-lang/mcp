@@ -1,0 +1,60 @@
+// The least step budget under which `look` finds the session
+// opened last in a table of `n` sessions.
+fn inspect_steps(clock: Clock, n: u64) -> u64 {
+    let (_to, from): (Sender[Request], Receiver[Request]) = channel.new(1)
+    let table = Table(requests: take from, clock, random: provide.random(17), limit: n,
+        lifetime_ms: 3600000)
+    let mut rows: Rows = map.new()
+    let principal: Bytes = b"principal"
+    let mut last = string.new()
+    for _ in 0u64 .. n {
+        let Some(take id) = create(table, mut rows, "2025-06-18", principal, 0) else {
+            fail("sessions law: the table refused a session under its limit")
+        }
+        last = take id
+    }
+    let mut low = 0u64
+    let mut high = 1u64
+    loop {
+        let answered = bound steps high {
+            look(rows, last, None, principal, 1)
+        }
+        match answered {
+            Ok(Live(_)) => break,
+            Ok(_) => fail("sessions law: an open session was not found"),
+            Error(_) => {
+                low = high
+                high *= 2
+            },
+        }
+    }
+    while high - low > 1 {
+        let middle = low + (high - low) / 2
+        let answered = bound steps middle {
+            look(rows, last, None, principal, 1)
+        }
+        match answered {
+            Ok(_) => {
+                high = middle
+            },
+            Error(_) => {
+                low = middle
+            },
+        }
+    }
+    high
+}
+
+/// bug: a session lookup scans every open session, so each request on a
+/// full registry costs O(sessions).
+/// oracle: the steps to find one session among 256 are those among 8, with
+/// room for a longer hash probe.
+@test
+fn session_find_cost_is_flat(clock: Clock) -> Result[(), ()] {
+    let few = inspect_steps(clock, 8)
+    let many = inspect_steps(clock, 256)
+    if many > 2 * few {
+        fail("sessions law: finding a session costs more steps as the registry fills")
+    }
+    Ok(())
+}

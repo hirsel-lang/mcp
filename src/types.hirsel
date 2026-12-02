@@ -35,8 +35,11 @@ pub type JsonRpcErrorResponse: send {
     error: JsonRpcErrorObject,
 }
 
-pub type JsonRpcMessage: send = Request(JsonRpcRequest) | Notification(JsonRpcNotification)
-    | ResultResponse(JsonRpcResultResponse) | ErrorResponse(JsonRpcErrorResponse)
+pub type JsonRpcMessage: send =
+    Request(JsonRpcRequest)
+    | Notification(JsonRpcNotification)
+    | ResultResponse(JsonRpcResultResponse)
+    | ErrorResponse(JsonRpcErrorResponse)
 
 pub type WireDecodeError: send = InvalidJson(String) | InvalidSchema(String)
 
@@ -1213,7 +1216,8 @@ pub fn annotations_from_json(v: json_value.JsonValue) -> Result[Annotations, Wir
     ))
 }
 
-pub type ResourceContents: send = TextResource(uri: String, mime_type: Option[String], text: String)
+pub type ResourceContents: send =
+    TextResource(uri: String, mime_type: Option[String], text: String)
     | BlobResource(uri: String, mime_type: Option[String], blob: String)
 
 pub fn clone_resource_contents(rc: ResourceContents) -> ResourceContents {
@@ -1275,18 +1279,20 @@ pub fn resource_contents_from_json(
     Error(InvalidSchema(string.from("ResourceContents must have text or blob")))
 }
 
-pub type ContentBlock: send = TextContent(text: String, annotations: Option[Annotations])
+pub type ContentBlock: send =
+    TextContent(text: String, annotations: Option[Annotations])
     | ImageContent(data: String, mime_type: String, annotations: Option[Annotations])
     | AudioContent(data: String, mime_type: String, annotations: Option[Annotations])
     | ResourceLinkContent(
-    uri: String,
-    name: String,
-    title: Option[String],
-    description: Option[String],
-    mime_type: Option[String],
-    size: Option[u64],
-    annotations: Option[Annotations],
-) | EmbeddedResourceContent(contents: ResourceContents, annotations: Option[Annotations])
+        uri: String,
+        name: String,
+        title: Option[String],
+        description: Option[String],
+        mime_type: Option[String],
+        size: Option[u64],
+        annotations: Option[Annotations],
+    )
+    | EmbeddedResourceContent(contents: ResourceContents, annotations: Option[Annotations])
 
 pub fn text_content(text: String) -> ContentBlock {
     TextContent(text: string.from(text), annotations: None)
@@ -2389,8 +2395,9 @@ pub fn get_prompt_result_from_json(
 // ============================================================================
 // Completions
 // ============================================================================
-pub type CompletionRef: send = PromptRef(name: String, title: Option[String]) | ResourceRef(
-    uri: String)
+pub type CompletionRef: send =
+    PromptRef(name: String, title: Option[String])
+    | ResourceRef(uri: String)
 
 pub type CompleteParams: send {
     target: CompletionRef,
@@ -2566,7 +2573,14 @@ pub fn complete_result_from_json(
 // ============================================================================
 // Logging (RFC 5424 levels)
 // ============================================================================
-pub type LoggingLevel: key + send = Debug | Info | Notice | Warning | ErrorLevel | Critical | Alert
+pub type LoggingLevel: key + send =
+    Debug
+    | Info
+    | Notice
+    | Warning
+    | ErrorLevel
+    | Critical
+    | Alert
     | Emergency
 
 pub fn logging_level_severity(level: LoggingLevel) -> u8 {
@@ -2853,8 +2867,9 @@ pub fn create_message_result_from_json(
     ))
 }
 
-pub type ElicitRequestParams: send = FormElicit(message: String, requested_schema: Map[String,
-    json_value.JsonValue]) | UrlElicit(message: String, elicitation_id: String, url: String)
+pub type ElicitRequestParams: send =
+    FormElicit(message: String, requested_schema: Map[String, json_value.JsonValue])
+    | UrlElicit(message: String, elicitation_id: String, url: String)
 
 pub fn elicit_params_to_json(p: ElicitRequestParams) -> Map[String, json_value.JsonValue] {
     let mut obj: Map[String, json_value.JsonValue] = map.new()

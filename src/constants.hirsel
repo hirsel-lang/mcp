@@ -63,19 +63,14 @@ pub const DEFAULT_LIST_MAX_PAGES: u64 = 1000
 pub type ProtocolEra: key + send = Legacy | Modern
 
 pub fn supported_protocol_versions() -> List[String] {
-    let mut vs: List[String] = list.with_capacity(5)
-    list.push(mut vs, string.from("2025-11-25"))
-    list.push(mut vs, string.from("2025-06-18"))
-    list.push(mut vs, string.from("2025-03-26"))
+    let mut vs = rpc.versions(Some(InitializeSession))
     list.push(mut vs, string.from("2024-11-05"))
     list.push(mut vs, string.from("2024-10-07"))
     take vs
 }
 
 pub fn supported_modern_protocol_versions() -> List[String] {
-    let mut vs: List[String] = list.with_capacity(1)
-    list.push(mut vs, string.from(FIRST_MODERN_PROTOCOL_VERSION))
-    take vs
+    rpc.versions(Some(PerRequest))
 }
 
 pub fn is_modern_protocol_version(version: String) -> bool {

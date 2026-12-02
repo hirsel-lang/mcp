@@ -1,0 +1,210 @@
+// Bearer-JWT admission laws (MCP Authorization 2025-06-18, RFC 6750 §3, RFC 8707, RFC 9728).
+// Every token below was signed once by `openssl dgst -sha256 -sign` over a fresh RSA-2048 key
+// and joined by Python (no JWT library). The expected answers come from the claims written here,
+// never from jwtbind's output. Header {"alg":"RS256","kid":"r1"}, signed by r1, and claims
+// iss "https://auth.example", aud "https://mcp.example/mcp", sub "alice", exp E = 1767225600,
+// except: T_BOB sub "bob"; T_EXPIRED exp E − 3600; T_OTHER_AUD aud "https://other.example/mcp";
+// T_OTHER_ISS iss "https://other-auth.example"; T_UNKNOWN_KID kid "r2", signed by a second key
+// that JWKS does not hold. JWKS holds r1's public key only.
+const T_ALICE: String =
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZSIsImF1ZCI6Imh0dHBzOi8vbWNwLmV4YW1wbGUvbWNwIiwic3ViIjoiYWxpY2UiLCJleHAiOjE3NjcyMjU2MDB9.POwrs0-0EQg0zDVxwkgpgIda2z6o7-10atAt11CdGRU-O7N0Te2U9mYBgMj8fLCoNruLF3xObMBnSmnag7-vVKoLhySB7PRgauzuzsPNm17moZemj3k0LGxnBuH_-iweeqmwvuToXdjYBZiBO_HNn5_WehKPBM6cEUhFpAIkOyaFpFpJLo6KJq5PnNMMYEbCJP_CMRcF34lWx1rHJZgcVh_AHuAwPIpLqffjeU496pAu9qsWFuu9or016kCBik9gXvhRTp1QTAgrIo1ITLM3UBoj4NfoGxIWA8r8FLy56HVOrfVovsUZWkISulh45Bl_HHl1WRHoYRx3ita4VM5zOw"
+
+const T_BOB: String =
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZSIsImF1ZCI6Imh0dHBzOi8vbWNwLmV4YW1wbGUvbWNwIiwic3ViIjoiYm9iIiwiZXhwIjoxNzY3MjI1NjAwfQ.aTxrQOJmCi1pRF8HfVeTA314XAM1S0rb-b3pxwmPQcoCkbTg-IWuxvi5LQrzdcxqpFDon0uPEoEusTrF0leyiLSsytjzvctXFIkCb4lmFynk_ItWpUrdpsIwCWlblV3NT2mkIpQV5mamSVZenNmqwHm_8G1idMd-o9KLy8i8nUjW8unVBwbcEHqFRZJrf2R5iFHvWtoSWWJ20u7sF5KuGqSZn1FNLLd1amUHTZEnYbV5qgI43Vpxp7VJhkFXyh0famQ4kxyfpOO6_bY-WpRA2VViKMF8HgWAvs-23wX1hfXz-1g55MUr5gBs3Onq70s2zKl-vS_b0XDVx9xlIcbfXw"
+
+const T_EXPIRED: String =
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZSIsImF1ZCI6Imh0dHBzOi8vbWNwLmV4YW1wbGUvbWNwIiwic3ViIjoiYWxpY2UiLCJleHAiOjE3NjcyMjIwMDB9.oa0FfJ70A5cfVHY0klSJq9g7TZgrkCsxDacqDE_UIN_FHnQchZHRri3dp_kc8zo7eXaO3oHW2xqqJOjyvrnVUuW4j1a0XlHzJg_RzfQSPOSICo8r3pCOHlnL1qKJqm4WHzGN__KfT1fsRjLUmf81dFOSxWTW4hMT4DMg1sXjia165PV6QBC-tnamWsOihlx89BT7ImNet4DUlI6AMJsTl8U_ZVWX6OuvA8Pe8p_r8BsmO-BP1HNhorG8nRI2khmwRaXqrAjyxMg8DnlNbX5Gd-_2zpMBSd5Ej1vjIufPohnOMUcX-U1pcqDNPmuBos9418IuP7nqUUVW5YH2GB3u-Q"
+
+const T_OTHER_AUD: String =
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZSIsImF1ZCI6Imh0dHBzOi8vb3RoZXIuZXhhbXBsZS9tY3AiLCJzdWIiOiJhbGljZSIsImV4cCI6MTc2NzIyNTYwMH0.h7pqfnVwfjuSHNyx5tU0X324KICjwVrZUdhSaovF6eDE7_21e80R5vRn6AEbxdTEfWi-GqxiK4VdqOXyWXzKYXguUEG4NtlRbou4K2LQtC0_GxIx64ELL0HhzlkWORrxGSdCkuIEPQhTT5276NuHZDGGdbrYci3JlkAh9FnwR-jaCz6DLVQcYjqa9kxrMAE2PSWKE51N4bzn2R1nKtGIHOAXVwB8vygBwz02G891mhFXXi4nIQHwfS8YEnZKCKRj418qsnP8T65t99bwkszbNBWiU7RU7A5mB4dUqKgkmfQl2iyExAg54UD1JEcRU5kJYxUwjzzMyAUvvNVxiP-oWQ"
+
+const T_OTHER_ISS: String =
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwczovL290aGVyLWF1dGguZXhhbXBsZSIsImF1ZCI6Imh0dHBzOi8vbWNwLmV4YW1wbGUvbWNwIiwic3ViIjoiYWxpY2UiLCJleHAiOjE3NjcyMjU2MDB9.kK1nor_Xy1FmBMIBZ-xfbb4PptwiG8H86ZIWKLkfc7JmekejHG_fIobsmw4uJxJE26vGJ1DZUyTFFMqvm9imkqg_IRmCY-LJ9o4r5TZgSTKytoYTZPT2ZHYXYeYeMVNX3WJne68dK9LiwKrPi2qfB9ta7QTxAcCQyFvzu5LAB93hGEHMuJEovs282muaYgz73YAYLXhsKp7mDricowUTb03_YAg6MQRmoCESDzWdoDVuJGKnmUwJZ8w6J_PTm7F7lKJaQbtCvhZAvKIaJpRz1TW3IgzyPjD47so8bV8f-x4nAQj-ekBYiUkElXV6elailh_ezJczvMq7S2tYAOu1Bg"
+
+const T_UNKNOWN_KID: String =
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6InIyIn0.eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZSIsImF1ZCI6Imh0dHBzOi8vbWNwLmV4YW1wbGUvbWNwIiwic3ViIjoiYWxpY2UiLCJleHAiOjE3NjcyMjU2MDB9.N0BScgKlZtTx6REG_5N0B3vawv2Hw4WGogkjvNueQhuP8zLU_fcPTNhg7-SUnOyTmslxtprBpKGatkruVG6m1Re6jHDQMnlLMaj8Q3FJb8YP-mYZCU-Y_c93O2oWj4g1GKK7ijTJTCsHOSbLJ5R0jMurj6YADdjX0Zf8oOYqBByyceQ6lJfAk6npUcSqPPOVpQSfSlcsYeByJaaCc6Gu3Sj3coOUTIPtotpvlB5cFYAfP4ekE2w4tykZWzsJc5m0M9u_t9NDDyUAGuyoZ0uSznCHd7r5f9SLiacjkG5j1yez4IIeO4mPTl3QRUKkFjsZvjMFg7Me-Y3R9c8PjPgJog"
+
+const JWKS: String =
+    "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"r1\",\"use\":\"sig\",\"alg\":\"RS256\",\"n\":\"wkoIymU0o34LzNxQqZoakrjbaz3rau-NC27Nm4jZFz8aHpmGrNNYI93kxyDfAI_YNXnYinT7E1LAF_tgN8QzGr7iCZjplShaypA3GEr5j5UIzxx0ShM8njut47DcSiv1fTDzvvSTSSSPt7wSK2zuRQBU0jxcPyPTWADAcgNNUssOkvl4DQ_jfgAs4qYcGvHLuddoXuD_QEzYkOJrAoO5mBh42oKATopnRyu80YKKSivjGq43_i0UXW-YHA6AYMVv6CxXDxP7y75AgitUici12TK4DO3-ryDWrTYvGqA3kDNIe_6z8A-e2kwTPRddgJXJzdlKnti5NyV1mSQcn1B-Pw\",\"e\":\"AQAB\"}]}"
+
+const BEARER_ISS: String = "https://auth.example"
+
+const BEARER_AUD: String = "https://mcp.example/mcp"
+
+// RFC 9728 §3.1: the well-known path followed by the resource's path "/mcp".
+const METADATA_PATH: String = "/.well-known/oauth-protected-resource/mcp"
+
+const CHALLENGE: String =
+    "Bearer resource_metadata=\"https://mcp.example/.well-known/oauth-protected-resource/mcp\""
+
+// A second before E: T_ALICE and T_BOB are unexpired and within jwtbind's default max_life.
+const BEFORE_E_MS: u64 = 1767225599000u64
+
+const WHOAMI: String =
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"whoami\",\"arguments\":{\"location\":\"here\"}}}"
+
+fn seat(caller: store.Caller, _app: ()) -> Option[store.Caller] {
+    Some(clone(caller))
+}
+
+// The seated caller as "<issuer byte>:<subject>".
+fn whoami(_arguments: WeatherInput, caller: server.Caller[store.Caller]) -> server.ToolReply {
+    let seated = server.context(caller)
+    let mut text = string.new()
+    string.push_u64(mut text, int.widen(seated.issuer))
+    string.push(mut text, ":")
+    string.push(mut text, result.unwrap(string.from_utf8(clone(seated.subject))))
+    Value(take text)
+}
+
+fn whoami_tools() -> List[server.Tool[store.Caller]] {
+    let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
+    let mut tools: List[server.Tool[store.Caller]] = list.new()
+    list.push(mut tools, result.unwrap(server.tool("whoami", "The seated caller", take format,
+        list.new(), Immediate(whoami))))
+    take tools
+}
+
+fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant)) waits {
+    let (take live, take grant) = take job
+    let LiveServer(listener: take listener, clock, tasks, registry: take registry,
+        stop: take stop) = take live
+    let mut listeners: List[Listener] = list.new()
+    list.push(mut listeners, take listener)
+    let mut state = server.Server(identity: rpc.Identity(name: "ExampleServer", version: "1.0.0"),
+        origins: list.new(), resources: list.new(), event_max: 4096, producer_bytes: 65536,
+        producer_steps: 1000000, challenge: string.from("Bearer"))
+    let source = result.unwrap(server.fixed(SIM_MEMORY, SIM_MEMORY, whoami_tools))
+    let mut routes: std.router.Builder[server.Endpoint[server.Bearer[(), store.Caller],
+        store.Caller]] = std.router.builder()
+    result.unwrap(server.mount_bearer(mut routes, mut state, grant, 8192, 262144, server.handle,
+        server.protected_resource))
+    result.unwrap(server.serve(take listeners, clock, tasks, discard_diagnostics(), live_config(),
+        result.unwrap(std.router.build(take routes)), take state, take source, take registry, 4096,
+        fn() -> server.Bearer[(), store.Caller] {
+        server.Bearer(grant: jwtbind.share_public(grant), app: (), admit: seat)
+    }, server.bearer, Some(take stop)))
+}
+
+fn bearer_of(token: String) -> Option[String] {
+    let mut value = string.from("Bearer ")
+    string.push(mut value, token)
+    Some(take value)
+}
+
+// The text of an immediate tools/call reply.
+fn tool_text(reply: WireReply) -> String {
+    if reply.status != 200 || reply.media != Some("application/json") {
+        fail("tools/call did not return a JSON HTTP 200")
+    }
+    let Reply(_, take value) = result.unwrap(rpc.incoming(reply.body)) else {
+        fail("tools/call did not return a JSON-RPC result")
+    }
+    let fields = result.unwrap(rpc.object(value))
+    let Some(raw) = map.get(fields, "content") else {
+        fail("tools/call omitted content")
+    }
+    let format: std.json.Format[List[Map[String, String]]] = result.unwrap(std.json.interop())
+    let items = result.unwrap(std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(
+        raw)), 4096))
+    if list.len(items) != 1 {
+        fail("tools/call returned other than one content item")
+    }
+    let Some(text) = map.get(items[0], "text") else {
+        fail("the content item has no text")
+    }
+    string.from(text)
+}
+
+fn refused_with_challenge(reply: WireReply) -> bool {
+    reply.status == 401 && reply.challenge == Some(CHALLENGE)
+}
+
+@test
+fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+    let (seed_clock, take hand) = provide.clock(0u64, BEFORE_E_MS)
+    let issuer = jwtbind.issuer_defaults(string.from(BEARER_ISS), string.from(BEARER_AUD), 9u8,
+        std.jwt.allow(Rs256))
+    let verifier = match jwtbind.static_verifier(take issuer, JWKS, seed_clock) {
+        Ok(take v) => take v,
+        Error(_) => fail("the RS256 issuer was refused"),
+    }
+    let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
+    let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
+    let mut authority = string.from("127.0.0.1:")
+    string.push_u64(mut authority, int.widen(address.port))
+    let mut peer = WirePeer(net: n, clock: c, address, authority: take authority, target: "/mcp",
+        authorization: bearer_of(T_ALICE), deadline: end)
+    let (take registry, owner) = result.unwrap(sessions.start(tasks, c, provide.random(17), 2,
+        60000))
+    let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let live = LiveServer(listener: take listener, clock: c, tasks, registry: take registry,
+        stop: take stopping)
+    let running = task.spawn(tasks, bytes 16777216, (take live, jwtbind.public_grant(verifier)),
+        serve_bearer)
+    let version = Some("2025-06-18")
+    // A valid token opens a session and its caller, issuer 9 and sub "alice", is seated.
+    let session = Some(open_weather_session(peer, LEGACY_INITIALIZE, "2025-06-18"))
+    if wire_request(peer, "POST", LEGACY_INITIALIZED, version, session, false).status != 202 {
+        fail("alice's session did not become ready")
+    }
+    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "9:alice" {
+        fail("alice's token did not seat alice")
+    }
+    // Each refused token, and none at all, gets 401 with the RFC 9728 challenge.
+    for token in[T_EXPIRED, T_OTHER_AUD, T_OTHER_ISS, T_UNKNOWN_KID] {
+        peer.authorization = bearer_of(token)
+        if !refused_with_challenge(wire_request(peer, "POST", WHOAMI, version, session, false)) {
+            fail("a refused token did not get 401 with the resource_metadata challenge")
+        }
+    }
+    peer.authorization = None
+    if !refused_with_challenge(wire_request(peer, "POST", WHOAMI, version, session, false)) {
+        fail("a missing token did not get 401 with the resource_metadata challenge")
+    }
+    // Bob's valid token cannot use or end alice's session; on his own he is bob.
+    peer.authorization = bearer_of(T_BOB)
+    if wire_request(peer, "POST", WHOAMI, version, session, false).status != 404 {
+        fail("bob's token used alice's session")
+    }
+    if wire_request(peer, "DELETE", "", version, session, false).status != 404 {
+        fail("bob's token ended alice's session")
+    }
+    let bob_session = Some(open_weather_session(peer, LEGACY_INITIALIZE, "2025-06-18"))
+    if wire_request(peer, "POST", LEGACY_INITIALIZED, version, bob_session, false).status != 202 {
+        fail("bob's session did not become ready")
+    }
+    if tool_text(wire_request(peer, "POST", WHOAMI, version, bob_session, false)) != "9:bob" {
+        fail("bob's token did not seat bob")
+    }
+    peer.authorization = bearer_of(T_ALICE)
+    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "9:alice" {
+        fail("alice lost her session to bob's requests")
+    }
+    // RFC 9728 §2-§3: the document at the derived well-known path, unauthenticated, names the
+    // resource exactly as the tokens' aud and the issuer as its authorization server.
+    peer.authorization = None
+    peer.target = METADATA_PATH
+    let document = wire_request(peer, "GET", "", None, None, false)
+    if document.status != 200 || document.media != Some("application/json") {
+        fail("the protected resource metadata was not a JSON HTTP 200")
+    }
+    let fields = result.unwrap(rpc.object(document.body))
+    if rpc.field_text(fields, "resource") != Some(BEARER_AUD) {
+        fail("the metadata resource is not the token audience")
+    }
+    let Some(raw) = map.get(fields, "authorization_servers") else {
+        fail("the metadata omitted authorization_servers")
+    }
+    let format: std.json.Format[List[String]] = result.unwrap(std.json.interop())
+    let servers = result.unwrap(std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(
+        raw)), 4096))
+    if list.len(servers) != 1 || servers[0] != BEARER_ISS {
+        fail("the metadata authorization server is not the issuer")
+    }
+    result.unwrap(channel.send(stop, end))
+    result.unwrap(task.join(take running))
+    result.unwrap(task.join(take owner))
+    let _ = take hand
+    Ok(())
+}

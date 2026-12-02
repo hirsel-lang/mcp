@@ -213,10 +213,10 @@ fn list_remove_string(mut xs: List[String], target: String) {
 // ============================================================================
 pub fn register_tool(
     mut srv: McpServer,
-    take tool: types.Tool,
+    take definition: types.Tool,
     take handler: ToolHandler,
 ) -> Result[(), String] {
-    let name = string.from(tool.name)
+    let name = string.from(definition.name)
     if map.contains(srv.tools, name) {
         let mut msg = string.from("Tool ")
         string.push(mut msg, name)
@@ -228,7 +228,7 @@ pub fn register_tool(
     map.insert(
         mut srv.tools,
         take name,
-        RegisteredTool(tool: take tool, enabled: true, handler: take handler),
+        RegisteredTool(tool: take definition, enabled: true, handler: take handler),
     )
     Ok(())
 }

@@ -1,0 +1,1137 @@
+pub opaque type Tool[Ctx: send]: send {
+    name: String,
+    description: String,
+    schema_document: String,
+    decode: own[send] fn(String) -> Result[Prepared[Ctx], std.json.TypedError]
+}
+
+pub type Handler[A: codec + send, Ctx: send]: send =
+    Streamed(fn(A, mut Call, Clock, Caller[Ctx]) -> Step waits)
+    | Immediate(fn(A, Caller[Ctx]) -> ToolReply waits)
+
+type Prepared[Ctx: send]: send =
+    StreamedCall(own[send] fn(mut Call, Clock, Caller[Ctx]) -> Step waits)
+    | ImmediateCall(own[send] fn(Caller[Ctx]) -> ToolReply waits)
+
+/// A tool with no progress events can reply with JSON and set request refusals
+/// before committing the HTTP response headers.
+pub type ToolReply: send = Value(String) | Failed(String) | Refused(String)
+
+pub type SchemaError = Encode(std.json.SchemaWriteError) | Shape
+
+/// Uses one format to advertise the tool's input schema and decode calls.
+pub fn tool[A: codec + send, Ctx: send](name: String, description: String,
+    take format: std.json.Format[A], annotations: List[(String, String)], take handler: Handler[A,
+    Ctx]) -> Result[Tool[Ctx], SchemaError] {
+    let mut document: Bytes = list.new()
+    if let Error(take issue) = std.json.schema(mut document, format, annotations) {
+        return Error(Encode(take issue))
+    }
+    let text = result.unwrap(string.from_utf8(take document))
+    let fields = result.unwrap(rpc.object(text))
+    let Some(take kind) = rpc.field_text(fields, "type") else {
+        return Error(Shape)
+    }
+    if kind != "object" {
+        return Error(Shape)
+    }
+    let decode: own[send] fn(String) -> Result[Prepared[Ctx], std.json.TypedError] = fn(
+        raw: String) -> Result[Prepared[Ctx], std.json.TypedError] {
+        let arguments = std.json.from_string_in_scope(format, raw)?
+        match handler {
+            Streamed(step) => Ok(StreamedCall(fn(mut call: Call, clock: Clock, caller: Caller[
+                Ctx]) -> Step waits {
+                step(arguments, mut call, clock, caller)
+            })),
+            Immediate(run) => Ok(ImmediateCall(fn(caller: Caller[Ctx]) -> ToolReply waits {
+                run(arguments, caller)
+            })),
+        }
+    }
+    Ok(Tool(name: string.from(name), description: string.from(description),
+        schema_document: take text, decode: take decode))
+}
+
+pub type Call: send {
+    scratch: Bytes
+}
+
+pub type Step: send = Progress(u64, Option[u64], Option[String]) | Text(String) | ToolError(String)
+
+pub type Resource: codec + shareable + send {
+    uri: String,
+    name: String,
+    mimeType: String
+}
+
+pub type TextResourceHandler: shareable + send {
+    info: Resource,
+    read: fn() -> Result[String, String] waits
+}
+
+/// A dynamic catalog: `load` builds the tools from the file at `path` below `directory`.
+pub type Watched[Ctx: send]: shareable + send {
+    directory: Dir,
+    path: String,
+    /// How often a `subscriptions/listen` stream asks the catalog for a change.
+    poll_ms: u64,
+    load: fn(Dir, String) -> List[Tool[Ctx]] waits
+}
+
+type ToolSource[Ctx: send]: send = Fixed(Snapshot[Ctx]) | Dynamic(Watched[Ctx])
+
+pub opaque type Catalog[Ctx: send]: send {
+    source: ToolSource[Ctx],
+    /// The memory for one snapshot's tools and listing.
+    catalog_bytes: u64,
+    /// The memory for decoding one call's arguments.
+    arguments_bytes: u64
+}
+
+pub type Server: shareable + send {
+    identity: rpc.Identity,
+    origins: List[String],
+    resources: List[TextResourceHandler],
+    event_max: u64,
+    producer_bytes: u64,
+    producer_steps: u64,
+    /// The `WWW-Authenticate` value of every 401: `Bearer`, or the one `mount_bearer` sets.
+    challenge: String
+}
+
+/// A verifier's answer for an admitted request: the caller's identity, which binds every session
+/// it opens, and the context its tools receive.
+pub type Admitted[Ctx: send]: send {
+    principal: Bytes,
+    value: Ctx
+}
+
+pub opaque type Caller[Ctx: send]: send {
+    value: Ctx
+}
+
+pub fn context[Ctx: send](caller: Caller[Ctx]) -> View[Ctx] in caller {
+    view caller.value
+}
+
+pub opaque type Endpoint[App: send, Ctx: send]: send {
+    state: Arc[Server],
+    sessions: sessions.Registry,
+    tools: Tools[Ctx],
+    handoff: Sender[Invocation[Ctx]],
+    app: App,
+    verify: fn(Option[String], App) -> Option[Admitted[Ctx]] waits
+}
+
+/// The server's one tool catalog, from `catalog`. `tools/call`, `tools/list` and every
+/// `subscriptions/listen` stream of every connection read it.
+pub opaque type Tools[Ctx: send]: send {
+    owner: Sender[Ask[Ctx]],
+    poll_ms: Option[u64]
+}
+
+type Ask[Ctx: send]: send =
+    Decode(String, String, Sender[Lookup[Ctx]])
+    | Listing(Sender[Option[String]])
+    | Generation(Sender[u64])
+
+// What `tools/call` finds for a tool name. `Unloaded` means the catalog exceeded its budget.
+// `Stopped` means the catalog task has ended.
+type Lookup[Ctx: send]: send =
+    Found(Prepared[Ctx])
+    | Invalid(String)
+    | Unknown
+    | ArgumentsOverBudget
+    | Unloaded
+    | Stopped
+
+type Snapshot[Ctx: send]: send {
+    tools: List[Tool[Ctx]],
+    listing: String
+}
+
+type Shelf[Ctx: send]: send {
+    snapshot: Option[Snapshot[Ctx]],
+    loaded: bool,
+    stamp: Option[(u64, i64, u64)],
+    generation: u64
+}
+
+/// Builds the fixed tools and their listing once before starting the server.
+pub fn fixed[Ctx: send](catalog_bytes: u64, arguments_bytes: u64, load: scoped[view] fn() -> List[
+    Tool[Ctx]] waits) -> Result[Catalog[Ctx], Capacity] waits {
+    let built = bound bytes catalog_bytes {
+        snapshot(load())
+    }?
+    Ok(Catalog(source: Fixed(take built), catalog_bytes, arguments_bytes))
+}
+
+pub fn dynamic[Ctx: send](take source: Watched[Ctx], catalog_bytes: u64, arguments_bytes: u64) ->
+    Catalog[Ctx] {
+    Catalog(source: Dynamic(take source), catalog_bytes, arguments_bytes)
+}
+
+/// Starts the server's one tool catalog. Dynamic tools are loaded on the first read and
+/// reloaded when the tool file changes. Keep the task alive while serving.
+pub fn catalog[Ctx: send](tasks: Tasks, take config: Catalog[Ctx]) -> Result[(Tools[Ctx], Task[()]),
+    Capacity] {
+    let poll_ms = if let Dynamic(source) = view config.source {
+        Some(order.max(source.poll_ms, 1))
+    } else {
+        None
+    }
+    let task_bytes = 65536 + config.catalog_bytes + config.arguments_bytes
+    let (to, from): (Sender[Ask[Ctx]], Receiver[Ask[Ctx]]) = channel.new(16)
+    match task.try_spawn(tasks, bytes task_bytes, (take from, take config), keep) {
+        Ok(take owner) => Ok((Tools(owner: take to, poll_ms), take owner)),
+        Error((e, _)) => Error(e),
+    }
+}
+
+fn snapshot[Ctx: send](take tools: List[Tool[Ctx]]) -> Snapshot[Ctx] {
+    let listing = tools_json(tools)
+    Snapshot(tools: take tools, listing: take listing)
+}
+
+fn loaded_snapshot[Ctx: send](take built: Result[Snapshot[Ctx], Capacity]) -> Option[Snapshot[
+    Ctx]] {
+    match take built {
+        Ok(take saved) => Some(take saved),
+        Error(_) => None,
+    }
+}
+
+// Reloads the catalog when the tool file's stat differs from the last load's.
+fn refresh[Ctx: send](mut shelf: Shelf[Ctx], source: Watched[Ctx], catalog_bytes: u64) waits {
+    let seen = match std.dir.stat(source.directory, source.path) {
+        Ok(stat) => Some((stat.size, stat.modified_ns, stat.inode)),
+        Error(_) => None,
+    }
+    if shelf.loaded && seen == shelf.stamp {
+        return
+    }
+    shelf.loaded = true
+    shelf.stamp = seen
+    let old = replace(mut shelf.snapshot, None)
+    let previous = match take old {
+        Some(take saved) => {
+            let Snapshot(tools: _, listing: take listing) = take saved
+            Some(take listing)
+        },
+        None => None,
+    }
+    let load = source.load
+    let built = bound bytes catalog_bytes {
+        snapshot(load(source.directory, source.path))
+    }
+    shelf.snapshot = loaded_snapshot(take built)
+    let changed = match shelf.snapshot {
+        Some(next) => match previous {
+            Some(text) => text != next.listing,
+            None => true,
+        },
+        None => previous != None,
+    }
+    if changed {
+        shelf.generation += 1
+    }
+}
+
+fn lookup[Ctx: send](shelf: Shelf[Ctx], name: String, arguments: String, arguments_bytes: u64) ->
+    Lookup[Ctx] {
+    let Some(saved) = view shelf.snapshot else {
+        return Unloaded
+    }
+    let Some(at) = position(saved.tools, name) else {
+        return Unknown
+    }
+    let decode = view saved.tools[at].decode
+    let answered = bound bytes arguments_bytes {
+        lookup_of(decode(arguments))
+    }
+    match take answered {
+        Ok(take found) => take found,
+        Error(_) => ArgumentsOverBudget,
+    }
+}
+
+fn lookup_of[Ctx: send](take result: Result[Prepared[Ctx], std.json.TypedError]) -> Lookup[Ctx] {
+    match take result {
+        Ok(take prepared) => Found(take prepared),
+        Error(issue) => Invalid(argument_message(issue)),
+    }
+}
+
+fn keep[Ctx: send](take job: (Receiver[Ask[Ctx]], Catalog[Ctx])) waits {
+    let (take asks, take config) = take job
+    let Catalog(source: take source, catalog_bytes, arguments_bytes) = take config
+    let mut held: Shelf[Ctx] = Shelf(snapshot: None, loaded: false, stamp: None, generation: 0)
+    let watched = match take source {
+        Fixed(take saved) => {
+            held.snapshot = Some(take saved)
+            None
+        },
+        Dynamic(take watched) => Some(take watched),
+    }
+    while let Ok(take ask) = channel.receive(asks) {
+        if let Some(file) = view watched {
+            refresh(mut held, file, catalog_bytes)
+        }
+        match take ask {
+            Decode(take name, take arguments, take reply) => {
+                let _ = channel.try_send(reply, lookup(held, name, arguments, arguments_bytes))
+            },
+            Listing(take reply) => {
+                let listing = match held.snapshot {
+                    Some(saved) => Some(string.from(saved.listing)),
+                    None => None,
+                }
+                let _ = channel.try_send(reply, take listing)
+            },
+            Generation(take reply) => {
+                let _ = channel.try_send(reply, held.generation)
+            },
+        }
+    }
+}
+
+fn ask_decode[Ctx: send](owner: Sender[Ask[Ctx]], name: String, arguments: String) -> Lookup[
+    Ctx] waits {
+    let (to, from): (Sender[Lookup[Ctx]], Receiver[Lookup[Ctx]]) = channel.new(1)
+    if let Error(_) = channel.send(owner, Decode(string.from(name), string.from(arguments),
+        take to)) {
+        return Stopped
+    }
+    match channel.receive(from) {
+        Ok(take found) => take found,
+        Error(_) => Stopped,
+    }
+}
+
+// The catalog's tool listing: None when it exceeds its budget, Err when the task has ended.
+fn ask_listing[Ctx: send](owner: Sender[Ask[Ctx]]) -> Result[Option[String], ()] waits {
+    let (to, from): (Sender[Option[String]], Receiver[Option[String]]) = channel.new(1)
+    if let Error(_) = channel.send(owner, Listing(take to)) {
+        return Error(())
+    }
+    match channel.receive(from) {
+        Ok(take listing) => Ok(take listing),
+        Error(_) => Error(()),
+    }
+}
+
+fn ask_generation[Ctx: send](owner: Sender[Ask[Ctx]]) -> Option[u64] waits {
+    let (to, from): (Sender[u64], Receiver[u64]) = channel.new(1)
+    if let Error(_) = channel.send(owner, Generation(take to)) {
+        return None
+    }
+    match channel.receive(from) {
+        Ok(generation) => Some(generation),
+        Error(_) => None,
+    }
+}
+
+fn position[Ctx: send](tools: List[Tool[Ctx]], name: String) -> Option[u64] {
+    let mut at = 0u64
+    for entry in tools {
+        if entry.name == name {
+            return Some(at)
+        }
+        at += 1
+    }
+    None
+}
+
+pub fn connection[App: send, Ctx: send](state: Arc[Server], registry: sessions.Registry,
+    tools: Tools[Ctx], take app: App, verify: fn(Option[String], App) -> Option[Admitted[
+    Ctx]] waits) -> std.http.ConnectionPlan[Endpoint[App, Ctx], Receiver[Invocation[Ctx]]] {
+    let (to, from): (Sender[Invocation[Ctx]], Receiver[Invocation[Ctx]]) = channel.new(1)
+    let endpoint = Endpoint(state: arc.share(state), sessions: sessions.handle(registry),
+        tools: Tools(owner: channel.sender(tools.owner), poll_ms: tools.poll_ms), handoff: take to,
+        app: take app, verify)
+    std.http.ConnectionPlan(state: take endpoint, retire: Some(take from))
+}
+
+pub fn promote[Ctx: send](handoff: Option[Receiver[Invocation[Ctx]]]) -> Option[Invocation[Ctx]] {
+    let Some(from) = view handoff else {
+        return None
+    }
+    match channel.try_receive(from) {
+        Ok(take invocation) => Some(take invocation),
+        Error(_) => None,
+    }
+}
+
+pub fn serve[App: send, Ctx: send](take listeners: List[Listener], clock: Clock, tasks: Tasks,
+    err: Stderr, take cfg: std.http.Config, take routes: std.router.Router[Endpoint[App, Ctx]],
+    take state: Server, take source: Catalog[Ctx], take registry: sessions.Registry,
+    connection_bytes: u64, make_app: scoped[view] fn() -> App, verify: fn(Option[String], App) ->
+    Option[Admitted[Ctx]] waits, take stop: Option[Receiver[u64]]) -> Result[(),
+    std.http.ServeError] waits {
+    let (take tools, _owner) = match catalog(tasks, take source) {
+        Ok(take started) => take started,
+        Error(e) => return Error(Capacity(e)),
+    }
+    let shared = arc.new(take state)
+    let make: scoped[view] fn() -> std.http.ConnectionPlan[Endpoint[App, Ctx], Receiver[Invocation[
+        Ctx]]] = fn() -> std.http.ConnectionPlan[Endpoint[App, Ctx], Receiver[Invocation[Ctx]]] {
+        connection(shared, registry, tools, make_app(), verify)
+    }
+    let promotion: std.http.PromotionConfig[Endpoint[App, Ctx], Invocation[Ctx], Receiver[
+        Invocation[Ctx]], ()] = std.http.PromotionConfig(lifecycle: std.http.promotion_defaults(
+        connection_bytes), make_state: make, make_stream: promote, drive: drive, retired: None,
+        make_session: None)
+    std.http.serve_with_promotion_context(take listeners, clock, tasks, err, take cfg, take routes,
+        promotion, take stop)
+}
+
+type ResourceText: codec {
+    uri: String,
+    mimeType: String,
+    text: String
+}
+
+fn ok_headers(req: std.http.Request, state: Server) -> bool {
+    if std.http.field(req, b"origin") == None {
+        return true
+    }
+    for candidate in state.origins {
+        if std.http.origin_matches(req, candidate) {
+            return true
+        }
+    }
+    false
+}
+
+fn request_media(req: std.http.Request, name: Bytes, expected: String) -> bool {
+    let Some(value) = std.http.field(req, name) else {
+        return false
+    }
+    if let Some(_) = std.http.field_at(req, name, 1) {
+        return false
+    }
+    let Ok(take field) = string.from_utf8(std.http.copy_bytes(value)) else {
+        return false
+    }
+    metadata.media(field, expected)
+}
+
+fn media_accepted(req: std.http.Request, expected: String) -> bool {
+    let mut index = 0u64
+    while let Some(raw) = std.http.field_at(req, b"accept", index) {
+        if let Ok(take field) = string.from_utf8(std.http.copy_bytes(raw)) {
+            let mut at = 0u64
+            while let Some((part, next)) = std.string.next_split(field, at, ",") {
+                if metadata.media(part, expected) {
+                    return true
+                }
+                at = next
+            }
+        }
+        index += 1
+    }
+    false
+}
+
+fn field_equal(req: std.http.Request, field: Bytes, expected: String, encoded: bool) -> bool {
+    let Some(actual) = std.http.field(req, field) else {
+        return false
+    }
+    if let Some(_) = std.http.field_at(req, field, 1) {
+        return false
+    }
+    if encoded {
+        metadata.header_matches(actual, expected)
+    } else {
+        actual == string.as_bytes(expected)
+    }
+}
+
+fn response(status: u16, take text: String) -> Result[std.http.Outcome, std.http.HandlerError] {
+    let mut reply = std.http.response(status, string.into_bytes(take text), false)?
+    std.http.content_type(mut reply, ApplicationJson)?
+    Ok(Reply(take reply))
+}
+
+fn failure(status: u16, id: rpc.Id, code: i64, message: String) -> Result[std.http.Outcome,
+    std.http.HandlerError] {
+    response(status, rpc.encode_fault(rpc.fault(rpc.id_value(id_json(id)), code, message)))
+}
+
+fn id_json(id: rpc.Id) -> String {
+    let mut encoded = string.new()
+    std.json.write(mut encoded, false, fn(w, mut w_out) {
+        rpc.write_id(w, mut w_out, id)
+    })
+    take encoded
+}
+
+const SUPPORTED_VERSIONS: String = rpc.typed_json(rpc.versions(Some(PerRequest)))
+
+fn metadata_check(req: std.http.Request, id: rpc.Id, method: String, params: rpc.Fields) -> Result[
+    (), rpc.Fault] {
+    let mismatch = scoped fn() -> rpc.Fault {
+        rpc.fault(rpc.id_value(id_json(id)), -32020, "Missing or mismatched MCP request header")
+    }
+    let Some(raw) = map.get(params, "_meta") else {
+        return Error(mismatch())
+    }
+    let Ok(take info) = rpc.object(raw) else {
+        return Error(mismatch())
+    }
+    let Some(take revision) = rpc.field_text(info, metadata.VERSION_FIELD) else {
+        return Error(mismatch())
+    }
+    if !field_equal(req, b"mcp-protocol-version", revision, false) || !field_equal(req,
+        b"mcp-method", method, false) {
+        return Error(mismatch())
+    }
+    if !rpc.supports(PerRequest, revision) {
+        let mut fault = rpc.fault(rpc.id_value(id_json(id)), -32022, "Unsupported protocol version")
+        let mut data: rpc.Fields = map.new()
+        rpc.put(mut data, "requested", rpc.typed_json(revision))
+        rpc.put(mut data, "supported", string.from(SUPPORTED_VERSIONS))
+        fault.data = Some(rpc.encode_object(data))
+        return Error(take fault)
+    }
+    if let Some(key) = metadata.named_parameter(method) {
+        let Some(take name) = rpc.field_text(params, key) else {
+            return Error(mismatch())
+        }
+        if !field_equal(req, b"mcp-name", name, true) {
+            return Error(mismatch())
+        }
+    }
+    let Some(caps) = map.get(info, metadata.CLIENT_CAPABILITIES) else {
+        return Error(rpc.fault(rpc.id_value(id_json(id)), -32602, "Missing client capabilities"))
+    }
+    if let Error(_) = rpc.object(caps) {
+        return Error(rpc.fault(rpc.id_value(id_json(id)), -32602, "Invalid client capabilities"))
+    }
+    Ok(())
+}
+
+fn server_info(state: Server) -> String {
+    let mut fields: rpc.Fields = map.new()
+    rpc.put(mut fields, metadata.SERVER_INFO, rpc.typed_json(state.identity))
+    rpc.encode_object(fields)
+}
+
+fn tools_json[Ctx: send](tools: List[Tool[Ctx]]) -> String {
+    let mut encoded = string.new()
+    std.json.write(mut encoded, false, fn(w, mut w_out) {
+        std.json.array(w, mut w_out, 0, fn(array_writer, mut array_writer_out, mut rows) {
+            for entry in tools {
+                std.json.element(array_writer, mut array_writer_out, mut rows)
+                std.json.object(array_writer, mut array_writer_out, 1, fn(tool_writer,
+                    mut tool_writer_out, mut fields) {
+                    std.json.field_string(tool_writer, mut tool_writer_out, mut fields, "name",
+                        entry.name)
+                    std.json.field_string(tool_writer, mut tool_writer_out, mut fields,
+                        "description", entry.description)
+                    std.json.write_member(tool_writer, mut tool_writer_out, mut fields,
+                        "inputSchema")
+                    result.unwrap(std.json.write_raw(tool_writer, mut tool_writer_out,
+                        entry.schema_document))
+                })
+            }
+        })
+    })
+    take encoded
+}
+
+fn stream_bounds(state: Server) -> std.stream.Bounds {
+    std.stream.Bounds(event_max: state.event_max, producer_bytes: state.producer_bytes,
+        producer_steps: state.producer_steps)
+}
+
+fn event(message: String) -> Result[Option[Bytes], std.sse.SseError] {
+    let mut buffer = std.sse.buffer(string.byte_len(message) + 8)
+    std.sse.event(mut buffer, None, None, string.as_bytes(message))?
+    Ok(Some(std.sse.into_bytes(take buffer)))
+}
+
+fn tool_result(text: String, failed: bool, info: String) -> rpc.Fields {
+    let mut content: Map[String, String] = map.new()
+    let _ = map.insert(mut content, string.from("type"), string.from("text"))
+    let _ = map.insert(mut content, string.from("text"), string.from(text))
+    let mut items: List[Map[String, String]] = list.new()
+    list.push(mut items, take content)
+    let mut body: rpc.Fields = map.new()
+    rpc.put(mut body, "content", rpc.typed_json(items))
+    if failed {
+        rpc.put(mut body, "isError", string.from("true"))
+    }
+    rpc.put(mut body, "_meta", string.from(info))
+    take body
+}
+
+fn tool_response(state_info: String, id: rpc.Id, text: String, failed: bool) -> Result[
+    std.http.Outcome, std.http.HandlerError] {
+    let wire = rpc.encode_result(id, tool_result(text, failed, state_info))
+    let mut reply = std.http.response(200, string.into_bytes(take wire), false)?
+    std.http.content_type(mut reply, ApplicationJson)?
+    std.http.header(mut reply, b"Cache-Control", b"no-store")?
+    Ok(Reply(take reply))
+}
+
+fn immediate_tool[Ctx: send](state: Server, id: rpc.Id, caller: Caller[Ctx], handler: own[send] fn(
+    Caller[Ctx]) -> ToolReply waits) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    let answered = bound steps state.producer_steps {
+        bound bytes state.event_max {
+            match handler(caller) {
+                Value(text) => tool_response(server_info(state), id, text, false),
+                Failed(text) => tool_response(server_info(state), id, text, true),
+                Refused(text) => failure(400, id, -32602, text),
+            }
+        }
+    }
+    match take answered {
+        Ok(Ok(reply)) => take reply,
+        _ => failure(400, id, -32602, "Tool request exceeds its budget"),
+    }
+}
+
+/// A stream a request handed to its connection: a streamed tool call or a
+/// `subscriptions/listen` stream.
+pub opaque type Invocation[Ctx: send]: send {
+    job: Job[Ctx]
+}
+
+type Job[Ctx: send]: send = Calling(ToolCall[Ctx]) | Listening(Watch[Ctx])
+
+type ToolCall[Ctx: send]: send {
+    caller: Caller[Ctx],
+    call: Call,
+    handler: own[send] fn(mut Call, Clock, Caller[Ctx]) -> Step waits,
+    id: rpc.Id,
+    token: String,
+    info: String
+}
+
+type ToolRun[Ctx: send]: send {
+    invocation: ToolCall[Ctx],
+    clock: Clock,
+    done: bool,
+    last: Option[u64]
+}
+
+fn next_tool[Ctx: send](mut job: ToolRun[Ctx]) -> Result[Option[Bytes], std.sse.SseError] waits {
+    if job.done {
+        return Ok(None)
+    }
+    loop {
+        let step = {
+            let handler = view job.invocation.handler
+            handler(mut job.invocation.call, job.clock, job.invocation.caller)
+        }
+        match take step {
+            Progress(progress, total, take message) => {
+                if job.invocation.token == "" {
+                    continue
+                }
+                if let Some(previous) = job.last {
+                    if progress <= previous {
+                        continue
+                    }
+                }
+                job.last = Some(progress)
+                let mut fields: rpc.Fields = map.new()
+                rpc.put(mut fields, "progressToken", string.from(job.invocation.token))
+                rpc.put(mut fields, "progress", rpc.typed_json(progress))
+                if let Some(limit) = total {
+                    rpc.put(mut fields, "total", rpc.typed_json(limit))
+                }
+                if let Some(take label) = take message {
+                    rpc.put(mut fields, "message", rpc.typed_json(label))
+                }
+                return event(rpc.encode_call(None, "notifications/progress", fields))
+            },
+            Text(take text) => return finish_tool(mut job, text, false),
+            ToolError(take text) => return finish_tool(mut job, text, true),
+        }
+    }
+}
+
+fn finish_tool[Ctx: send](mut job: ToolRun[Ctx], text: String, failed: bool) -> Result[Option[
+    Bytes], std.sse.SseError] {
+    job.done = true
+    event(rpc.encode_result(job.invocation.id, tool_result(text, failed, job.invocation.info)))
+}
+
+fn stream_source[Ctx: send](take seed: std.stream.Seed, clock: Clock, take invocation: Invocation[
+    Ctx]) waits {
+    let Invocation(job: take job) = take invocation
+    match take job {
+        Calling(take call) => {
+            let run = ToolRun(invocation: take call, clock, done: false, last: None)
+            std.stream.produce_owned(take seed, take run, next_tool)
+        },
+        Listening(take watch) => {
+            let mut started = take watch
+            started.clock = Some(clock)
+            std.stream.produce_owned(take seed, take started, next_change)
+        },
+    }
+}
+
+pub fn drive[Ctx: send](take work: std.stream.Work, take invocation: Invocation[Ctx]) waits {
+    std.stream.drive_contextual(take work, take invocation, stream_source)
+}
+
+fn argument_message(error: std.json.TypedError) -> String {
+    let mut message = string.from("Invalid tool arguments")
+    if let Input(_, path, issue) = error {
+        string.push(mut message, " at ")
+        if path == "" {
+            string.push(mut message, "<root>")
+        } else {
+            string.push(mut message, path)
+        }
+        string.push(mut message, ": ")
+        string.push(mut message, match issue {
+            InvalidUtf8 => "InvalidUtf8",
+            ExpectedValue => "ExpectedValue",
+            InvalidNumber => "InvalidNumber",
+            InvalidBase64 => "InvalidBase64",
+            UnknownMember => "UnknownMember",
+            DuplicateMember => "DuplicateMember",
+            MissingMember => "MissingMember",
+            DepthLimit => "DepthLimit",
+            CodecValue(e) => match e {
+                Truncated(_) => "CodecValue(Truncated)",
+                Invalid(_) => "CodecValue(Invalid)",
+                Utf8(_) => "CodecValue(Utf8)",
+                Duplicate(_) => "CodecValue(Duplicate)",
+                Trailing(_) => "CodecValue(Trailing)",
+                Schema(_) => "CodecValue(Schema)",
+                Value(_) => "CodecValue(Value)",
+            },
+        })
+    } else {
+        string.push(mut message, match error {
+            Schema(_, _) => ": Schema",
+            CodecFormat(_) => ": CodecFormat",
+            LengthOverflow => ": LengthOverflow",
+            Capacity(_) => ": Capacity",
+            Input(_, _, _) => "",
+        })
+    }
+    take message
+}
+
+fn call_tool[Ctx: send](req: std.http.Request, state: Server, tools: Tools[Ctx], id: rpc.Id,
+    params: rpc.Fields, take caller: Caller[Ctx], handoff: Sender[Invocation[Ctx]]) -> Result[
+    std.http.Outcome, std.http.HandlerError] waits {
+    let Some(take name) = rpc.field_text(params, "name") else {
+        return failure(400, id, -32602, "Invalid tool name")
+    }
+    let arguments = match map.get(params, "arguments") {
+        Some(raw) => string.from(raw),
+        None => string.from("{}"),
+    }
+    let prepared = match ask_decode(tools.owner, name, arguments) {
+        Found(take prepared) => take prepared,
+        Invalid(take message) => return failure(400, id, -32602, message),
+        Unknown => return failure(400, id, -32602, "Unknown tool"),
+        ArgumentsOverBudget => return failure(400, id, -32602,
+            "Tool arguments exceed their budget"),
+        Unloaded => return failure(500, id, -32603, "Tool catalog exceeds its budget"),
+        Stopped => return failure(503, id, -32603, "Tool catalog stopped"),
+    }
+    let handler = match take prepared {
+        ImmediateCall(call) => return immediate_tool(state, id, caller, call),
+        StreamedCall(take call) => take call,
+    }
+    let room = stream_bounds(state)
+    let mut spec = std.stream.spec_contextual(req, 200, room)?
+    std.stream.header(mut spec, b"Content-Type", b"text/event-stream")?
+    std.stream.header(mut spec, b"Cache-Control", b"no-store")?
+    let call = Call(scratch: list.new())
+    let invocation = Invocation(job: Calling(ToolCall(caller: take caller, call: take call,
+        handler: take handler, id: option.unwrap(rpc.id_value(id_json(id))), token: progress_token(
+        params), info: server_info(state))))
+    if let Error(_) = channel.try_send(handoff, take invocation) {
+        return Error(InvalidStream)
+    }
+    Ok(Stream(take spec))
+}
+
+fn progress_token(params: rpc.Fields) -> String {
+    if let Some(raw) = map.get(params, "_meta") {
+        if let Ok(take info) = rpc.object(raw) {
+            if let Some(token) = map.get(info, "progressToken") {
+                if let Some(_) = rpc.id_value(token) {
+                    return string.from(token)
+                }
+            }
+        }
+    }
+    string.new()
+}
+
+fn subscription_params(id: rpc.Id) -> rpc.Fields {
+    let mut meta: rpc.Fields = map.new()
+    rpc.put(mut meta, metadata.SUBSCRIPTION_ID, id_json(id))
+    let mut params: rpc.Fields = map.new()
+    rpc.put(mut params, "_meta", rpc.encode_object(meta))
+    take params
+}
+
+// A `subscriptions/listen` stream. `owner` is the dynamic catalog it watches when the client
+// asked for tool-list changes; `seen` is the catalog generation it last reported.
+type Watch[Ctx: send]: send {
+    clock: Option[Clock],
+    owner: Option[Sender[Ask[Ctx]]],
+    poll_ms: u64,
+    id: rpc.Id,
+    seen: u64,
+    pending: bool
+}
+
+fn generation_now[Ctx: send](cursor: Watch[Ctx]) -> Option[u64] waits {
+    let Some(owner) = view cursor.owner else {
+        return None
+    }
+    ask_generation(owner)
+}
+
+fn next_change[Ctx: send](mut cursor: Watch[Ctx]) -> Result[Option[Bytes], std.sse.SseError] waits {
+    let enabled = match cursor.owner {
+        Some(_) => true,
+        None => false,
+    }
+    let clock = option.unwrap(cursor.clock)
+    if cursor.pending {
+        cursor.pending = false
+        if let Some(now) = generation_now(cursor) {
+            cursor.seen = now
+        }
+        let mut params = subscription_params(cursor.id)
+        rpc.put(mut params, "notifications", string.from(if enabled {
+            "{\"toolsListChanged\":true}"
+        } else {
+            "{}"
+        }))
+        return event(rpc.encode_call(None, "notifications/subscriptions/acknowledged", params))
+    }
+    if enabled {
+        loop {
+            host.sleep_until(clock, std.clock.deadline_after_ms(host.mono_ns(clock),
+                cursor.poll_ms))
+            let Some(now) = generation_now(cursor) else {
+                break
+            }
+            if now != cursor.seen {
+                cursor.seen = now
+                return event(rpc.encode_call(None, "notifications/tools/list_changed",
+                    subscription_params(cursor.id)))
+            }
+        }
+    }
+    host.sleep_until(clock, 18446744073709551615)
+    Ok(None)
+}
+
+fn subscription[Ctx: send](req: std.http.Request, state: Server, tools: Tools[Ctx], id: rpc.Id,
+    params: rpc.Fields, handoff: Sender[Invocation[Ctx]]) -> Result[std.http.Outcome,
+    std.http.HandlerError] {
+    let Some(filter) = map.get(params, "notifications") else {
+        return failure(400, id, -32602, "Missing subscription filter")
+    }
+    let Ok(take requested) = rpc.object(filter) else {
+        return failure(400, id, -32602, "Invalid subscription filter")
+    }
+    let enabled = match map.get(requested, "toolsListChanged") {
+        Some(raw) => {
+            if raw != "true" && raw != "false" {
+                return failure(400, id, -32602, "Invalid toolsListChanged filter")
+            }
+            raw == "true"
+        },
+        None => false,
+    }
+    let (owner, poll_ms): (Option[Sender[Ask[Ctx]]], u64) = match tools.poll_ms {
+        Some(poll_ms) if enabled => (Some(channel.sender(tools.owner)), poll_ms),
+        _ => (None, 0),
+    }
+    let mut spec = std.stream.spec_contextual(req, 200, stream_bounds(state))?
+    std.stream.header(mut spec, b"Content-Type", b"text/event-stream")?
+    let watch = Watch(clock: None, owner: take owner, poll_ms, id: option.unwrap(rpc.id_value(
+        id_json(id))), seen: 0, pending: true)
+    if let Error(_) = channel.try_send(handoff, Invocation(job: Listening(take watch))) {
+        return Error(InvalidStream)
+    }
+    Ok(Stream(take spec))
+}
+
+fn dispatch[Ctx: send](req: std.http.Request, state: Server, tools: Tools[Ctx], id: rpc.Id,
+    method: String, params: rpc.Fields, take caller: Caller[Ctx], handoff: Sender[Invocation[
+    Ctx]]) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    let mut body: rpc.Fields = map.new()
+    rpc.put(mut body, "_meta", server_info(state))
+    if method == "server/discover" || method == "tools/list" || method == "resources/list" ||
+        method == "resources/read" {
+        rpc.put(mut body, "ttlMs", string.from("0"))
+        rpc.put(mut body, "cacheScope", string.from("\"private\""))
+    }
+    if method == "server/discover" {
+        rpc.put(mut body, "supportedVersions", string.from(SUPPORTED_VERSIONS))
+        let capabilities = if tools.poll_ms == None {
+            "{\"tools\":{},\"resources\":{}}"
+        } else {
+            "{\"tools\":{\"listChanged\":true},\"resources\":{}}"
+        }
+        rpc.put(mut body, "capabilities", string.from(capabilities))
+    } else if method == "ping" {} else if method == "tools/list" {
+        let listing = match ask_listing(tools.owner) {
+            Ok(Some(take text)) => take text,
+            Ok(None) => return failure(500, id, -32603, "Tool catalog exceeds its budget"),
+            Error(()) => return failure(503, id, -32603, "Tool catalog stopped"),
+        }
+        rpc.put(mut body, "tools", take listing)
+    } else if method == "tools/call" {
+        return call_tool(req, state, tools, id, params, take caller, handoff)
+    } else if method == "subscriptions/listen" {
+        return subscription(req, state, tools, id, params, handoff)
+    } else if method == "resources/list" {
+        let mut rows: List[Resource] = list.new()
+        for item in state.resources {
+            list.push(mut rows, Resource(uri: string.from(item.info.uri), name: string.from(
+                item.info.name), mimeType: string.from(item.info.mimeType)))
+        }
+        rpc.put(mut body, "resources", rpc.typed_json(rows))
+    } else if method == "resources/read" {
+        let Some(take uri) = rpc.field_text(params, "uri") else {
+            return failure(400, id, -32602, "Invalid resource URI")
+        }
+        for item in state.resources {
+            if item.info.uri == uri {
+                let reader = item.read
+                let text = match reader() {
+                    Ok(take data) => take data,
+                    Error(_) => return failure(500, id, -32603, "Resource read failed"),
+                }
+                let mut items: List[ResourceText] = list.new()
+                list.push(mut items, ResourceText(uri: string.from(uri), mimeType: string.from(
+                    item.info.mimeType), text: take text))
+                rpc.put(mut body, "contents", rpc.typed_json(items))
+                return response(200, rpc.encode_result(id, body))
+            }
+        }
+        return failure(400, id, -32602, "Unknown resource")
+    } else {
+        return failure(404, id, -32601, "Method not found")
+    }
+    response(200, rpc.encode_result(id, body))
+}
+
+fn initialize(registry: sessions.Registry, state: Server, id: rpc.Id, params: rpc.Fields,
+    principal: Bytes) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    let Some(take requested) = rpc.field_text(params, "protocolVersion") else {
+        return failure(400, id, -32602, "Missing protocol version")
+    }
+    let Some(capabilities) = map.get(params, "capabilities") else {
+        return failure(400, id, -32602, "Missing client capabilities")
+    }
+    if let Error(_) = rpc.object(capabilities) {
+        return failure(400, id, -32602, "Invalid client capabilities")
+    }
+    let Some(info) = map.get(params, "clientInfo") else {
+        return failure(400, id, -32602, "Missing client info")
+    }
+    let Ok(client) = rpc.object(info) else {
+        return failure(400, id, -32602, "Invalid client info")
+    }
+    if rpc.field_text(client, "name") == None || rpc.field_text(client, "version") == None {
+        return failure(400, id, -32602, "Invalid client info")
+    }
+    let version = if rpc.supports(InitializeSession, requested) {
+        take requested
+    } else {
+        rpc.preferred(InitializeSession)
+    }
+    let mut body: rpc.Fields = map.new()
+    rpc.put(mut body, "protocolVersion", rpc.typed_json(version))
+    rpc.put(mut body, "capabilities", string.from("{\"tools\":{},\"resources\":{}}"))
+    rpc.put(mut body, "serverInfo", rpc.typed_json(state.identity))
+    let mut reply = std.http.response(200, string.into_bytes(rpc.encode_initialize_result(id,
+        body)), false)?
+    std.http.content_type(mut reply, ApplicationJson)?
+    let Some(take session) = sessions.open(registry, version, principal) else {
+        return std.http.empty_reply(503, false)
+    }
+    std.http.header(mut reply, b"Mcp-Session-Id", string.into_bytes(take session))?
+    Ok(Reply(take reply))
+}
+
+fn session_access(req: std.http.Request, registry: sessions.Registry, raw_id: Bytes,
+    principal: Bytes, action: sessions.Action) -> Result[(), u16] waits {
+    if let Some(_) = std.http.field_at(req, b"mcp-session-id", 1) {
+        return Error(400)
+    }
+    let Ok(take id) = string.from_utf8(std.http.copy_bytes(raw_id)) else {
+        return Error(404)
+    }
+    let version = match std.http.field(req, b"mcp-protocol-version") {
+        Some(raw) => {
+            let Ok(take version) = string.from_utf8(std.http.copy_bytes(raw)) else {
+                return Error(400)
+            }
+            if let Some(_) = std.http.field_at(req, b"mcp-protocol-version", 1) {
+                return Error(400)
+            }
+            Some(take version)
+        },
+        None => None,
+    }
+    sessions.access(registry, take id, take version, principal, action)
+}
+
+fn has_request_version(params: rpc.Fields) -> bool {
+    if let Some(raw) = map.get(params, "_meta") {
+        if let Ok(info) = rpc.object(raw) {
+            return map.get(info, metadata.VERSION_FIELD) != None
+        }
+    }
+    false
+}
+
+fn credential(req: std.http.Request) -> Result[Option[String], ()] {
+    let mut query = string.new()
+    let present = std.http.query_param(req, mut query, "token") ?=> |_| ()
+    let Some(token) = std.http.bearer_token(req)? else {
+        if !present {
+            return Ok(None)
+        }
+        if query == "" {
+            return Error(())
+        }
+        return Ok(Some(take query))
+    }
+    if present {
+        return Error(())
+    }
+    Ok(Some(string.from_utf8(std.http.copy_bytes(token)) ?=> |_| ()))
+}
+
+fn unauthorized(state: Server) -> Result[std.http.Outcome, std.http.HandlerError] {
+    let mut reply = std.http.response(401, list.new(), false)?
+    std.http.header(mut reply, b"WWW-Authenticate", std.http.copy_bytes(string.as_bytes(
+        state.challenge)))?
+    Ok(Reply(take reply))
+}
+
+pub fn handle[App: send, Ctx: send](req: std.http.Request, scratch: Region,
+    mut responder: std.http.Responder, site: Endpoint[App, Ctx]) -> Result[std.http.Outcome,
+    std.http.HandlerError] waits {
+    if !ok_headers(req, site.state) {
+        return std.http.empty_reply(403, false)
+    }
+    let Ok(take token) = credential(req) else {
+        return unauthorized(site.state)
+    }
+    let verify = site.verify
+    let Some(Admitted(principal: take principal, value: take value)) = verify(token,
+        site.app) else {
+        return unauthorized(site.state)
+    }
+    if std.http.method(req) != b"POST" {
+        return other_method(req, site.sessions, principal)
+    }
+    if !request_media(req, b"content-type", "application/json") {
+        return std.http.empty_reply(415, false)
+    }
+    if !media_accepted(req, "application/json") || !media_accepted(req, "text/event-stream") {
+        return std.http.empty_reply(406, false)
+    }
+    let mut data: Bytes = list.new()
+    if let Error(e) = std.http.read_body(mut responder, mut data) {
+        return std.http.empty_reply(e.status, false)
+    }
+    let Ok(take payload) = string.from_utf8(take data) else {
+        return response(400, rpc.encode_fault(rpc.fault(None, -32700, "Invalid UTF-8")))
+    }
+    let message = match rpc.request(payload) {
+        Ok(take valid) => take valid,
+        Error(take fault) => return response(400, rpc.encode_fault(fault)),
+    }
+    let rpc.Request(id: take maybe_id, method: take method, params: take params) = take message
+    let session = std.http.field(req, b"mcp-session-id")
+    let handshake = method == "initialize" || method == "notifications/initialized"
+    let legacy = (session != None || handshake) && !has_request_version(params)
+    if legacy {
+        if let Some(raw_id) = session {
+            let call = match maybe_id {
+                Some(_) => true,
+                None => false,
+            }
+            let action: sessions.Action = if method == "notifications/initialized" && !call {
+                MarkReady
+            } else if method == "ping" || method == "initialize" {
+                Inspect
+            } else {
+                Use
+            }
+            if let Error(status) = session_access(req, site.sessions, raw_id, principal, action) {
+                return std.http.empty_reply(status, false)
+            }
+            if method == "initialize" || method == "notifications/initialized" && call {
+                return std.http.empty_reply(400, false)
+            }
+        } else {
+            let Some(take id) = take maybe_id else {
+                return std.http.empty_reply(400, false)
+            }
+            if method != "initialize" {
+                return std.http.empty_reply(400, false)
+            }
+            return initialize(site.sessions, site.state, id, params, principal)
+        }
+    }
+    let Some(take id) = take maybe_id else {
+        return std.http.empty_reply(202, false)
+    }
+    if legacy {
+        if method == "server/discover" || method == "subscriptions/listen" {
+            return failure(404, id, -32601, "Method not found")
+        }
+    } else if let Error(take fault) = metadata_check(req, id, method, params) {
+        return response(400, rpc.encode_fault(fault))
+    }
+    dispatch(req, site.state, site.tools, id, method, params, Caller(value: take value),
+        site.handoff)
+}
+
+fn other_method(req: std.http.Request, registry: sessions.Registry, principal: Bytes) -> Result[
+    std.http.Outcome, std.http.HandlerError] waits {
+    let mut allow = "POST"
+    if let Some(id) = std.http.field(req, b"mcp-session-id") {
+        let deleting = std.http.method(req) == b"DELETE"
+        let action: sessions.Action = if deleting {
+            Delete
+        } else {
+            Inspect
+        }
+        if let Error(status) = session_access(req, registry, id, principal, action) {
+            return std.http.empty_reply(status, false)
+        }
+        if deleting {
+            return std.http.empty_reply(204, false)
+        }
+        allow = "POST, DELETE"
+    }
+    let mut reply = std.http.response(405, list.new(), false)?
+    std.http.header(mut reply, b"Allow", string.into_bytes(string.from(allow)))?
+    Ok(Reply(take reply))
+}
+
+pub fn mount[S: send](mut routes: std.router.Builder[S], path: String, body_max: u64,
+    stream_bytes: u64, handler: fn(std.http.Request, Region, mut std.http.Responder, S) -> Result[
+    std.http.Outcome, std.http.HandlerError] waits) -> Result[(), std.router.AddError] {
+    let route: std.router.Route[S] = std.router.Route(handler, body_max: Some(body_max),
+        upgrade_bytes: None, stream_bytes: Some(stream_bytes), steps: None)
+    std.router.add(mut routes, "POST", path, take route)?
+    std.router.add(mut routes, "GET", path, std.router.raw(handler))?
+    std.router.add(mut routes, "DELETE", path, std.router.raw(handler))
+}

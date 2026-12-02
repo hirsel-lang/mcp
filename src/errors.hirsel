@@ -2,9 +2,17 @@
 // Mirrors @modelcontextprotocol/core-internal ProtocolError, ResourceNotFoundError,
 // UrlElicitationRequiredError, UnsupportedProtocolVersionError,
 // MissingRequiredClientCapabilityError, and SdkError / SdkErrorCode.
-pub type ProtocolErrorCode: key + send = ParseError | InvalidRequest | MethodNotFound
-    | InvalidParams | InternalError | ResourceNotFound | MissingRequiredClientCapability
-    | UnsupportedProtocolVersion | UrlElicitationRequired | Custom(i64)
+pub type ProtocolErrorCode: key + send =
+    ParseError
+    | InvalidRequest
+    | MethodNotFound
+    | InvalidParams
+    | InternalError
+    | ResourceNotFound
+    | MissingRequiredClientCapability
+    | UnsupportedProtocolVersion
+    | UrlElicitationRequired
+    | Custom(i64)
 
 pub fn error_code_to_i64(code: ProtocolErrorCode) -> i64 {
     match code {
@@ -45,7 +53,9 @@ pub fn error_code_from_i64(n: i64) -> ProtocolErrorCode {
     }
 }
 
-pub type ProtocolErrorDetail: send = Generic | ResourceNotFoundDetail(uri: String)
+pub type ProtocolErrorDetail: send =
+    Generic
+    | ResourceNotFoundDetail(uri: String)
     | UrlElicitationRequiredDetail(elicitations: List[json_value.JsonValue])
     | UnsupportedProtocolVersionDetail(requested: String, supported: List[String])
     | MissingRequiredClientCapabilityDetail(required_capabilities: json_value.JsonValue)
@@ -253,12 +263,26 @@ pub fn is_resource_not_found(err: ProtocolError) -> bool {
     }
 }
 
-pub type SdkErrorCode: key + send = NotConnected | AlreadyConnected | NotInitialized
-    | CapabilityNotSupported | RequestTimeout | ConnectionClosed | SendFailed | InvalidResult
-    | UnsupportedResultType | InputRequiredRoundsExceeded | ListPaginationExceeded
-    | MethodNotSupportedByProtocolVersion | EraNegotiationFailed | ClientHttpNotImplemented
-    | ClientHttpAuthentication | ClientHttpForbidden | ClientHttpUnexpectedContent
-    | ClientHttpFailedToOpenStream | ClientHttpFailedToTerminateSession
+pub type SdkErrorCode: key + send =
+    NotConnected
+    | AlreadyConnected
+    | NotInitialized
+    | CapabilityNotSupported
+    | RequestTimeout
+    | ConnectionClosed
+    | SendFailed
+    | InvalidResult
+    | UnsupportedResultType
+    | InputRequiredRoundsExceeded
+    | ListPaginationExceeded
+    | MethodNotSupportedByProtocolVersion
+    | EraNegotiationFailed
+    | ClientHttpNotImplemented
+    | ClientHttpAuthentication
+    | ClientHttpForbidden
+    | ClientHttpUnexpectedContent
+    | ClientHttpFailedToOpenStream
+    | ClientHttpFailedToTerminateSession
 
 pub fn sdk_error_code_str(code: SdkErrorCode) -> String {
     match code {

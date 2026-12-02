@@ -1,0 +1,130 @@
+// Bearer-JWT admission for an MCP endpoint (MCP Authorization 2025-06-18; RFC 6750, RFC 8707,
+// RFC 9728). The endpoint is an OAuth protected resource whose identifier is the jwtbind issuer's
+// `aud`: tokens must name it, its path is the endpoint's path, and its metadata document lists the
+// issuer's `iss` as the one authorization server.
+/// A bearer endpoint's connection state: the jwtbind grant that verifies each request, the
+/// application's own state, and `admit`, which turns the token's bound caller into tool context.
+pub type Bearer[App: send, Ctx: send]: send {
+    grant: jwtbind.PublicGrant,
+    app: App,
+    admit: fn(store.Caller, App) -> Option[Ctx] waits
+}
+
+pub type BearerError: send = Resource | Route(std.router.AddError)
+
+const WELL_KNOWN: String = "/.well-known/oauth-protected-resource"
+
+// The protected resource the issuer's aud names: an absolute http(s) URL with no query or
+// fragment. RFC 9728 §3.1 puts its metadata at the well-known path followed by the resource's own
+// path, without a terminating slash.
+type Protected {
+    identifier: String,
+    path: String,
+    metadata_path: String,
+    metadata_url: String
+}
+
+fn protected(grant: jwtbind.PublicGrant) -> Result[Protected, BearerError] {
+    let seed = latest.read(grant.seed)
+    let identifier = string.from(seed.issuer.aud)
+    let Some(scheme_end) = string.find(identifier, 0u64, "://") else {
+        return Error(Resource)
+    }
+    let mut scheme = string.new()
+    string.push_lower(mut scheme, string.slice(identifier, 0u64, scheme_end))
+    if scheme != "https" && scheme != "http" {
+        return Error(Resource)
+    }
+    if string.find(identifier, 0u64, "?") != None || string.find(identifier, 0u64, "#") != None {
+        return Error(Resource)
+    }
+    let host_at = scheme_end + 3u64
+    let size = string.byte_len(identifier)
+    let path_at = match string.find(identifier, host_at, "/") {
+        Some(at) => at,
+        None => size,
+    }
+    if path_at == host_at {
+        return Error(Resource)
+    }
+    let mut suffix = string.from(string.slice(identifier, path_at, size))
+    while string.ends_with(suffix, "/") {
+        let n = string.byte_len(suffix)
+        suffix = string.from(string.slice(suffix, 0u64, n - 1u64))
+    }
+    let path = if suffix == "" {
+        string.from("/")
+    } else {
+        string.from(suffix)
+    }
+    let mut metadata_path = string.from(WELL_KNOWN)
+    string.push(mut metadata_path, suffix)
+    let mut metadata_url = string.from(string.slice(identifier, 0u64, path_at))
+    string.push(mut metadata_url, metadata_path)
+    Ok(Protected(identifier: take identifier, path: take path, metadata_path: take metadata_path,
+        metadata_url: take metadata_url))
+}
+
+/// The verifier of a bearer endpoint, passed to `connection` or `serve`. A token jwtbind binds
+/// becomes the caller: its issuer byte and subject are the principal that binds sessions, and
+/// `admit` builds the tool context from it. A missing token, one jwtbind refuses (expired, another
+/// `iss` or `aud`, an unknown `kid`, a bad signature) and an `admit` refusal all get the 401.
+pub fn bearer[App: send, Ctx: send](token: Option[String], site: Bearer[App, Ctx]) -> Option[
+    Admitted[Ctx]] waits {
+    let Some(raw) = view token else {
+        return None
+    }
+    let Ok(binding) = jwtbind.verify_public(site.grant, std.http.copy_bytes(string.as_bytes(
+        raw))) else {
+        return None
+    }
+    let mut principal: Bytes = list.with_capacity(1u64 + list.len(binding.caller.subject))
+    list.push(mut principal, binding.caller.issuer)
+    list.append(mut principal, binding.caller.subject)
+    let admit = site.admit
+    let Some(take value) = admit(binding.caller, site.app) else {
+        return None
+    }
+    Some(Admitted(principal: take principal, value: take value))
+}
+
+/// Mounts a bearer endpoint at the path of the grant issuer's `aud`, and its RFC 9728 metadata
+/// document at the well-known path RFC 9728 §3.1 derives from it. Sets the server's 401 challenge
+/// to `Bearer resource_metadata="<metadata URL>"`. `handler` delegates to `handle` and `metadata`
+/// to `protected_resource`, each with the connection's endpoint; use `bearer` as its verifier.
+pub fn mount_bearer[S: send](mut routes: std.router.Builder[S], mut state: Server,
+    grant: jwtbind.PublicGrant, body_max: u64, stream_bytes: u64, handler: fn(std.http.Request,
+    Region, mut std.http.Responder, S) -> Result[std.http.Outcome, std.http.HandlerError] waits,
+    metadata: fn(std.http.Request, Region, mut std.http.Responder, S) -> Result[std.http.Outcome,
+    std.http.HandlerError] waits) -> Result[(), BearerError] {
+    let place = protected(grant)?
+    if let Error(e) = mount(mut routes, place.path, body_max, stream_bytes, handler) {
+        return Error(Route(e))
+    }
+    if let Error(e) = std.router.add(mut routes, "GET", place.metadata_path, std.router.raw(
+        metadata)) {
+        return Error(Route(e))
+    }
+    let mut challenge = string.from("Bearer resource_metadata=\"")
+    string.push(mut challenge, place.metadata_url)
+    string.push(mut challenge, "\"")
+    state.challenge = take challenge
+    Ok(())
+}
+
+/// The RFC 9728 protected resource metadata of a bearer endpoint: its `resource` identifier and
+/// the issuer as its only authorization server.
+pub fn protected_resource[App: send, Ctx: send](req: std.http.Request, scratch: Region,
+    mut responder: std.http.Responder, site: Endpoint[Bearer[App, Ctx], Ctx]) -> Result[
+    std.http.Outcome, std.http.HandlerError] {
+    let Ok(place) = protected(site.app.grant) else {
+        return std.http.empty_reply(500, false)
+    }
+    let seed = latest.read(site.app.grant.seed)
+    let mut servers: List[String] = list.new()
+    list.push(mut servers, string.from(seed.issuer.iss))
+    let mut fields: rpc.Fields = map.new()
+    rpc.put(mut fields, "resource", rpc.typed_json(place.identifier))
+    rpc.put(mut fields, "authorization_servers", rpc.typed_json(servers))
+    response(200, rpc.encode_object(fields))
+}

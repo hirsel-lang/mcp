@@ -1,0 +1,253 @@
+const MEMORY: u64 = 1048576
+
+type EchoInput: codec + send {
+    text: Option[String]
+}
+
+type ProgressInput: codec + send {
+    cancel: Option[bool]
+}
+
+type EmptyInput: codec + send {}
+
+fn echo(arguments: EchoInput, mut call: mcp.server.Call, clock: Clock, _caller: mcp.server.Caller[
+    ()]) -> mcp.server.Step {
+    match arguments.text {
+        Some(value) => Text(string.from(value)),
+        None => ToolError(string.from("missing text")),
+    }
+}
+
+fn progress(arguments: ProgressInput, mut call: mcp.server.Call, clock: Clock,
+    _caller: mcp.server.Caller[()]) -> mcp.server.Step waits {
+    if list.len(call.scratch) == 0 {
+        list.push(mut call.scratch, 1u8)
+        return Progress(1, Some(2), Some(string.from("started")))
+    }
+    if arguments.cancel == Some(true) {
+        host.sleep_until(clock, std.clock.deadline_after_ms(host.mono_ns(clock), 10000))
+    }
+    Text(string.from("complete"))
+}
+
+fn added(_arguments: EmptyInput, mut call: mcp.server.Call, clock: Clock,
+    _caller: mcp.server.Caller[()]) -> mcp.server.Step {
+    ToolError("missing text")
+}
+
+fn loader(directory: Dir, marker: String) -> List[mcp.server.Tool[()]] waits {
+    let mut tools: List[mcp.server.Tool[()]] = list.new()
+    let echo_format: std.json.Format[EchoInput] = result.unwrap(std.json.interop())
+    let progress_format: std.json.Format[ProgressInput] = result.unwrap(std.json.interop())
+    list.push(mut tools, result.unwrap(mcp.server.tool("echo", "Echo text", take echo_format,
+        list.new(), Streamed(echo))))
+    list.push(mut tools, result.unwrap(mcp.server.tool("progress", "Report progress",
+        take progress_format, list.new(), Streamed(progress))))
+    let mut seen = string.new()
+    if let Ok(()) = std.file.read_string(directory, mut seen, marker) {
+        let added_format: std.json.Format[EmptyInput] = result.unwrap(std.json.interop())
+        list.push(mut tools, result.unwrap(mcp.server.tool("added", "Added by the test",
+            take added_format, list.new(), Streamed(added))))
+    }
+    take tools
+}
+
+fn note() -> Result[String, String] {
+    Ok(string.from("fixture note"))
+}
+
+fn config() -> std.http.Config {
+    std.http.Config(ingress: list.new(), sockets_max: 8, http_max: 8, upgrades_max: 0, conns_max: 8,
+        ip_sockets_max: 8, refuse_max: 1, refuse_ms: 100, inbox_cap: 16, head_max: 8192,
+        fields_max: 64, pipeline_max: 8192, body_inline: 8192, body_max: MEMORY, out_cap: 4096,
+        handler_bytes: MEMORY, first_head_ms: 5000, idle_ms: 5000, head_ms: 5000, body_ms: 5000,
+        handler_ms: 5000, write_ms: 5000, drain_ms: 500, linger_ms: 10, drain_max: 8192,
+        streams_max: 1, state_max: 0, reads_max: 1, heartbeat_ms: 150, lease: result.unwrap(
+        std.stream.lease(20000)))
+}
+
+fn serve(n: Net, c: Clock, tasks: Tasks, random: Random, dir: Dir, out: Stdout,
+    errors: Stderr) waits {
+    let (listener, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
+    let mut listeners: List[Listener] = list.new()
+    list.push(mut listeners, take listener)
+    let mut origins: List[String] = list.new()
+    list.push(mut origins, string.from("http://mcp.local"))
+    let mut resources: List[mcp.server.TextResourceHandler] = list.new()
+    list.push(mut resources, mcp.server.TextResourceHandler(info: mcp.server.Resource(
+        uri: string.from("fixture://notes/readme"), name: string.from("Readme"),
+        mimeType: string.from("text/plain")), read: note))
+    let state = mcp.server.Server(identity: mcp.rpc.Identity(name: string.from("hirsel-mcp"),
+        version: string.from("1")), origins: take origins, resources: take resources,
+        event_max: 65536, producer_bytes: MEMORY, producer_steps: 10000000, challenge: string.from(
+        "Bearer"))
+    let source = mcp.server.dynamic(mcp.server.Watched(directory: dir, path: string.from(
+        "catalog.changed"), poll_ms: 100, load: loader), MEMORY, MEMORY)
+    let (take registry, _owner) = result.unwrap(mcp.sessions.start(tasks, c, random, 256, 3600000))
+    let mut routes: std.router.Builder[mcp.server.Endpoint[(), ()]] = std.router.builder()
+    result.unwrap(mcp.server.mount(mut routes, "/mcp", MEMORY, 2 * MEMORY, mcp.server.handle))
+    let mut ready = string.new()
+    string.push_u64(mut ready, int.widen(addr.port))
+    string.push(mut ready, "\n")
+    result.unwrap(stdout.write(out, ready))
+    result.unwrap(mcp.server.serve(take listeners, c, tasks, errors, config(), result.unwrap(
+        std.router.build(take routes)), take state, take source, take registry, 4096, fn() {}, fn(
+        _token: Option[String], _app: ()) -> Option[mcp.server.Admitted[()]] {
+        Some(mcp.server.Admitted(principal: list.new(), value: ()))
+    }, None))
+}
+
+fn invoke(n: Net, c: Clock, peer: mcp.streamable_http.Endpoint,
+    session: mcp.streamable_http.Session, method: String, input: String, notice: scoped fn(
+    mcp.streamable_http.Notice) -> bool) -> Result[String, mcp.streamable_http.Error] waits {
+    let id = option.unwrap(mcp.rpc.id_value("1"))
+    let reply = mcp.streamable_http.call(n, c, peer, session, None, take id, method, result.unwrap(
+        mcp.rpc.object(input)), MEMORY, 65536, std.clock.deadline_after_ms(host.mono_ns(c), 5000),
+        notice)?
+    let mcp.streamable_http.Reply(body: take body, ..) = take reply
+    Ok(take body)
+}
+
+fn ignore_notice(notice: mcp.streamable_http.Notice) -> bool {
+    true
+}
+
+fn expect_content(result_body: String, key: String, expected: String) {
+    let data = result.unwrap(mcp.rpc.object(result_body))
+    let Some(raw) = map.get(data, key) else {
+        fail("missing result member")
+    }
+    let Some(_) = std.string.find(raw, 0, expected) else {
+        fail("unexpected result member")
+    }
+}
+
+fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
+    let peer = mcp.streamable_http.Endpoint(address: std.net.localhost(port),
+        authority: string.from(authority), target: string.from("/mcp"), origin: string.from(
+        "http://mcp.local"), security: Plain)
+    let identity = mcp.rpc.Identity(name: string.from("hirsel-test"), version: string.from("1"))
+    let session = result.unwrap(mcp.streamable_http.connect(n, c, peer, None, identity, MEMORY,
+        65536, std.clock.deadline_after_ms(host.mono_ns(c), 5000)))
+    if mcp.streamable_http.protocol_version(session) != mcp.rpc.REVISION {
+        fail("negotiated a session version with a per-request server")
+    }
+    let discover = result.unwrap(invoke(n, c, peer, session, "server/discover", "{}",
+        ignore_notice))
+    let discover_fields = result.unwrap(mcp.rpc.object(discover))
+    if map.get(discover_fields, "supportedVersions") != Some("[\"2026-07-28\"]") {
+        fail("discovery advertised revisions outside the per-request transport")
+    }
+    let tools = result.unwrap(invoke(n, c, peer, session, "tools/list", "{}", ignore_notice))
+    expect_content(tools, "tools", "echo")
+    let listed = result.unwrap(mcp.metadata.tools(tools))
+    let echo_tool = option.unwrap(list.get(listed.tools, 0))
+    if mcp.metadata.tool_name(echo_tool) != "echo" {
+        fail("wrong listed tool")
+    }
+    let Some(description) = mcp.metadata.tool_description(echo_tool) else {
+        fail("missing tool description")
+    }
+    if description != "Echo text" {
+        fail("wrong tool description")
+    }
+    let request_id = option.unwrap(mcp.rpc.id_value("2"))
+    let echo_reply = result.unwrap(mcp.streamable_http.call_tool(n, c, peer, session, None,
+        take request_id, echo_tool, string.from("{\"text\":\" café \"}"), None, MEMORY, 65536,
+        std.clock.deadline_after_ms(host.mono_ns(c), 5000), ignore_notice))
+    expect_content(echo_reply.body, "content", " café ")
+    let failed_tool = result.unwrap(invoke(n, c, peer, session, "tools/call",
+        "{\"name\":\"failure\"}", ignore_notice))
+    expect_content(failed_tool, "isError", "true")
+    let resources = result.unwrap(invoke(n, c, peer, session, "resources/list", "{}",
+        ignore_notice))
+    expect_content(resources, "resources", "fixture://notes/readme")
+    let note_result = result.unwrap(invoke(n, c, peer, session, "resources/read",
+        "{\"uri\":\"fixture://notes/readme\"}", ignore_notice))
+    expect_content(note_result, "contents", "fixture note")
+    match invoke(n, c, peer, session, "tools/call",
+        "{\"name\":\"slow\",\"_meta\":{\"progressToken\":\"cancel-1\"}}", fn(
+        notice: mcp.streamable_http.Notice) -> bool {
+        if notice.method != "notifications/progress" {
+            fail("unexpected SSE notification")
+        }
+        let Some(take token) = mcp.rpc.field_text(notice.params, "progressToken") else {
+            fail("missing progress token")
+        }
+        if token != "cancel-1" {
+            fail("wrong progress token")
+        }
+        false
+    }) {
+        Error(Cancelled) => {},
+        Error(Remote(take fault)) => fail(string.from(fault.message)),
+        Error(Transport(_)) => fail("transport failed before cancellation"),
+        Error(Disconnected) => fail("stream closed before progress"),
+        Error(InvalidMessage) => fail("invalid SSE message"),
+        _ => fail("SSE stream did not cancel"),
+    }
+    let mut acknowledged = false
+    match invoke(n, c, peer, session, "subscriptions/listen",
+        "{\"notifications\":{\"toolsListChanged\":true}}", fn(notice: mcp.streamable_http.Notice) ->
+        bool {
+        let Some(raw_meta) = map.get(notice.params, "_meta") else {
+            fail("missing subscription metadata")
+        }
+        let subscription_meta = result.unwrap(mcp.rpc.object(raw_meta))
+        let Some(subscription_id) = map.get(subscription_meta, mcp.metadata.SUBSCRIPTION_ID) else {
+            fail("missing subscription ID")
+        }
+        if subscription_id != "1" {
+            fail("wrong subscription ID")
+        }
+        if notice.method == "notifications/subscriptions/acknowledged" {
+            if acknowledged {
+                fail("duplicate subscription acknowledgment")
+            }
+            let Some(raw_filter) = map.get(notice.params, "notifications") else {
+                fail("missing honored filter")
+            }
+            let filter = result.unwrap(mcp.rpc.object(raw_filter))
+            let Some(honored) = map.get(filter, "toolsListChanged") else {
+                fail("tool-list filter refused")
+            }
+            if honored != "true" {
+                fail("tool-list filter refused")
+            }
+            acknowledged = true
+            return true
+        }
+        if !acknowledged || notice.method != "notifications/tools/list_changed" {
+            fail("unexpected subscription notification")
+        }
+        false
+    }) {
+        Error(Cancelled) => {},
+        _ => fail("subscription did not deliver a tools-list change"),
+    }
+    let _ = result.unwrap(invoke(n, c, peer, session, "server/discover", "{}", ignore_notice))
+}
+
+pub fn main(n: Net, c: Clock, tasks: Tasks, random: Random, directory: Dir, out: Stdout,
+    errors: Stderr, argv: Args) -> Result[(), Exit] waits {
+    let Some(action) = args.get(argv, 0) else {
+        return Error(Exit(status: 2))
+    }
+    if action == "serve" {
+        serve(n, c, tasks, random, directory, out, errors)
+    } else if action == "client" {
+        let Some(arg) = args.get(argv, 1) else {
+            return Error(Exit(status: 2))
+        }
+        let port = result.unwrap(std.int.parse_uint(arg, 10))
+        if port == 0 || port > 65535 {
+            return Error(Exit(status: 2))
+        }
+        let mut authority = string.from("127.0.0.1:")
+        string.push(mut authority, arg)
+        check_sdk(n, c, authority, int.truncate(port))
+    } else {
+        return Error(Exit(status: 2))
+    }
+    Ok(())
+}

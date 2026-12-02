@@ -7,9 +7,10 @@ pub type SamplingHandler = own[send] fn(types.CreateMessageParams) -> Result[
 pub type ElicitationHandler = own[send] fn(types.ElicitRequestParams) -> Result[types.ElicitResult,
     errors.ProtocolError]
 
-pub type ClientTransport: send = Channel(transport.TransportChannel) | Pipe(writer: WriteHalf,
-    reader: ReadHalf, read_buf: stdio.ReadBuffer) | Stdio(input: Stdin, output: Stdout,
-    read_buf: stdio.ReadBuffer)
+pub type ClientTransport: send =
+    Channel(transport.TransportChannel)
+    | Pipe(writer: WriteHalf, reader: ReadHalf, read_buf: stdio.ReadBuffer)
+    | Stdio(input: Stdin, output: Stdout, read_buf: stdio.ReadBuffer)
 
 pub type ClientOptions: send {
     capabilities: types.ClientCapabilities,

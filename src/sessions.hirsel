@@ -1,0 +1,173 @@
+pub opaque type Registry: send {
+    requests: Sender[Request]
+}
+
+pub type Action: send = Inspect | Use | MarkReady | Delete
+
+type Request: send =
+    Open(String, Bytes, Sender[Option[String]])
+    | Access(String, Option[String], Bytes, Action, Sender[Result[(), u16]])
+
+type Session: send {
+    version: String,
+    principal: Bytes,
+    expires: u64,
+    ready: bool
+}
+
+type Table: send {
+    requests: Receiver[Request],
+    clock: Clock,
+    random: Random,
+    limit: u64,
+    lifetime_ms: u64
+}
+
+/// Starts a registry with a fixed session limit and a lifetime measured from initialize.
+/// Keep the task alive while the server is serving.
+pub fn start(tasks: Tasks, clock: Clock, random: Random, limit: u16, lifetime_ms: u64) -> Result[(
+    Registry, Task[()]), Capacity] {
+    let (to, from): (Sender[Request], Receiver[Request]) = channel.new(16)
+    let rows: u64 = int.widen(limit)
+    let table = Table(requests: take from, clock, random, limit: rows, lifetime_ms)
+    match task.try_spawn(tasks, bytes 65536 + 256 * rows, take table, run) {
+        Ok(take owner) => Ok((Registry(requests: take to), take owner)),
+        Error((e, _)) => Error(e),
+    }
+}
+
+pub fn handle(registry: Registry) -> Registry {
+    Registry(requests: channel.sender(registry.requests))
+}
+
+// Sessions keyed by id, so a request finds its session in one lookup.
+type Rows = Map[String, Session]
+
+fn create(table: Table, mut rows: Rows, version: String, principal: Bytes, now: u64) -> Option[
+    String] {
+    if map.len(rows) == table.limit {
+        let mut expired: List[String] = list.new()
+        for (id, row) in rows {
+            if row.expires <= now {
+                list.push(mut expired, string.from(id))
+            }
+        }
+        for id in expired {
+            let _ = map.remove(mut rows, id)
+        }
+        if map.len(rows) == table.limit {
+            return None
+        }
+    }
+    let mut raw: Bytes = list.with_capacity(24)
+    host.random(table.random, mut raw)
+    let mut id = string.new()
+    std.base64.encode_url(mut id, raw, false)
+    if map.contains(rows, id) {
+        return None
+    }
+    let expires = std.clock.deadline_after_ms(now, table.lifetime_ms)
+    map.insert(mut rows, string.from(id), Session(version: string.from(version), principal: clone(
+        principal), expires, ready: false))
+    Some(take id)
+}
+
+// What a request finds under a session id. A session answers only the
+// principal that opened it; to anyone else it does not exist.
+type Seen = Missing | Expired | Mismatch | Live(bool)
+
+fn look(rows: Rows, id: String, version: Option[String], principal: Bytes, now: u64) -> Seen {
+    let Some(row) = map.get(rows, id) else {
+        return Missing
+    }
+    if row.principal != principal {
+        return Missing
+    }
+    if row.expires <= now {
+        return Expired
+    }
+    if let Some(presented) = version {
+        if presented != row.version {
+            return Mismatch
+        }
+    }
+    Live(row.ready)
+}
+
+fn check(mut rows: Rows, id: String, version: Option[String], principal: Bytes, action: Action,
+    now: u64) -> Result[(), u16] {
+    let ready = match look(rows, id, version, principal, now) {
+        Missing => return Error(404),
+        Expired => {
+            let _ = map.remove(mut rows, id)
+            return Error(404)
+        },
+        Mismatch => return Error(400),
+        Live(ready) => ready,
+    }
+    match action {
+        Inspect => Ok(()),
+        Use => if ready {
+            Ok(())
+        } else {
+            Error(400)
+        },
+        MarkReady => {
+            let Some(take session) = map.remove(mut rows, id) else {
+                return Error(404)
+            }
+            let mut marked = take session
+            marked.ready = true
+            map.insert(mut rows, string.from(id), take marked)
+            Ok(())
+        },
+        Delete => {
+            let _ = map.remove(mut rows, id)
+            Ok(())
+        },
+    }
+}
+
+fn run(take table: Table) waits {
+    let mut rows: Rows = map.new()
+    map.reserve(mut rows, table.limit)
+    while let Ok(take request) = channel.receive(table.requests) {
+        let now = host.mono_ns(table.clock)
+        match take request {
+            Open(take version, take principal, take reply) => {
+                let take session = create(table, mut rows, version, principal, now)
+                let _ = channel.try_send(reply, take session)
+            },
+            Access(take id, take version, take principal, action, take reply) => {
+                let status = check(mut rows, id, version, principal, action, now)
+                let _ = channel.try_send(reply, status)
+            },
+        }
+    }
+}
+
+/// Opens a session that only `principal`, the admitted caller's identity, may use.
+pub fn open(registry: Registry, version: String, principal: Bytes) -> Option[String] waits {
+    let (to, from): (Sender[Option[String]], Receiver[Option[String]]) = channel.new(1)
+    if let Error(_) = channel.send(registry.requests, Open(string.from(version), clone(principal),
+        take to)) {
+        return None
+    }
+    match channel.receive(from) {
+        Ok(take id) => take id,
+        Error(_) => None,
+    }
+}
+
+pub fn access(registry: Registry, take id: String, take version: Option[String], principal: Bytes,
+    action: Action) -> Result[(), u16] waits {
+    let (to, from): (Sender[Result[(), u16]], Receiver[Result[(), u16]]) = channel.new(1)
+    if let Error(_) = channel.send(registry.requests, Access(take id, take version, clone(
+        principal), action, take to)) {
+        return Error(503)
+    }
+    match channel.receive(from) {
+        Ok(status) => status,
+        Error(_) => Error(503),
+    }
+}

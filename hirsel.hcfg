@@ -1,10 +1,10 @@
 pkg_v1.Workspace(
-    members: ["conformance/hirsel_harness"],
+    members: ["conformance/hirsel_harness", "conformance/router_harness"],
     root_package: Some(Package(
         name: "hirsel.ai/mcp",
-        version: "0.1.0",
+        version: "1.0.0",
         min_hirsel: "0.4.4",
-        description: Some("Model Context Protocol (MCP) SDK for Hirsel, spec-accurate and compatible with the official TypeScript SDK"),
+        description: Some("Model Context Protocol clients and servers for Hirsel."),
         charge: ChargeV1,
         sources: [
             ("src/json_value.hirsel", "json_value"),
@@ -19,8 +19,18 @@ pkg_v1.Workspace(
             ("src/client.hirsel", "client"),
             ("src/streamable_http.hirsel", "streamable_http"),
             ("src/mcp.hirsel", "mcp"),
+            ("src/rpc.hirsel", "rpc"),
+            ("src/metadata.hirsel", "metadata"),
+            ("src/http_client.hirsel", "streamable_http"),
+            ("src/http_server.hirsel", "server"),
+            ("src/bearer.hirsel", "server"),
+            ("src/sessions.hirsel", "sessions"),
         ],
-        dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+        dependencies: [
+            ("std", Toolchain(package: "std", major: 1, authority: [])),
+            ("store", Toolchain(package: "store", major: 1, authority: [])),
+            ("jwtbind", Toolchain(package: "jwtbind", major: 1, authority: [])),
+        ],
         tests: Some(Tests(
             sources: [
                 ("tests/test_core.hirsel", "tests"),
@@ -29,6 +39,13 @@ pkg_v1.Workspace(
                 ("tests/test_stdio.hirsel", "tests"),
                 ("tests/test_server_client.hirsel", "tests"),
                 ("tests/test_streamable_http.hirsel", "tests"),
+                ("tests/rpc.hirsel", "laws"),
+                ("tests/legacy.hirsel", "laws"),
+                ("tests/composition.hirsel", "laws"),
+                ("tests/bearer.hirsel", "laws"),
+                ("tests/catalog.hirsel", "laws"),
+                ("tests/sessions.hirsel", "sessions"),
+                ("example.hirsel", "example"),
             ],
             root_limit: Some(67108864),
             grants: [
@@ -38,7 +55,14 @@ pkg_v1.Workspace(
                 Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
                 Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
             ],
-            runs: [],
+            runs: [
+            ("hirsel.ai/mcp@1/laws/tool_context_reads_fixture", TestRun(grant_change: Some(ReplaceDirs([Dir(
+                ".")])))),
+            ("hirsel.ai/mcp@1/laws/dynamic_catalog_reloads_only_on_change", TestRun(grant_change: Some(
+                ReplaceDirs([Dir(".")])))),
+            ("hirsel.ai/mcp@1/laws/fixed_catalog_builds_once", TestRun(grant_change: Some(
+                ReplaceDirs([Dir(".")])))),
+            ],
         )),
     )),
 )

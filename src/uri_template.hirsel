@@ -9,7 +9,13 @@ pub type VariableValue: send = Single(String) | Multi(List[String])
 
 pub type TemplateError: send = TooLong(String) | UnclosedExpression | TooManyExpressions
 
-pub type TemplateOperator: key + send = Simple | Reserved | Fragment | Label | Path | Query
+pub type TemplateOperator: key + send =
+    Simple
+    | Reserved
+    | Fragment
+    | Label
+    | Path
+    | Query
     | Continuation
 
 pub type TemplateExpr: send {
@@ -401,10 +407,12 @@ pub fn expand(t: UriTemplate, vars: Map[String, VariableValue]) -> String {
 
 // Matching engine: compiles template parts into a flat sequence of literal & capture steps
 // and performs greedy backtracking matching identical to TS SDK's regex matcher.
-type MatchStep: send = LitStep(String) | CaptureStep(name: String, exploded: bool,
-    kind: CaptureKind)
+type MatchStep: send =
+    LitStep(String)
+    | CaptureStep(name: String, exploded: bool, kind: CaptureKind)
 
-type CaptureKind: key + send = NoSlashComma // [^/,]+
+type CaptureKind: key + send =
+    NoSlashComma // [^/,]+
     | ExplodedComma // [^/,]+(?:,[^/,]+)*
     | GreedyAny // .+
     | NoAmp // [^&]+
