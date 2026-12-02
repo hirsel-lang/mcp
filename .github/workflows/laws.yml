@@ -11,6 +11,8 @@ permissions:
 jobs:
   released-toolchain:
     uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
+    with:
+      package-allow: '{".":"Dir,Net,Clock,Random,Stdout,Stderr,Stdin,Tasks,Secret"}'
 
   laws:
     runs-on: ubuntu-24.04
