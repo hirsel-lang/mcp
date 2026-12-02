@@ -11,14 +11,14 @@ edges = ["std@1"]
 [[package]]
 id = "hirsel.ai/h2@4"
 version = "4.1.0"
-root = "sha256:bbf14fdc411a7a8e23323dfe9fb83a2794f6dda7efd66c0d4e1f439f31a977fc"
+root = "sha256:c1ec9704ffedb1d5e46f990e6f64d2861cd09aeb644a31f83052eec40586cd97"
 source = "via:runner@1"
 edges = ["std@1"]
 
 [[package]]
 id = "hirsel.ai/h3@1"
 version = "1.0.0"
-root = "sha256:68e0e187fe9edd24d05ea9a1f47072bdc4f403c57fee6a2f9a195ad491bb81e4"
+root = "sha256:58ec4f421318afbed74bac79ecc203c318e3b6614565256cfd2f890a4f1a0389"
 source = "via:runner@1"
 edges = ["hirsel.ai/quic@1", "std@1"]
 
@@ -26,12 +26,12 @@ edges = ["hirsel.ai/quic@1", "std@1"]
 id = "hirsel.ai/mcp@1"
 version = "1.0.0"
 source = "member:."
-edges = ["hirsel.ai/bitpack@1", "jwtbind@1", "std@1", "store@1"]
+edges = ["hirsel.ai/bitpack@1", "jwtbind@1", "runner@1", "std@1", "store@1"]
 
 [[package]]
 id = "hirsel.ai/quic@1"
 version = "1.0.0"
-root = "sha256:221216c7acc6a2cdc2396bad50bb2b204cfb3dae6f26614a32764fb934ce9c0f"
+root = "sha256:f1b60d02e9a3874f15867df797332a12624b96b4da204a1ce30ee51bddce1939"
 source = "via:hirsel.ai/h3@1"
 edges = ["std@1"]
 

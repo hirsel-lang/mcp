@@ -45,8 +45,8 @@ pub opaque type Session: send {
 }
 
 fn per_request(identity: rpc.Identity) -> Session {
-    Session(identity: rpc.Identity(name: string.from(identity.name), version: string.from(
-        identity.version)), version: string.from(rpc.REVISION), id: None)
+    Session(identity: rpc.Identity(name: string.from(identity.name),
+        version: string.from(identity.version)), version: string.from(rpc.REVISION), id: None)
 }
 
 pub fn protocol_version(session: Session) -> View[String] in session {
@@ -84,8 +84,8 @@ pub type Notice: send {
 }
 
 fn header(name: String, value: String) -> std.http_client.Header {
-    std.http_client.Header(name: string.from(name), value: Public(string.into_bytes(string.from(
-        value))))
+    std.http_client.Header(name: string.from(name),
+        value: Public(string.into_bytes(string.from(value))))
 }
 
 fn open(n: Net, clock: Clock, target: Endpoint, request: std.http_client.Request, deadline: u64) ->
@@ -301,8 +301,8 @@ fn post(n: Net, clock: Clock, peer: Endpoint, session: Session, take bearer: Opt
         },
         None => rpc.encode_call(None, method, params),
     }
-    let request = std.http_client.Request(method: string.from("POST"), target: string.from(
-        peer.target), headers: take headers, body: Fixed(string.byte_len(body)))
+    let request = std.http_client.Request(method: string.from("POST"),
+        target: string.from(peer.target), headers: take headers, body: Fixed(string.byte_len(body)))
     let mut connection = open(n, clock, peer, request, deadline)?
     if let Error(e) = std.http_client.write(mut connection, string.as_bytes(body)) {
         return Error(Transport(e))
@@ -420,9 +420,9 @@ fn initialize(n: Net, clock: Clock, peer: Endpoint, bearer: Option[Secret], iden
     rpc.put(mut params, "protocolVersion", rpc.typed_json(requested))
     rpc.put(mut params, "capabilities", string.from("{}"))
     rpc.put(mut params, "clientInfo", rpc.typed_json(identity))
-    let reply = post(n, clock, peer, opening, shared(bearer), Some(TextId(string.from(
-        "initialize"))), "initialize", take params, list.new(), true, body_max, event_max, deadline,
-        ignore)?
+    let reply = post(n, clock, peer, opening, shared(bearer),
+        Some(TextId(string.from("initialize"))), "initialize", take params, list.new(), true,
+        body_max, event_max, deadline, ignore)?
     let Ok(fields) = rpc.object(reply.body) else {
         return Error(InvalidMessage)
     }
@@ -448,9 +448,9 @@ fn initialize(n: Net, clock: Clock, peer: Endpoint, bearer: Option[Secret], iden
 /// an older one, and the client then sends `notifications/initialized`.
 pub fn connect(n: Net, clock: Clock, peer: Endpoint, bearer: Option[Secret], identity: rpc.Identity,
     body_max: u64, event_max: u64, deadline: u64) -> Result[Session, Error] waits {
-    let probe = post(n, clock, peer, per_request(identity), shared(bearer), Some(TextId(string.from(
-        "discover"))), "server/discover", map.new(), list.new(), false, body_max, event_max,
-        deadline, ignore)
+    let probe = post(n, clock, peer, per_request(identity), shared(bearer),
+        Some(TextId(string.from("discover"))), "server/discover", map.new(), list.new(), false,
+        body_max, event_max, deadline, ignore)
     let mut requested = match take probe {
         Ok(_) => return Ok(per_request(identity)),
         Error(Remote(take fault)) => {

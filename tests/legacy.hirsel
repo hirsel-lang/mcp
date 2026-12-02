@@ -92,8 +92,8 @@ fn sim_answer(wire: Bytes, h: std.http1.Head, body: String, mut phase: u8) -> (u
     if phase == 0 || phase == 3 || presented != string.as_bytes(SIM_SESSION) {
         return (404, sim_reply(404, "Not Found", "", ""))
     }
-    if sim_field(wire, h, b"mcp-protocol-version") != Some(string.into_bytes(string.from(
-        "2025-06-18"))) {
+    if sim_field(wire, h, b"mcp-protocol-version") != Some(
+        string.into_bytes(string.from("2025-06-18"))) {
         return (400, bad_request())
     }
     if method == "notifications/initialized" {
@@ -220,8 +220,8 @@ fn legacy_session_handshake(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] wa
         sim_serve)
     let mut authority = string.from("127.0.0.1:")
     string.push_u64(mut authority, int.widen(address.port))
-    let peer = streamable_http.Endpoint(address, authority: take authority, target: string.from(
-        "/mcp"), origin: string.from("http://mcp.local"), security: Plain)
+    let peer = streamable_http.Endpoint(address, authority: take authority,
+        target: string.from("/mcp"), origin: string.from("http://mcp.local"), security: Plain)
     let identity = rpc.Identity(name: string.from("hirsel-test"), version: string.from("1"))
     let connected = streamable_http.connect(n, c, peer, None, identity, SIM_MEMORY, 65536, end)
     let mut problem = string.new()
@@ -257,8 +257,9 @@ fn legacy_session_handshake(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] wa
                 },
             }
             if string.byte_len(problem) == 0 {
-                match streamable_http.call(n, c, peer, session, None, option.unwrap(rpc.id_value(
-                    "3")), "tools/list", map.new(), SIM_MEMORY, 65536, end, sim_notice) {
+                match streamable_http.call(n, c, peer, session, None,
+                    option.unwrap(rpc.id_value("3")), "tools/list", map.new(), SIM_MEMORY, 65536,
+                    end, sim_notice) {
                     Error(SessionExpired) => (),
                     _ => {
                         problem = string.from("404 on the session was not SessionExpired")
@@ -362,8 +363,8 @@ fn serve_fixture(take job: (LiveServer, Dir)) waits {
     }, fn() -> Dir {
         directory
     }, fn(_token: Option[String], dir: Dir) -> Option[server.Admitted[FixtureContext]] {
-        Some(server.Admitted(principal: list.new(), value: FixtureContext(directory: dir,
-            path: string.from("weather.txt"))))
+        Some(server.Admitted(principal: list.new(),
+            value: FixtureContext(directory: dir, path: string.from("weather.txt"))))
     })
 }
 
@@ -410,8 +411,8 @@ fn serve_weather_with[App: send, Ctx: send](take job: LiveServer, tools: fn() ->
     list.push(mut listeners, take listener)
     let identity = rpc.Identity(name: string.from("ExampleServer"), version: string.from("1.0.0"))
     let state = server.Server(identity: take identity, origins: list.new(), resources: list.new(),
-        event_max: 4096, producer_bytes: 65536, producer_steps: 1000000, challenge: string.from(
-        "Bearer"))
+        event_max: 4096, producer_bytes: 65536, producer_steps: 1000000,
+        challenge: string.from("Bearer"))
     let source = result.unwrap(server.fixed(SIM_MEMORY, SIM_MEMORY, tools))
     let mut routes: std.router.Builder[server.Endpoint[App, Ctx]] = std.router.builder()
     result.unwrap(server.mount(mut routes, "/mcp", 8192, 262144, server.handle))
@@ -441,8 +442,8 @@ type WireReply {
 
 fn wire_header(mut fields: List[std.http_client.Header], name: String, value: String) {
     let value_bytes = std.http.copy_bytes(string.as_bytes(value))
-    list.push(mut fields, std.http_client.Header(name: string.from(name), value: Public(
-        take value_bytes)))
+    list.push(mut fields,
+        std.http_client.Header(name: string.from(name), value: Public(take value_bytes)))
 }
 
 fn wire_request(peer: WirePeer, method: String, payload: String, version: Option[String],
@@ -466,8 +467,9 @@ fn wire_request(peer: WirePeer, method: String, payload: String, version: Option
         wire_header(mut headers, "Mcp-Method", "tools/call")
         wire_header(mut headers, "Mcp-Name", "get_weather")
     }
-    let request = std.http_client.Request(method: string.from(method), target: string.from(
-        peer.target), headers: take headers, body: Fixed(string.byte_len(payload)))
+    let request = std.http_client.Request(method: string.from(method),
+        target: string.from(peer.target), headers: take headers,
+        body: Fixed(string.byte_len(payload)))
     let mut connection = result.unwrap(std.http_client.dial(peer.net, peer.address, peer.authority,
         peer.clock, take request, peer.deadline))
     if payload != "" {
@@ -592,10 +594,10 @@ fn expect_tool_text(reply: WireReply, modern: bool, expected: String, progress: 
         fail("tools/call omitted content")
     }
     let format: std.json.Format[List[Map[String, String]]] = result.unwrap(std.json.interop())
-    let items = result.unwrap(std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(
-        raw)), 4096))
-    if list.len(items) != 1 || map.get(items[0], "type") != Some("text") || option.unwrap(map.get(
-        items[0], "text")) != expected {
+    let items = result.unwrap(
+        std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(raw)), 4096))
+    if list.len(items) != 1 || map.get(items[0], "type") != Some("text") || option.unwrap(
+        map.get(items[0], "text")) != expected {
         fail("tools/call did not return the expected tool content")
     }
 }
@@ -612,8 +614,8 @@ fn server_session_and_per_request(n: Net, c: Clock, tasks: Tasks) -> Result[(), 
         authorization: None, deadline: end)
     let (session_clock, take hand) = provide.clock(0, 0)
     let mut time = take hand
-    let (take registry, owner) = result.unwrap(sessions.start(tasks, session_clock, provide.random(
-        17), 1, 1000))
+    let (take registry, owner) = result.unwrap(
+        sessions.start(tasks, session_clock, provide.random(17), 1, 1000))
     let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
     let live = LiveServer(listener: take listener, clock: c, tasks, registry: take registry,
         stop: take stopping)
@@ -682,8 +684,8 @@ fn tool_context_reads_fixture(n: Net, c: Clock, tasks: Tasks, directory: Dir) ->
     string.push_u64(mut authority, int.widen(address.port))
     let peer = WirePeer(net: n, clock: c, address, authority: take authority, target: "/mcp",
         authorization: None, deadline: end)
-    let (take registry, owner) = result.unwrap(sessions.start(tasks, c, provide.random(17), 1,
-        1000))
+    let (take registry, owner) = result.unwrap(
+        sessions.start(tasks, c, provide.random(17), 1, 1000))
     let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
     let live = LiveServer(listener: take listener, clock: c, tasks, registry: take registry,
         stop: take stopping)

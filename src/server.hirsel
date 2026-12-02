@@ -182,8 +182,8 @@ fn ensure_resources_capability(mut srv: McpServer) {
     match srv.capabilities.resources {
         Some(_) => {},
         None => {
-            srv.capabilities.resources = Some(types.ResourcesCapability(subscribe: Some(true),
-                list_changed: Some(true)))
+            srv.capabilities.resources = Some(
+                types.ResourcesCapability(subscribe: Some(true), list_changed: Some(true)))
         },
     }
 }
@@ -847,8 +847,8 @@ fn handle_get_prompt(
     let mut args: Map[String, String] = map.new()
     if let Some(av) = map.get(p, "arguments") {
         let Some(ao) = json_value.as_object(av) else {
-            return Error(errors.protocol_error(InvalidParams,
-                "prompts/get arguments must be object"))
+            return Error(
+                errors.protocol_error(InvalidParams, "prompts/get arguments must be object"))
         }
         for (k, v) in ao {
             let Some(vs) = json_value.as_str(v) else {

@@ -88,8 +88,8 @@ fn test_read_buffer_size_limit_and_recovery() -> Result[(), String] {
         return Error(string.from("buffer must be cleared on overflow"))
     }
     // Can append again after overflow
-    let _ = result.unwrap(stdio.read_buffer_append(mut rb,
-        b"{\"jsonrpc\":\"2.0\",\"method\":\"ok\"}\n"))
+    let _ = result.unwrap(
+        stdio.read_buffer_append(mut rb, b"{\"jsonrpc\":\"2.0\",\"method\":\"ok\"}\n"))
     match stdio.read_buffer_read_message(mut rb) {
         Ok(Some(Notification(n))) => {
             if n.method != "ok" {

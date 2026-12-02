@@ -23,8 +23,8 @@ fn counted_tools(directory: Dir, path: String) -> List[server.Tool[()]] waits {
     let mut tools: List[server.Tool[()]] = list.new()
     let handler: fn(String, NoArguments, server.Caller[()]) -> server.ToolReply waits = answer
     let first: std.json.Format[NoArguments] = result.unwrap(std.json.interop())
-    list.push(mut tools, result.unwrap(server.tool("first", "The first tool", take first,
-        list.new(), Immediate(handler))))
+    list.push(mut tools, result.unwrap(
+        server.tool("first", "The first tool", take first, list.new(), Immediate(handler))))
     if let Some(_) = std.string.find(names, 0, "second") {
         let second: std.json.Format[NoArguments] = result.unwrap(std.json.interop())
         list.push(mut tools, result.unwrap(server.tool("second", "Added by a rewrite", take second,
@@ -76,10 +76,10 @@ fn rewrite_on_ack(take job: (Dir, Receiver[()])) waits {
 
 fn catalog_call(n: Net, c: Clock, peer: streamable_http.Endpoint, session: streamable_http.Session,
     method: String, input: String) -> String waits {
-    let reply = result.unwrap(streamable_http.call(n, c, peer, session, None, option.unwrap(
-        rpc.id_value("1")), method, result.unwrap(rpc.object(input)), CATALOG_MEMORY, 65536,
-        std.clock.deadline_after_ms(host.mono_ns(c), 5000), fn(_notice: streamable_http.Notice) ->
-        bool {
+    let reply = result.unwrap(streamable_http.call(n, c, peer, session, None,
+        option.unwrap(rpc.id_value("1")), method, result.unwrap(rpc.object(input)), CATALOG_MEMORY,
+        65536, std.clock.deadline_after_ms(host.mono_ns(c), 5000), fn(
+        _notice: streamable_http.Notice) -> bool {
         true
     }))
     let streamable_http.Reply(body: take body, ..) = take reply
@@ -96,8 +96,9 @@ fn lists_tool(body: String, name: String) -> bool {
 }
 
 fn watched_catalog(directory: Dir) -> server.Catalog[()] {
-    server.watched(server.Watched(directory, path: string.from(CATALOG_FILE), poll_ms: 10,
-        load: counted_tools), CATALOG_MEMORY, CATALOG_MEMORY)
+    server.watched(
+        server.Watched(directory, path: string.from(CATALOG_FILE), poll_ms: 10, load: counted_tools),
+        CATALOG_MEMORY, CATALOG_MEMORY)
 }
 
 fn start_catalog(n: Net, c: Clock, tasks: Tasks, take config: server.Catalog[()]) -> (
@@ -105,17 +106,18 @@ fn start_catalog(n: Net, c: Clock, tasks: Tasks, take config: server.Catalog[()]
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let mut authority = string.from("127.0.0.1:")
     string.push_u64(mut authority, int.widen(address.port))
-    let (take registry, owner) = result.unwrap(sessions.start(tasks, c, provide.random(17), 1,
-        60000))
+    let (take registry, owner) = result.unwrap(
+        sessions.start(tasks, c, provide.random(17), 1, 60000))
     let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
     let live = LiveServer(listener: take listener, clock: c, tasks, registry: take registry,
         stop: take stopping)
     let running = task.spawn(tasks, bytes 16777216, (take live, take config), serve_catalog)
     let peer = streamable_http.Endpoint(address: std.net.localhost(address.port),
-        authority: take authority, target: string.from("/mcp"), origin: string.from(
-        "http://mcp.local"), security: Plain)
-    let session = result.unwrap(streamable_http.connect(n, c, peer, None, rpc.Identity(name: "law",
-        version: "1"), CATALOG_MEMORY, 65536, std.clock.deadline_after_ms(host.mono_ns(c), 5000)))
+        authority: take authority, target: string.from("/mcp"),
+        origin: string.from("http://mcp.local"), security: Plain)
+    let session = result.unwrap(streamable_http.connect(n, c, peer, None,
+        rpc.Identity(name: "law", version: "1"), CATALOG_MEMORY, 65536,
+        std.clock.deadline_after_ms(host.mono_ns(c), 5000)))
     (take peer, take session, take stop, take running, take owner)
 }
 
@@ -146,10 +148,10 @@ fn dynamic_catalog_reloads_only_on_change(n: Net, c: Clock, tasks: Tasks, direct
     let rewriting = task.spawn(tasks, bytes 1048576, (directory, take waiting), rewrite_on_ack)
     let mut changes = 0u64
     let listen = streamable_http.call(n, c, peer, session, None, option.unwrap(rpc.id_value("2")),
-        "subscriptions/listen", result.unwrap(rpc.object(
-        "{\"notifications\":{\"toolsListChanged\":true}}")), CATALOG_MEMORY, 65536,
-        std.clock.deadline_after_ms(host.mono_ns(c), 5000), fn(notice: streamable_http.Notice) ->
-        bool {
+        "subscriptions/listen",
+        result.unwrap(rpc.object("{\"notifications\":{\"toolsListChanged\":true}}")),
+        CATALOG_MEMORY, 65536, std.clock.deadline_after_ms(host.mono_ns(c), 5000), fn(
+        notice: streamable_http.Notice) -> bool {
         if notice.method == "notifications/subscriptions/acknowledged" {
             result.unwrap(channel.try_send(ready, ()))
             return true

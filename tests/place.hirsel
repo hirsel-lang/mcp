@@ -1,0 +1,110 @@
+fn place_schema(mut _d: store.Declare) -> Result[(), store.Error] {
+    Ok(())
+}
+
+fn place_entries(mut _r: runner.Registry[(), ()]) -> Result[(), runner.RegisterError] {
+    Ok(())
+}
+
+fn mint_binding(_seed: (), _h: (), _req: ()) -> Result[(), Capacity] {
+    Ok(())
+}
+
+fn place_bind(_g: (), token: Bytes) -> Result[runner.BindAnswer[runner.BoundCaller],
+    runner.BindRefusal] {
+    let subject = if token == b"Bearer north-key" {
+        b"alice"
+    } else if token == b"Bearer south-key" {
+        b"bob"
+    } else {
+        return Error(Rejected)
+    }
+    Ok(Named(runner.BoundCaller(caller: store.Caller(issuer: 7u8, subject: take subject),
+        expires_at_ms: None)))
+}
+
+fn caller_weather(name: String, _arg: WeatherInput, mut _call: server.Call, _c: Clock,
+    caller: server.Caller[store.Caller]) -> server.Step {
+    let identity = server.context(caller)
+    if name != "get_weather" {
+        return ToolError("wrong tool name")
+    }
+    if identity.issuer != 7u8 {
+        return ToolError("wrong issuer")
+    }
+    Text(result.unwrap(string.from_utf8(clone(identity.subject))))
+}
+
+@test
+fn place_front_binds_streamed_tools(c: Clock, r: Random, tasks: Tasks, n: Net, trace: Telemetry) ->
+    Result[(), ()] waits {
+    let (take sessions, session_owner) = result.unwrap(sessions.start(tasks, c, r, 4, 60000))
+    let source = result.unwrap(server.fixed(SIM_MEMORY, SIM_MEMORY, fn() -> List[server.Tool[
+        store.Caller]] {
+        weather_tools(caller_weather)
+    }))
+    let (take tools, catalog_owner) = result.unwrap(server.catalog(tasks, take source))
+    let site = server.Server(identity: rpc.Identity(name: "ExampleServer", version: "1.0.0"),
+        origins: list.new(), resources: list.new(), event_max: 4096, producer_bytes: 65536,
+        producer_steps: 1000000, challenge: "Bearer")
+    let mut routes: std.router.Builder[runner.HttpConnection[(), (), server.PlaceEndpoint]] =
+        std.router.builder()
+    result.unwrap(server.mount_place(mut routes, "/mcp", 8192, 262144))
+    let app = runner.PlaceHttp(raw: take routes,
+        app: server.place_endpoint(take site, take sessions, take tools), managed: list.new(),
+        http: live_config(), err: discard_diagnostics(),
+        relay: runner.RelayConfig(http_max: 4, sends_max: 4, positions_max: 4, arg_max: 4096),
+        server_bytes: Some(33554432), state_bytes: Some(2097152), request_bytes: Some(65536),
+        subscription_read_bytes: None, frame_bytes: Some(65536), stream_queue: Some(4))
+    let mint = runner.Mint(seed: (), mint: mint_binding, mint_bytes: 8192, mint_steps: 100000)
+    let config: runner.PlaceConfig[(), (), (), server.PlaceEndpoint] = runner.PlaceConfig(
+        startup: None, backing: runner.memory_backing(), sizes: store.default_settings(),
+        selection: Current(0), place: code.describe(place_entries), n_place: 1048576,
+        schema: code.describe(place_schema),
+        session: runner.wire_defaults(262144, std.http_origin.native_origin()), max_sessions: 4,
+        proxies: list.new(), publisher_bytes: Some(8388608), listen: Network(std.net.localhost(0)),
+        net: n, tasks, clock: c, random: r, telemetry: trace,
+        stop: runner.Stop(lag_ms: 1, grace_ms: 2000),
+        wire: Some(runner.wire(code.describe(place_bind), 8192, 100000)),
+        grants: Some(runner.Grants(attempt: None, call: None, claim: None, bind: Some(take mint))),
+        triggers: None, idle: None, http: Some(take app), members: None)
+    let place = result.unwrap(runner.fixture.start(take config, 5000))
+    let address = option.unwrap(runner.fixture.status(place).addr)
+    let deadline = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
+    let mut peer = WirePeer(net: n, clock: c, address, authority: "localhost", target: "/mcp",
+        authorization: Some("Bearer north-key"), deadline)
+    let version = Some("2025-06-18")
+    let session = Some(open_weather_session(peer, LEGACY_INITIALIZE, "2025-06-18"))
+    if wire_request(peer, "POST", LEGACY_INITIALIZED, version, session, false).status != 202 {
+        fail("session did not become ready")
+    }
+    expect_tool_text(wire_request(peer, "POST", LEGACY_WEATHER, version, session, false), false,
+        "alice", false)
+    peer.authorization = Some("Bearer south-key")
+    if wire_request(peer, "DELETE", "", version, session, false).status != 404 {
+        fail("another bound Caller could end the session")
+    }
+    let south_session = Some(open_weather_session(peer, LEGACY_INITIALIZE, "2025-06-18"))
+    if wire_request(peer, "POST", LEGACY_INITIALIZED, version, south_session, false).status != 202 {
+        fail("the second Caller's session did not become ready")
+    }
+    expect_tool_text(wire_request(peer, "POST", LEGACY_WEATHER, version, south_session, false),
+        false, "bob", false)
+    peer.authorization = Some("Bearer north-key")
+    expect_tool_text(wire_request(peer, "POST", LEGACY_WEATHER, version, session, false), false,
+        "alice", false)
+    peer.authorization = Some("Bearer wrong")
+    if wire_request(peer, "POST", LEGACY_WEATHER, version, session, false).status != 401 {
+        fail("a refused Runner credential reached the tool")
+    }
+    peer.target = "/hirsel/status?probe=1"
+    let status = wire_request(peer, "GET", "", None, None, false)
+    if status.status != 200 || rpc.field_text(result.unwrap(rpc.object(status.body)), "phase") !=
+        Some("ready") {
+        fail("the same Front did not serve the Place status route")
+    }
+    let _ = result.unwrap(runner.fixture.end(take place, 5000))
+    result.unwrap(task.join(take catalog_owner))
+    result.unwrap(task.join(take session_owner))
+    Ok(())
+}

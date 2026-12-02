@@ -208,8 +208,8 @@ fn build_demo_server() -> server.McpServer {
 fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
     let srv = build_demo_server()
     let (take client_tr, take server_tr) = transport.in_memory_pair(64)
-    let srv_task = task.spawn(tasks, bytes 16777216, ServerTaskJob(srv: take srv,
-        tr: take server_tr), run_server_job)
+    let srv_task = task.spawn(tasks, bytes 16777216,
+        ServerTaskJob(srv: take srv, tr: take server_tr), run_server_job)
     let mut copts = client.default_options()
     copts.enforce_strict_capabilities = true
     let mut cl = client.new(types.implementation("test-client", "0.1.0"), take copts)
@@ -630,8 +630,8 @@ fn test_pagination_and_strict_capabilities(tasks: Tasks) -> Result[(), String] w
         idx += 1
     }
     let (take client_tr, take server_tr) = transport.in_memory_pair(64)
-    let srv_task = task.spawn(tasks, bytes 16777216, ServerTaskJob(srv: take srv,
-        tr: take server_tr), run_server_job)
+    let srv_task = task.spawn(tasks, bytes 16777216,
+        ServerTaskJob(srv: take srv, tr: take server_tr), run_server_job)
     let mut copts = client.default_options()
     copts.enforce_strict_capabilities = true
     let mut cl = client.new(types.implementation("paged-client", "1.0.0"), take copts)

@@ -111,8 +111,8 @@ fn test_streamable_http_engine_spec_errors_and_resumability(rand_cap: Random) ->
             body_too_large: false,
         ),
     )
-    if r_put.status != 405 || find_hdr(r_put.headers, "Allow") != Some(string.from(
-        "GET, POST, DELETE")) {
+    if r_put.status != 405 || find_hdr(r_put.headers, "Allow") != Some(
+        string.from("GET, POST, DELETE")) {
         return Error(string.from("expected 405 with Allow: GET, POST, DELETE"))
     }
     // 3. Missing Accept -> 406

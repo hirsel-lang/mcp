@@ -39,8 +39,8 @@ fn loader(directory: Dir, marker: String) -> List[mcp.server.Tool[()]] waits {
     let mut tools: List[mcp.server.Tool[()]] = list.new()
     let echo_format: std.json.Format[EchoInput] = result.unwrap(std.json.interop())
     let progress_format: std.json.Format[ProgressInput] = result.unwrap(std.json.interop())
-    list.push(mut tools, result.unwrap(mcp.server.tool("echo", "Echo text", take echo_format,
-        list.new(), Streamed(echo))))
+    list.push(mut tools, result.unwrap(
+        mcp.server.tool("echo", "Echo text", take echo_format, list.new(), Streamed(echo))))
     list.push(mut tools, result.unwrap(mcp.server.tool("progress", "Report progress",
         take progress_format, list.new(), Streamed(progress))))
     let mut seen = string.new()
@@ -62,8 +62,8 @@ fn config() -> std.http.Config {
         fields_max: 64, pipeline_max: 8192, body_inline: 8192, body_max: MEMORY, out_cap: 4096,
         handler_bytes: MEMORY, first_head_ms: 5000, idle_ms: 5000, head_ms: 5000, body_ms: 5000,
         handler_ms: 5000, write_ms: 5000, drain_ms: 500, linger_ms: 10, drain_max: 8192,
-        streams_max: 1, state_max: 0, reads_max: 1, heartbeat_ms: 150, lease: result.unwrap(
-        std.stream.lease(20000)))
+        streams_max: 1, state_max: 0, reads_max: 1, heartbeat_ms: 150,
+        lease: result.unwrap(std.stream.lease(20000)))
 }
 
 fn serve(n: Net, c: Clock, tasks: Tasks, random: Random, dir: Dir, out: Stdout,
@@ -77,12 +77,12 @@ fn serve(n: Net, c: Clock, tasks: Tasks, random: Random, dir: Dir, out: Stdout,
     list.push(mut resources, mcp.server.TextResourceHandler(info: mcp.server.Resource(
         uri: string.from("fixture://notes/readme"), name: string.from("Readme"),
         mimeType: string.from("text/plain")), read: note))
-    let state = mcp.server.Server(identity: mcp.rpc.Identity(name: string.from("hirsel-mcp"),
-        version: string.from("1")), origins: take origins, resources: take resources,
-        event_max: 65536, producer_bytes: MEMORY, producer_steps: 10000000, challenge: string.from(
-        "Bearer"))
-    let source = mcp.server.watched(mcp.server.Watched(directory: dir, path: string.from(
-        "catalog.changed"), poll_ms: 100, load: loader), MEMORY, MEMORY)
+    let state = mcp.server.Server(
+        identity: mcp.rpc.Identity(name: string.from("hirsel-mcp"), version: string.from("1")),
+        origins: take origins, resources: take resources, event_max: 65536, producer_bytes: MEMORY,
+        producer_steps: 10000000, challenge: string.from("Bearer"))
+    let source = mcp.server.watched(mcp.server.Watched(directory: dir,
+        path: string.from("catalog.changed"), poll_ms: 100, load: loader), MEMORY, MEMORY)
     let (take registry, _owner) = result.unwrap(mcp.sessions.start(tasks, c, random, 256, 3600000))
     let mut routes: std.router.Builder[mcp.server.Endpoint[(), ()]] = std.router.builder()
     result.unwrap(mcp.server.mount(mut routes, "/mcp", MEMORY, 2 * MEMORY, mcp.server.handle))
@@ -90,9 +90,9 @@ fn serve(n: Net, c: Clock, tasks: Tasks, random: Random, dir: Dir, out: Stdout,
     string.push_u64(mut ready, int.widen(addr.port))
     string.push(mut ready, "\n")
     result.unwrap(stdout.write(out, ready))
-    result.unwrap(mcp.server.serve(take listeners, c, tasks, errors, config(), result.unwrap(
-        std.router.build(take routes)), take state, take source, take registry, 4096, fn() {}, fn(
-        _token: Option[String], _app: ()) -> Option[mcp.server.Admitted[()]] {
+    result.unwrap(mcp.server.serve(take listeners, c, tasks, errors, config(),
+        result.unwrap(std.router.build(take routes)), take state, take source, take registry, 4096,
+        fn() {}, fn(_token: Option[String], _app: ()) -> Option[mcp.server.Admitted[()]] {
         Some(mcp.server.Admitted(principal: list.new(), value: ()))
     }, None))
 }
@@ -101,9 +101,9 @@ fn invoke(n: Net, c: Clock, peer: mcp.streamable_http.Endpoint,
     session: mcp.streamable_http.Session, method: String, input: String, notice: scoped fn(
     mcp.streamable_http.Notice) -> bool) -> Result[String, mcp.streamable_http.Error] waits {
     let id = option.unwrap(mcp.rpc.id_value("1"))
-    let reply = mcp.streamable_http.call(n, c, peer, session, None, take id, method, result.unwrap(
-        mcp.rpc.object(input)), MEMORY, 65536, std.clock.deadline_after_ms(host.mono_ns(c), 5000),
-        notice)?
+    let reply = mcp.streamable_http.call(n, c, peer, session, None, take id, method,
+        result.unwrap(mcp.rpc.object(input)), MEMORY, 65536,
+        std.clock.deadline_after_ms(host.mono_ns(c), 5000), notice)?
     let mcp.streamable_http.Reply(body: take body, ..) = take reply
     Ok(take body)
 }
@@ -124,16 +124,16 @@ fn expect_content(result_body: String, key: String, expected: String) {
 
 fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
     let peer = mcp.streamable_http.Endpoint(address: std.net.localhost(port),
-        authority: string.from(authority), target: string.from("/mcp"), origin: string.from(
-        "http://mcp.local"), security: Plain)
+        authority: string.from(authority), target: string.from("/mcp"),
+        origin: string.from("http://mcp.local"), security: Plain)
     let identity = mcp.rpc.Identity(name: string.from("hirsel-test"), version: string.from("1"))
     let session = result.unwrap(mcp.streamable_http.connect(n, c, peer, None, identity, MEMORY,
         65536, std.clock.deadline_after_ms(host.mono_ns(c), 5000)))
     if mcp.streamable_http.protocol_version(session) != mcp.rpc.REVISION {
         fail("negotiated a session version with a per-request server")
     }
-    let discover = result.unwrap(invoke(n, c, peer, session, "server/discover", "{}",
-        ignore_notice))
+    let discover = result.unwrap(
+        invoke(n, c, peer, session, "server/discover", "{}", ignore_notice))
     let discover_fields = result.unwrap(mcp.rpc.object(discover))
     if map.get(discover_fields, "supportedVersions") != Some("[\"2026-07-28\"]") {
         fail("discovery advertised revisions outside the per-request transport")
@@ -156,11 +156,11 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
         take request_id, echo_tool, string.from("{\"text\":\" café \"}"), None, MEMORY, 65536,
         std.clock.deadline_after_ms(host.mono_ns(c), 5000), ignore_notice))
     expect_content(echo_reply.body, "content", " café ")
-    let failed_tool = result.unwrap(invoke(n, c, peer, session, "tools/call",
-        "{\"name\":\"failure\"}", ignore_notice))
+    let failed_tool = result.unwrap(
+        invoke(n, c, peer, session, "tools/call", "{\"name\":\"failure\"}", ignore_notice))
     expect_content(failed_tool, "isError", "true")
-    let resources = result.unwrap(invoke(n, c, peer, session, "resources/list", "{}",
-        ignore_notice))
+    let resources = result.unwrap(
+        invoke(n, c, peer, session, "resources/list", "{}", ignore_notice))
     expect_content(resources, "resources", "fixture://notes/readme")
     let note_result = result.unwrap(invoke(n, c, peer, session, "resources/read",
         "{\"uri\":\"fixture://notes/readme\"}", ignore_notice))

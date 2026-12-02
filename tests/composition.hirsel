@@ -19,8 +19,8 @@ fn verify_account(token: Option[String], calls: Sender[(Principal, u32)]) -> Opt
     } else {
         return None
     }
-    Some(server.Admitted(principal: take principal, value: DocumentContext(account,
-        calls: channel.sender(calls))))
+    Some(server.Admitted(principal: take principal,
+        value: DocumentContext(account, calls: channel.sender(calls))))
 }
 
 fn read_document(name: String, arguments: ReadDocument, mut call: server.Call, clock: Clock,
@@ -62,8 +62,8 @@ fn accept_socket(take socket: std.upgrade.Taken) waits {
 
 fn app_socket(req: std.http.Request, scratch: Region, mut resp: std.http.Responder,
     app: AppConnection) -> Result[std.http.Outcome, std.http.HandlerError] {
-    std.http.websocket_upgrade(req, std.http_origin.native_origin(), None, 4096, Encoded(list.new(),
-        accept_socket))
+    std.http.websocket_upgrade(req, std.http_origin.native_origin(), None, 4096,
+        Encoded(list.new(), accept_socket))
 }
 
 fn app_tools() -> List[server.Tool[DocumentContext]] {
@@ -113,16 +113,16 @@ fn serve_app(take job: (LiveServer, Sender[(Principal, u32)])) waits {
 
 fn expect_upgrade(peer: WirePeer) waits {
     let until = At(peer.clock, peer.deadline)
-    let (take read_half, take write_half) = net.split(result.unwrap(host.connect(peer.net,
-        peer.address, until)))
+    let (take read_half, take write_half) = net.split(
+        result.unwrap(host.connect(peer.net, peer.address, until)))
     let mut reader = take read_half
     let mut writer = take write_half
     let request =
         b"GET /socket HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
     let mut sent = 0u64
     while sent < list.len(request) {
-        let wrote = result.unwrap(host.send_pair(mut writer, list.slice(request, sent, list.len(
-            request)), b"", until))
+        let wrote = result.unwrap(
+            host.send_pair(mut writer, list.slice(request, sent, list.len(request)), b"", until))
         if wrote == 0 {
             fail("upgrade request closed")
         }
@@ -134,8 +134,8 @@ fn expect_upgrade(peer: WirePeer) waits {
         match std.http1.response(wire, mut head) {
             Complete => break,
             Partial => {
-                if result.unwrap(host.recv_bounded(mut reader, mut wire, 1024 - list.len(wire),
-                    until)) == 0 {
+                if result.unwrap(
+                    host.recv_bounded(mut reader, mut wire, 1024 - list.len(wire), until)) == 0 {
                     fail("upgrade response closed")
                 }
             },
@@ -156,8 +156,8 @@ fn principals_share_one_listener(n: Net, c: Clock, tasks: Tasks) -> Result[(), (
     string.push_u64(mut authority, int.widen(address.port))
     let mut peer = WirePeer(net: n, clock: c, address, authority: take authority, target: "/mcp",
         authorization: Some("Bearer north-key"), deadline: end)
-    let (take registry, owner) = result.unwrap(sessions.start(tasks, c, provide.random(17), 2,
-        60000))
+    let (take registry, owner) = result.unwrap(
+        sessions.start(tasks, c, provide.random(17), 2, 60000))
     let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
     let (calls, seen): (Sender[(Principal, u32)], Receiver[(Principal, u32)]) = channel.new(8)
     let live = LiveServer(listener: take listener, clock: c, tasks, registry: take registry,
@@ -235,7 +235,7 @@ fn principals_share_one_listener(n: Net, c: Clock, tasks: Tasks) -> Result[(), (
     result.unwrap(channel.send(stop, end))
     result.unwrap(task.join(take running))
     result.unwrap(task.join(take owner))
-    for (account, expected_page) in[(North, 2u32), (South, 5u32), (North, 2u32)] {
+    for (account, expected_page) in [(North, 2u32), (South, 5u32), (North, 2u32)] {
         let (actual, page) = result.unwrap(channel.try_receive(seen))
         if actual != account || page != expected_page {
             fail("wrong tool caller or decoded page")

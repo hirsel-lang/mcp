@@ -82,8 +82,8 @@ fn whoami(name: String, _arguments: WeatherInput, caller: server.Caller[store.Ca
 fn whoami_tools(caller: server.Caller[store.Caller]) -> List[server.Tool[store.Caller]] {
     let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
     let mut tools: List[server.Tool[store.Caller]] = list.new()
-    list.push(mut tools, result.unwrap(server.tool("whoami", "The seated caller", take format,
-        list.new(), Immediate(whoami))))
+    list.push(mut tools, result.unwrap(
+        server.tool("whoami", "The seated caller", take format, list.new(), Immediate(whoami))))
     if server.context(caller).subject == b"alice" {
         let private_format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
         list.push(mut tools, result.unwrap(server.tool("private", "A caller-specific tool",
@@ -132,8 +132,8 @@ fn tool_text(reply: WireReply) -> String {
         fail("tools/call omitted content")
     }
     let format: std.json.Format[List[Map[String, String]]] = result.unwrap(std.json.interop())
-    let items = result.unwrap(std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(
-        raw)), 4096))
+    let items = result.unwrap(
+        std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(raw)), 4096))
     if list.len(items) != 1 {
         fail("tools/call returned other than one content item")
     }
@@ -162,8 +162,8 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     string.push_u64(mut authority, int.widen(address.port))
     let mut peer = WirePeer(net: n, clock: c, address, authority: take authority, target: "/mcp",
         authorization: bearer_of(T_ALICE), deadline: end)
-    let (take registry, owner) = result.unwrap(sessions.start(tasks, c, provide.random(17), 2,
-        60000))
+    let (take registry, owner) = result.unwrap(
+        sessions.start(tasks, c, provide.random(17), 2, 60000))
     let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
     let live = LiveServer(listener: take listener, clock: c, tasks, registry: take registry,
         stop: take stopping)
@@ -182,7 +182,7 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     assert(tool_text(wire_request(peer, "POST", PRIVATE_TOOL, version, session, false)) ==
         "private:9:alice")
     // Each refused token, and none at all, gets 401 with the RFC 9728 challenge.
-    for token in[T_EXPIRED, T_OTHER_AUD, T_OTHER_ISS, T_UNKNOWN_KID] {
+    for token in [T_EXPIRED, T_OTHER_AUD, T_OTHER_ISS, T_UNKNOWN_KID] {
         peer.authorization = bearer_of(token)
         if !refused_with_challenge(wire_request(peer, "POST", WHOAMI, version, session, false)) {
             fail("a refused token did not get 401 with the resource_metadata challenge")
@@ -232,8 +232,8 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
         fail("the metadata omitted authorization_servers")
     }
     let format: std.json.Format[List[String]] = result.unwrap(std.json.interop())
-    let servers = result.unwrap(std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(
-        raw)), 4096))
+    let servers = result.unwrap(
+        std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(raw)), 4096))
     if list.len(servers) != 1 || servers[0] != BEARER_ISS {
         fail("the metadata authorization server is not the issuer")
     }

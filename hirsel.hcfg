@@ -36,6 +36,7 @@ pkg_v1.Workspace(
 )), 
             ("std", Toolchain(package: "std", major: 1, authority: [])),
             ("store", Toolchain(package: "store", major: 1, authority: [])),
+            ("runner", Toolchain(package: "runner", major: 1, authority: [])),
             ("jwtbind", Toolchain(package: "jwtbind", major: 1, authority: [])),
         ],
         tests: Some(Tests(
@@ -49,6 +50,7 @@ pkg_v1.Workspace(
                 ("tests/rpc.hirsel", "laws"),
                 ("tests/legacy.hirsel", "laws"),
                 ("tests/composition.hirsel", "laws"),
+                ("tests/place.hirsel", "laws"),
                 ("tests/bearer.hirsel", "laws"),
                 ("tests/catalog.hirsel", "laws"),
                 ("tests/sessions.hirsel", "sessions"),
@@ -63,6 +65,14 @@ pkg_v1.Workspace(
                 Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
             ],
             runs: [
+                ("hirsel.ai/mcp@1/laws/place_front_binds_streamed_tools", TestRun(
+                    root_limit: Some(1342177280),
+                    grant_change: Some(ReplaceNonDir([
+                        Clock, Random, Tasks, Telemetry,
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
+                    ])),
+                )),
             ("hirsel.ai/mcp@1/laws/tool_context_reads_fixture", TestRun(grant_change: Some(ReplaceDirs([Dir(
                 ".")])))),
             ("hirsel.ai/mcp@1/laws/dynamic_catalog_reloads_only_on_change", TestRun(grant_change: Some(

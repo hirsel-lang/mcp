@@ -252,14 +252,14 @@ pub fn decode_message_value(v: json_value.JsonValue) -> Result[JsonRpcMessage, W
     let has_id = map.contains(obj, "id")
     if has_method {
         if has_result || has_error {
-            return Error(InvalidSchema(string.from(
-                "Message cannot have both method and result/error")))
+            return Error(
+                InvalidSchema(string.from("Message cannot have both method and result/error")))
         }
         // Strict key check: only jsonrpc, id (for request), method, params allowed.
         for (k, _) in obj {
             if k != "jsonrpc" && k != "id" && k != "method" && k != "params" {
-                return Error(InvalidSchema(string.from(
-                    "Unknown field in JSON-RPC request/notification")))
+                return Error(
+                    InvalidSchema(string.from("Unknown field in JSON-RPC request/notification")))
             }
         }
         let Some(method) = json_value.obj_get_str(obj, "method") else {
@@ -295,13 +295,13 @@ pub fn decode_message_value(v: json_value.JsonValue) -> Result[JsonRpcMessage, W
     }
     if has_result {
         if has_error || !has_id {
-            return Error(InvalidSchema(string.from(
-                "Result response requires id and must not have error")))
+            return Error(
+                InvalidSchema(string.from("Result response requires id and must not have error")))
         }
         for (k, _) in obj {
             if k != "jsonrpc" && k != "id" && k != "result" {
-                return Error(InvalidSchema(string.from(
-                    "Unknown field in JSON-RPC result response")))
+                return Error(
+                    InvalidSchema(string.from("Unknown field in JSON-RPC result response")))
             }
         }
         let Some(id_val) = map.get(obj, "id") else {
@@ -698,8 +698,8 @@ pub fn client_capabilities_from_json(
         None => None,
         Some(ev) => {
             let Some(eo) = json_value.as_object(ev) else {
-                return Error(InvalidSchema(string.from(
-                    "capabilities.elicitation must be an object")))
+                return Error(
+                    InvalidSchema(string.from("capabilities.elicitation must be an object")))
             }
             // Per spec: empty elicitation object `{}` implies form support for backwards compatibility
             let has_form = map.contains(eo, "form")
@@ -717,8 +717,8 @@ pub fn client_capabilities_from_json(
         None => None,
         Some(ev) => {
             let Some(eo) = json_value.as_object(ev) else {
-                return Error(InvalidSchema(string.from(
-                    "capabilities.experimental must be an object")))
+                return Error(
+                    InvalidSchema(string.from("capabilities.experimental must be an object")))
             }
             Some(json_value.clone_object(eo))
         },
@@ -727,8 +727,8 @@ pub fn client_capabilities_from_json(
         None => None,
         Some(ev) => {
             let Some(eo) = json_value.as_object(ev) else {
-                return Error(InvalidSchema(string.from(
-                    "capabilities.extensions must be an object")))
+                return Error(
+                    InvalidSchema(string.from("capabilities.extensions must be an object")))
             }
             Some(json_value.clone_object(eo))
         },
@@ -882,8 +882,8 @@ pub fn server_capabilities_from_json(
         None => None,
         Some(ev) => {
             let Some(eo) = json_value.as_object(ev) else {
-                return Error(InvalidSchema(string.from(
-                    "capabilities.experimental must be an object")))
+                return Error(
+                    InvalidSchema(string.from("capabilities.experimental must be an object")))
             }
             Some(json_value.clone_object(eo))
         },
@@ -892,8 +892,8 @@ pub fn server_capabilities_from_json(
         None => None,
         Some(ev) => {
             let Some(eo) = json_value.as_object(ev) else {
-                return Error(InvalidSchema(string.from(
-                    "capabilities.extensions must be an object")))
+                return Error(
+                    InvalidSchema(string.from("capabilities.extensions must be an object")))
             }
             Some(json_value.clone_object(eo))
         },

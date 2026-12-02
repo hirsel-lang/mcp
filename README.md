@@ -131,6 +131,19 @@ any other principal gets HTTP 404 for that session, as if it did not exist,
 and cannot end it. A public endpoint's callers share one principal (empty
 bytes).
 
+### Mount on a Runner Place
+
+Use `server.mount_place` with the Place's raw router and put the factory from
+`server.place_endpoint` in `PlaceHttp.app`. Start the MCP session registry and
+tool catalog once before serving the Place. MCP and the Place's other routes
+share the Front listener.
+
+The mount requires an Authorization bearer and uses the Place's configured
+bind mint and binder. Tools receive the verified `store.Caller` through
+`server.context`, and the session registry keys access by that Caller's issuer
+and subject. Runner checks binding expiry and revocation when releasing stream
+output.
+
 ### Bearer JWT admission
 
 `server.mount_bearer` makes an endpoint an OAuth protected resource

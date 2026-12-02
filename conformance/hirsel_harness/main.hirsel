@@ -482,8 +482,8 @@ fn run_http_client_mode(
     let mut add_args: Map[String, mcp.json_value.JsonValue] = map.new()
     mcp.json_value.obj_set_i64(mut add_args, "a", 10)
     mcp.json_value.obj_set_i64(mut add_args, "b", 32)
-    let add_res = match mcp.streamable_http.http_client_call_tool(mut cl, "add", Some(
-        take add_args)) {
+    let add_res = match mcp.streamable_http.http_client_call_tool(mut cl, "add",
+        Some(take add_args)) {
         Ok(take r) => take r,
         Error(_) => {
             let _ = stdout.write(out_cap, "{\"ok\":false,\"step\":\"call_tool\"}\n")

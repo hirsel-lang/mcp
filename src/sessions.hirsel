@@ -67,8 +67,8 @@ fn create(table: Table, mut rows: Rows, version: String, principal: Bytes, now: 
         return None
     }
     let expires = std.clock.deadline_after_ms(now, table.lifetime_ms)
-    map.insert(mut rows, string.from(id), Session(version: string.from(version), principal: clone(
-        principal), expires, ready: false))
+    map.insert(mut rows, string.from(id),
+        Session(version: string.from(version), principal: clone(principal), expires, ready: false))
     Some(take id)
 }
 
@@ -149,8 +149,8 @@ fn run(take table: Table) waits {
 /// Opens a session that only `principal`, the admitted caller's identity, may use.
 pub fn open(registry: Registry, version: String, principal: Bytes) -> Option[String] waits {
     let (to, from): (Sender[Option[String]], Receiver[Option[String]]) = channel.new(1)
-    if let Error(_) = channel.send(registry.requests, Open(string.from(version), clone(principal),
-        take to)) {
+    if let Error(_) = channel.send(registry.requests,
+        Open(string.from(version), clone(principal), take to)) {
         return None
     }
     match channel.receive(from) {
@@ -162,8 +162,8 @@ pub fn open(registry: Registry, version: String, principal: Bytes) -> Option[Str
 pub fn access(registry: Registry, take id: String, take version: Option[String], principal: Bytes,
     action: Action) -> Result[(), u16] waits {
     let (to, from): (Sender[Result[(), u16]], Receiver[Result[(), u16]]) = channel.new(1)
-    if let Error(_) = channel.send(registry.requests, Access(take id, take version, clone(
-        principal), action, take to)) {
+    if let Error(_) = channel.send(registry.requests,
+        Access(take id, take version, clone(principal), action, take to)) {
         return Error(503)
     }
     match channel.receive(from) {

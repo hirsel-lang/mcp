@@ -51,16 +51,16 @@ fn jsonrpc_framing() -> Result[(), ()] {
     refused("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1.5}", -32600)
     refused("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1,\"params\":[]}", -32602)
     refused("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1,\"\\u0069d\":2}", -32600)
-    let hello = result.unwrap(rpc.request(
-        "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"01\"}"))
+    let hello = result.unwrap(
+        rpc.request("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"01\"}"))
     let expected = "{\"jsonrpc\":\"2.0\",\"id\":\"01\",\"result\":{\"resultType\":\"complete\"}}"
     let rpc.Request(id: take hello_id, method: _, params: _) = take hello
     let Some(take id) = take hello_id else {
         fail("lost string ID")
     }
     expect(rpc.encode_result(id, map.new()) == expected)
-    let big = result.unwrap(rpc.request(
-        "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":9223372036854775808}"))
+    let big = result.unwrap(
+        rpc.request("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":9223372036854775808}"))
     let rpc.Request(id: take big_request_id, method: _, params: _) = take big
     let Some(take big_id) = take big_request_id else {
         fail("lost integer ID")
