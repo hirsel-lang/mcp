@@ -1,20 +1,12 @@
-// Core JSON, constants, error classification, and JSON-RPC 2.0 schema tests.
+// Constants, error classification, and JSON-RPC 2.0 schema tests.
 @test
-fn test_json_value_roundtrip() -> Result[(), String] {
-    let raw = "{\"a\":1,\"b\":true,\"c\":null,\"d\":\"hi\",\"e\":[1,2.5,-3]}"
-    let Ok(val) = json_value.parse(raw) else {
-        return Error(string.from("parse failed"))
-    }
-    let out = json_value.stringify(val)
-    let Ok(val2) = json_value.parse(out) else {
-        return Error(string.from("re-parse failed"))
-    }
-    if !json_value.equal(val, val2) {
-        return Error(string.from("values not equal"))
-    }
-    if json_value.count_elements_bounded(val, 100) != 8 {
-        return Error(string.from("expected 8 elements"))
-    }
+fn test_jsonrpc_payload_retains_number_spelling() -> Result[(), ()] {
+    let source =
+        "{\"result\":{\"z\":1e20,\"a\":[-0,1.50,9007199254740993]},\"jsonrpc\":\"2.0\",\"id\":7}"
+    let message = result.unwrap(types.decode_message(source))
+    let copied = types.clone_message(message)
+    assert(types.encode_message(copied) ==
+        "{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{\"a\":[-0,1.50,9007199254740993],\"z\":1e20}}")
     Ok(())
 }
 

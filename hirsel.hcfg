@@ -1,13 +1,19 @@
 pkg_v1.Workspace(
     members: ["conformance/hirsel_harness", "conformance/router_harness"],
+    dependencies: Some([
+        ("json_value", Published(package: "hirsel.ai/json_value", major: 1,
+            root: "sha256:c78d5b78c132a54f1176bf470c45dbe69b2732cdd2bc4fd83d7451348dcab70c",
+            locator: Git(url: "https://github.com/hirsel-lang/formats",
+                rev: "568883a5a2f975e5f0ac69336025287685482bbe", reference: None, dir: Some("packages/json_value")),
+            authority: [])),
+    ]),
     root_package: Some(Package(
         name: "hirsel.ai/mcp",
         version: "1.0.0",
-        min_hirsel: "0.4.4",
+        min_hirsel: "0.4.5",
         description: Some("Model Context Protocol clients and servers for Hirsel."),
         charge: ChargeV1,
         sources: [
-            ("src/json_value.hirsel", "json_value"),
             ("src/constants.hirsel", "constants"),
             ("src/errors.hirsel", "errors"),
             ("src/validation.hirsel", "validation"),
@@ -34,6 +40,7 @@ pkg_v1.Workspace(
         rev: "0d14540a5197a5ca7c7786be5d10043b02a8585d", reference: None, dir: None),
     authority: [],
 )), 
+            ("json_value", Inherit),
             ("std", Toolchain(package: "std", major: 1, authority: [])),
             ("store", Toolchain(package: "store", major: 1, authority: [])),
             ("runner", Toolchain(package: "runner", major: 1, authority: [])),

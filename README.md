@@ -25,7 +25,6 @@ endpoint on their own HTTP router with per-request authorization.
 
 | Module | File | Purpose |
 |---|---|---|
-| `json_value` | `src/json_value.hirsel` | Owned JSON AST, parser (`std.json.parse_tree`), writer, equality, element budget counter |
 | `constants` | `src/constants.hirsel` | Protocol versions, JSON-RPC constants, reserved `_meta` keys, protocol era helpers |
 | `errors` | `src/errors.hirsel` | `ProtocolErrorCode`, `ProtocolError` classification, `SdkErrorCode`, `SdkError` |
 | `validation` | `src/validation.hirsel` | SEP-986 tool name validation, RFC 9110 `Content-Type` media-type parsing |
@@ -39,6 +38,10 @@ endpoint on their own HTTP router with per-request authorization.
 | `mcp` | `src/mcp.hirsel` | Top-level convenience constructors |
 
 ## Usage
+
+Tool arguments, structured results and protocol error data use the owned tree
+from `hirsel.ai/json_value@1`. Add it as a direct dependency with
+`authority: []` when you build or inspect those values.
 
 Use a Hirsel toolchain with package content v5 support. Add the package from GitHub with an explicit authority ceiling:
 
@@ -63,8 +66,8 @@ pub fn main(input: Stdin, output: Stdout) -> Result[(), Exit] waits {
             icons: None,
             meta: None,
         ),
-        fn(args: Map[String, mcp.json_value.JsonValue]) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
-            let msg = match mcp.json_value.obj_get_str(args, "message") {
+        fn(args: Map[String, json_value.JsonValue]) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+            let msg = match json_value.obj_get_str(args, "message") {
                 Some(take s) => take s,
                 None => string.from(""),
             }

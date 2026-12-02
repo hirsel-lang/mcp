@@ -70,7 +70,7 @@ pub fn request_id_to_json(id: RequestId) -> json_value.JsonValue {
 
 pub fn request_id_from_json(v: json_value.JsonValue) -> Result[RequestId, WireDecodeError] {
     match v {
-        Str(s) => Ok(StrId(string.from(s))),
+        String(s) => Ok(StrId(string.from(s))),
         Number(_) => {
             match json_value.as_i64(v) {
                 Some(n) => Ok(IntId(n)),
@@ -90,7 +90,7 @@ pub fn progress_token_to_json(tok: ProgressToken) -> json_value.JsonValue {
 
 pub fn progress_token_from_json(v: json_value.JsonValue) -> Result[ProgressToken, WireDecodeError] {
     match v {
-        Str(s) => Ok(StrToken(string.from(s))),
+        String(s) => Ok(StrToken(string.from(s))),
         Number(_) => {
             match json_value.as_i64(v) {
                 Some(n) => Ok(IntToken(n)),
@@ -106,10 +106,7 @@ pub fn progress_token_from_json(v: json_value.JsonValue) -> Result[ProgressToken
 pub fn clone_message(msg: JsonRpcMessage) -> JsonRpcMessage {
     match msg {
         Request(r) => {
-            let params = match r.params {
-                Some(p) => Some(json_value.clone_object(p)),
-                None => None,
-            }
+            let params: Option[Map[String, json_value.JsonValue]] = clone(r.params)
             Request(JsonRpcRequest(
                 id: clone_request_id(r.id),
                 method: string.from(r.method),
@@ -117,10 +114,7 @@ pub fn clone_message(msg: JsonRpcMessage) -> JsonRpcMessage {
             ))
         },
         Notification(n) => {
-            let params = match n.params {
-                Some(p) => Some(json_value.clone_object(p)),
-                None => None,
-            }
+            let params: Option[Map[String, json_value.JsonValue]] = clone(n.params)
             Notification(JsonRpcNotification(
                 method: string.from(n.method),
                 params: take params,
@@ -129,7 +123,7 @@ pub fn clone_message(msg: JsonRpcMessage) -> JsonRpcMessage {
         ResultResponse(res) => {
             ResultResponse(JsonRpcResultResponse(
                 id: clone_request_id(res.id),
-                result: json_value.clone_object(res.result),
+                result: clone(res.result),
             ))
         },
         ErrorResponse(err) => {
@@ -137,10 +131,7 @@ pub fn clone_message(msg: JsonRpcMessage) -> JsonRpcMessage {
                 Some(rid) => Some(clone_request_id(rid)),
                 None => None,
             }
-            let data = match err.error.data {
-                Some(d) => Some(json_value.clone_value(d)),
-                None => None,
-            }
+            let data: Option[json_value.JsonValue] = clone(err.error.data)
             ErrorResponse(JsonRpcErrorResponse(
                 id: take id,
                 error: JsonRpcErrorObject(
@@ -203,18 +194,18 @@ pub fn message_to_json(msg: JsonRpcMessage) -> json_value.JsonValue {
             json_value.obj_set(mut obj, "id", request_id_to_json(r.id))
             json_value.obj_set_str(mut obj, "method", r.method)
             if let Some(p) = r.params {
-                json_value.obj_set(mut obj, "params", Object(json_value.clone_object(p)))
+                json_value.obj_set(mut obj, "params", Object(clone(p)))
             }
         },
         Notification(n) => {
             json_value.obj_set_str(mut obj, "method", n.method)
             if let Some(p) = n.params {
-                json_value.obj_set(mut obj, "params", Object(json_value.clone_object(p)))
+                json_value.obj_set(mut obj, "params", Object(clone(p)))
             }
         },
         ResultResponse(res) => {
             json_value.obj_set(mut obj, "id", request_id_to_json(res.id))
-            json_value.obj_set(mut obj, "result", Object(json_value.clone_object(res.result)))
+            json_value.obj_set(mut obj, "result", Object(clone(res.result)))
         },
         ErrorResponse(err) => {
             if let Some(rid) = err.id {
@@ -224,7 +215,7 @@ pub fn message_to_json(msg: JsonRpcMessage) -> json_value.JsonValue {
             json_value.obj_set_i64(mut eobj, "code", err.error.code)
             json_value.obj_set_str(mut eobj, "message", err.error.message)
             if let Some(d) = err.error.data {
-                json_value.obj_set(mut eobj, "data", json_value.clone_value(d))
+                json_value.obj_set(mut eobj, "data", clone(d))
             }
             json_value.obj_set(mut obj, "error", Object(take eobj))
         },
@@ -269,7 +260,7 @@ pub fn decode_message_value(v: json_value.JsonValue) -> Result[JsonRpcMessage, W
             None => None,
             Some(pv) => {
                 match json_value.as_object(pv) {
-                    Some(pm) => Some(json_value.clone_object(pm)),
+                    Some(pm) => Some(clone(pm)),
                     None => {
                         return Error(InvalidSchema(string.from("params must be an object")))
                     },
@@ -316,7 +307,7 @@ pub fn decode_message_value(v: json_value.JsonValue) -> Result[JsonRpcMessage, W
         }
         return Ok(ResultResponse(JsonRpcResultResponse(
             id: take id,
-            result: json_value.clone_object(res_obj),
+            result: clone(res_obj),
         )))
     }
     if has_error {
@@ -347,8 +338,8 @@ pub fn decode_message_value(v: json_value.JsonValue) -> Result[JsonRpcMessage, W
         let Some(message) = json_value.obj_get_str(err_obj, "message") else {
             return Error(InvalidSchema(string.from("error.message must be a string")))
         }
-        let data = match map.get(err_obj, "data") {
-            Some(d) => Some(json_value.clone_value(d)),
+        let data: Option[json_value.JsonValue] = match map.get(err_obj, "data") {
+            Some(d) => Some(clone(d)),
             None => None,
         }
         return Ok(ErrorResponse(JsonRpcErrorResponse(
@@ -372,10 +363,7 @@ pub fn make_error_response(id: Option[RequestId], err: errors.ProtocolError) -> 
         Some(rid) => Some(clone_request_id(rid)),
         None => None,
     }
-    let cloned_data = match err.data {
-        Some(d) => Some(json_value.clone_value(d)),
-        None => None,
-    }
+    let cloned_data: Option[json_value.JsonValue] = clone(err.data)
     ErrorResponse(JsonRpcErrorResponse(
         id: take cloned_id,
         error: JsonRpcErrorObject(
@@ -458,10 +446,7 @@ pub fn clone_icons(icons: Option[List[Icon]]) -> Option[List[Icon]] {
             Some(s) => Some(string.from(s)),
             None => None,
         }
-        let sz = match ic.sizes {
-            Some(l) => Some(json_value.clone_string_list(l)),
-            None => None,
-        }
+        let sz: Option[List[String]] = clone(ic.sizes)
         let th = match ic.theme {
             Some(s) => Some(string.from(s)),
             None => None,
@@ -614,22 +599,13 @@ pub fn clone_client_capabilities(c: ClientCapabilities) -> ClientCapabilities {
         Some(r) => Some(ListChangedCapability(list_changed: r.list_changed)),
         None => None,
     }
-    let sampling = match c.sampling {
-        Some(m) => Some(json_value.clone_object(m)),
-        None => None,
-    }
+    let sampling: Option[Map[String, json_value.JsonValue]] = clone(c.sampling)
     let elicitation = match c.elicitation {
         Some(e) => Some(ElicitationCapability(form: e.form, url: e.url)),
         None => None,
     }
-    let experimental = match c.experimental {
-        Some(m) => Some(json_value.clone_object(m)),
-        None => None,
-    }
-    let extensions = match c.extensions {
-        Some(m) => Some(json_value.clone_object(m)),
-        None => None,
-    }
+    let experimental: Option[Map[String, json_value.JsonValue]] = clone(c.experimental)
+    let extensions: Option[Map[String, json_value.JsonValue]] = clone(c.extensions)
     ClientCapabilities(
         roots: take roots,
         sampling: take sampling,
@@ -649,7 +625,7 @@ pub fn client_capabilities_to_json(c: ClientCapabilities) -> json_value.JsonValu
         json_value.obj_set(mut obj, "roots", Object(take r))
     }
     if let Some(sampling) = c.sampling {
-        json_value.obj_set(mut obj, "sampling", Object(json_value.clone_object(sampling)))
+        json_value.obj_set(mut obj, "sampling", Object(clone(sampling)))
     }
     if let Some(elicit) = c.elicitation {
         let mut e: Map[String, json_value.JsonValue] = map.new()
@@ -662,10 +638,10 @@ pub fn client_capabilities_to_json(c: ClientCapabilities) -> json_value.JsonValu
         json_value.obj_set(mut obj, "elicitation", Object(take e))
     }
     if let Some(exp) = c.experimental {
-        json_value.obj_set(mut obj, "experimental", Object(json_value.clone_object(exp)))
+        json_value.obj_set(mut obj, "experimental", Object(clone(exp)))
     }
     if let Some(ext) = c.extensions {
-        json_value.obj_set(mut obj, "extensions", Object(json_value.clone_object(ext)))
+        json_value.obj_set(mut obj, "extensions", Object(clone(ext)))
     }
     Object(take obj)
 }
@@ -691,7 +667,7 @@ pub fn client_capabilities_from_json(
             let Some(so) = json_value.as_object(sv) else {
                 return Error(InvalidSchema(string.from("capabilities.sampling must be an object")))
             }
-            Some(json_value.clone_object(so))
+            Some(clone(so))
         },
     }
     let elicitation: Option[ElicitationCapability] = match map.get(obj, "elicitation") {
@@ -720,7 +696,7 @@ pub fn client_capabilities_from_json(
                 return Error(
                     InvalidSchema(string.from("capabilities.experimental must be an object")))
             }
-            Some(json_value.clone_object(eo))
+            Some(clone(eo))
         },
     }
     let extensions: Option[Map[String, json_value.JsonValue]] = match map.get(obj, "extensions") {
@@ -730,7 +706,7 @@ pub fn client_capabilities_from_json(
                 return Error(
                     InvalidSchema(string.from("capabilities.extensions must be an object")))
             }
-            Some(json_value.clone_object(eo))
+            Some(clone(eo))
         },
     }
     Ok(ClientCapabilities(
@@ -779,14 +755,8 @@ pub fn clone_server_capabilities(c: ServerCapabilities) -> ServerCapabilities {
         Some(p) => Some(ListChangedCapability(list_changed: p.list_changed)),
         None => None,
     }
-    let experimental = match c.experimental {
-        Some(m) => Some(json_value.clone_object(m)),
-        None => None,
-    }
-    let extensions = match c.extensions {
-        Some(m) => Some(json_value.clone_object(m)),
-        None => None,
-    }
+    let experimental: Option[Map[String, json_value.JsonValue]] = clone(c.experimental)
+    let extensions: Option[Map[String, json_value.JsonValue]] = clone(c.extensions)
     ServerCapabilities(
         tools: take tools,
         resources: take resources,
@@ -831,10 +801,10 @@ pub fn server_capabilities_to_json(c: ServerCapabilities) -> json_value.JsonValu
         json_value.obj_set(mut obj, "completions", json_value.empty_object())
     }
     if let Some(exp) = c.experimental {
-        json_value.obj_set(mut obj, "experimental", Object(json_value.clone_object(exp)))
+        json_value.obj_set(mut obj, "experimental", Object(clone(exp)))
     }
     if let Some(ext) = c.extensions {
-        json_value.obj_set(mut obj, "extensions", Object(json_value.clone_object(ext)))
+        json_value.obj_set(mut obj, "extensions", Object(clone(ext)))
     }
     Object(take obj)
 }
@@ -885,7 +855,7 @@ pub fn server_capabilities_from_json(
                 return Error(
                     InvalidSchema(string.from("capabilities.experimental must be an object")))
             }
-            Some(json_value.clone_object(eo))
+            Some(clone(eo))
         },
     }
     let extensions: Option[Map[String, json_value.JsonValue]] = match map.get(obj, "extensions") {
@@ -895,7 +865,7 @@ pub fn server_capabilities_from_json(
                 return Error(
                     InvalidSchema(string.from("capabilities.extensions must be an object")))
             }
-            Some(json_value.clone_object(eo))
+            Some(clone(eo))
         },
     }
     Ok(ServerCapabilities(
@@ -1577,19 +1547,13 @@ pub fn clone_tool(t: Tool) -> Tool {
         Some(s) => Some(string.from(s)),
         None => None,
     }
-    let output_schema = match t.output_schema {
-        Some(m) => Some(json_value.clone_object(m)),
-        None => None,
-    }
-    let meta = match t.meta {
-        Some(m) => Some(json_value.clone_object(m)),
-        None => None,
-    }
+    let output_schema: Option[Map[String, json_value.JsonValue]] = clone(t.output_schema)
+    let meta: Option[Map[String, json_value.JsonValue]] = clone(t.meta)
     Tool(
         name: string.from(t.name),
         title: take title,
         description: take description,
-        input_schema: json_value.clone_object(t.input_schema),
+        input_schema: clone(t.input_schema),
         output_schema: take output_schema,
         annotations: clone_tool_annotations(t.annotations),
         icons: clone_icons(t.icons),
@@ -1606,9 +1570,9 @@ pub fn tool_to_json(t: Tool) -> json_value.JsonValue {
     if let Some(desc) = t.description {
         json_value.obj_set_str(mut obj, "description", desc)
     }
-    json_value.obj_set(mut obj, "inputSchema", Object(json_value.clone_object(t.input_schema)))
+    json_value.obj_set(mut obj, "inputSchema", Object(clone(t.input_schema)))
     if let Some(os) = t.output_schema {
-        json_value.obj_set(mut obj, "outputSchema", Object(json_value.clone_object(os)))
+        json_value.obj_set(mut obj, "outputSchema", Object(clone(os)))
     }
     if let Some(ann) = t.annotations {
         json_value.obj_set(mut obj, "annotations", tool_annotations_to_json(ann))
@@ -1621,7 +1585,7 @@ pub fn tool_to_json(t: Tool) -> json_value.JsonValue {
         json_value.obj_set(mut obj, "icons", Array(take arr))
     }
     if let Some(m) = t.meta {
-        json_value.obj_set(mut obj, "_meta", Object(json_value.clone_object(m)))
+        json_value.obj_set(mut obj, "_meta", Object(clone(m)))
     }
     Object(take obj)
 }
@@ -1646,7 +1610,7 @@ pub fn tool_from_json(v: json_value.JsonValue) -> Result[Tool, WireDecodeError] 
             let Some(os_obj) = json_value.as_object(os_val) else {
                 return Error(InvalidSchema(string.from("Tool.outputSchema must be an object")))
             }
-            Some(json_value.clone_object(os_obj))
+            Some(clone(os_obj))
         },
     }
     let annotations: Option[ToolAnnotations] = match map.get(obj, "annotations") {
@@ -1672,14 +1636,14 @@ pub fn tool_from_json(v: json_value.JsonValue) -> Result[Tool, WireDecodeError] 
             let Some(mo) = json_value.as_object(mv) else {
                 return Error(InvalidSchema(string.from("Tool._meta must be an object")))
             }
-            Some(json_value.clone_object(mo))
+            Some(clone(mo))
         },
     }
     Ok(Tool(
         name: take name,
         title: json_value.obj_get_str(obj, "title"),
         description: json_value.obj_get_str(obj, "description"),
-        input_schema: json_value.clone_object(is_obj),
+        input_schema: clone(is_obj),
         output_schema: take output_schema,
         annotations: take annotations,
         icons: take icons,
@@ -1731,7 +1695,7 @@ pub fn call_tool_params_to_json(p: CallToolParams) -> Map[String, json_value.Jso
     let mut obj: Map[String, json_value.JsonValue] = map.new()
     json_value.obj_set_str(mut obj, "name", p.name)
     if let Some(args) = p.arguments {
-        json_value.obj_set(mut obj, "arguments", Object(json_value.clone_object(args)))
+        json_value.obj_set(mut obj, "arguments", Object(clone(args)))
     }
     take obj
 }
@@ -1748,7 +1712,7 @@ pub fn call_tool_params_from_json(
             let Some(ao) = json_value.as_object(av) else {
                 return Error(InvalidSchema(string.from("CallToolParams.arguments must be object")))
             }
-            Some(json_value.clone_object(ao))
+            Some(clone(ao))
         },
     }
     Ok(CallToolParams(name: take name, arguments: take arguments))
@@ -1789,7 +1753,7 @@ pub fn call_tool_result_to_json(r: CallToolResult) -> Map[String, json_value.Jso
     }
     json_value.obj_set(mut obj, "content", Array(take arr))
     if let Some(sc) = r.structured_content {
-        json_value.obj_set(mut obj, "structuredContent", Object(json_value.clone_object(sc)))
+        json_value.obj_set(mut obj, "structuredContent", Object(clone(sc)))
     }
     if let Some(is_err) = r.is_error {
         json_value.obj_set_bool(mut obj, "isError", is_err)
@@ -1816,7 +1780,7 @@ pub fn call_tool_result_from_json(
             let Some(so) = json_value.as_object(sv) else {
                 return Error(InvalidSchema(string.from("structuredContent must be object")))
             }
-            Some(json_value.clone_object(so))
+            Some(clone(so))
         },
     }
     let is_error = json_value.obj_get_bool(obj, "isError")
@@ -2643,7 +2607,7 @@ pub fn logging_message_to_json(p: LoggingMessageParams) -> Map[String, json_valu
     if let Some(l) = p.logger {
         json_value.obj_set_str(mut obj, "logger", l)
     }
-    json_value.obj_set(mut obj, "data", json_value.clone_value(p.data))
+    json_value.obj_set(mut obj, "data", clone(p.data))
     take obj
 }
 
@@ -2660,7 +2624,7 @@ pub fn logging_message_from_json(
     Ok(LoggingMessageParams(
         level: level,
         logger: json_value.obj_get_str(obj, "logger"),
-        data: json_value.clone_value(data_v),
+        data: clone(data_v),
     ))
 }
 
@@ -2768,7 +2732,7 @@ pub fn create_message_params_to_json(p: CreateMessageParams) -> Map[String, json
         json_value.obj_set(mut obj, "stopSequences", Array(take arr))
     }
     if let Some(mp) = p.model_preferences {
-        json_value.obj_set(mut obj, "modelPreferences", Object(json_value.clone_object(mp)))
+        json_value.obj_set(mut obj, "modelPreferences", Object(clone(mp)))
     }
     take obj
 }
@@ -2814,7 +2778,7 @@ pub fn create_message_params_from_json(
             let Some(mpo) = json_value.as_object(mpv) else {
                 return Error(InvalidSchema(string.from("modelPreferences must be object")))
             }
-            Some(json_value.clone_object(mpo))
+            Some(clone(mpo))
         },
     }
     Ok(CreateMessageParams(
@@ -2880,7 +2844,7 @@ pub fn elicit_params_to_json(p: ElicitRequestParams) -> Map[String, json_value.J
             json_value.obj_set(
                 mut obj,
                 "requestedSchema",
-                Object(json_value.clone_object(schema)),
+                Object(clone(schema)),
             )
         },
         UrlElicit(message: msg, elicitation_id: eid, url: u) => {
@@ -2919,7 +2883,7 @@ pub fn elicit_params_from_json(
         let Some(so) = json_value.as_object(sv) else {
             return Error(InvalidSchema(string.from("requestedSchema must be object")))
         }
-        return Ok(FormElicit(message: take msg, requested_schema: json_value.clone_object(so)))
+        return Ok(FormElicit(message: take msg, requested_schema: clone(so)))
     }
     Error(InvalidSchema(string.from("ElicitRequestParams.mode must be form or url")))
 }
@@ -2955,7 +2919,7 @@ pub fn elicit_result_to_json(r: ElicitResult) -> Map[String, json_value.JsonValu
     let mut obj: Map[String, json_value.JsonValue] = map.new()
     json_value.obj_set_str(mut obj, "action", elicit_action_to_str(r.action))
     if let Some(c) = r.content {
-        json_value.obj_set(mut obj, "content", Object(json_value.clone_object(c)))
+        json_value.obj_set(mut obj, "content", Object(clone(c)))
     }
     take obj
 }
@@ -2973,7 +2937,7 @@ pub fn elicit_result_from_json(
             let Some(co) = json_value.as_object(cv) else {
                 return Error(InvalidSchema(string.from("ElicitResult.content must be object")))
             }
-            Some(json_value.clone_object(co))
+            Some(clone(co))
         },
     }
     Ok(ElicitResult(action: action, content: take content))

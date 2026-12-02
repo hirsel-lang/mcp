@@ -122,7 +122,7 @@ pub fn unsupported_protocol_version(
         data: Some(Object(take data_obj)),
         detail: UnsupportedProtocolVersionDetail(
             requested: string.from(requested),
-            supported: json_value.clone_string_list(supported),
+            supported: clone(supported),
         ),
     )
 }
@@ -135,7 +135,7 @@ pub fn missing_required_client_capability(
     json_value.obj_set(
         mut data_obj,
         "requiredCapabilities",
-        json_value.clone_value(required_capabilities),
+        clone(required_capabilities),
     )
     ProtocolError(
         code: constants.MISSING_REQUIRED_CLIENT_CAPABILITY,
@@ -155,7 +155,7 @@ pub fn url_elicitation_required(
     json_value.obj_set(
         mut data_obj,
         "elicitations",
-        Array(json_value.clone_array(elicitations)),
+        Array(clone(elicitations)),
     )
     ProtocolError(
         code: constants.URL_ELICITATION_REQUIRED,
@@ -194,7 +194,7 @@ fn classify_error_detail(
         if let Some(elicits_val) = map.get(obj, "elicitations") {
             if let Some(elicits) = json_value.as_array(elicits_val) {
                 return UrlElicitationRequiredDetail(
-                    elicitations: json_value.clone_array(elicits),
+                    elicitations: clone(elicits),
                 )
             }
         }
@@ -238,7 +238,7 @@ fn classify_error_detail(
             match json_value.as_object(req_caps) {
                 Some(_) => {
                     return MissingRequiredClientCapabilityDetail(
-                        required_capabilities: json_value.clone_value(req_caps),
+                        required_capabilities: clone(req_caps),
                     )
                 },
                 None => {},
@@ -249,10 +249,7 @@ fn classify_error_detail(
 }
 
 pub fn clone_protocol_error(err: ProtocolError) -> ProtocolError {
-    let cloned_data = match err.data {
-        Some(v) => Some(json_value.clone_value(v)),
-        None => None,
-    }
+    let cloned_data: Option[json_value.JsonValue] = clone(err.data)
     from_wire_error(err.code, err.message, take cloned_data)
 }
 

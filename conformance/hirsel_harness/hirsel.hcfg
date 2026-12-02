@@ -1,10 +1,11 @@
 pkg_v1.Package(
     name: "local/hirsel_mcp_conformance",
     version: "0.1.0",
-    min_hirsel: "0.4.4",
+    min_hirsel: "0.4.5",
     charge: ChargeV1,
     sources: [("main.hirsel", "main")],
     dependencies: [
+        ("json_value", Inherit),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("mcp", Path(
             package: "hirsel.ai/mcp",

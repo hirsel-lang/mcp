@@ -637,12 +637,12 @@ fn handle_call_tool(
         return Error(errors.protocol_error(InvalidParams, msg))
     }
     let args: Map[String, json_value.JsonValue] = match call_params.arguments {
-        Some(m) => json_value.clone_object(m),
+        Some(m) => clone(m),
         None => map.new(),
     }
     if let Some(max_elems) = srv.max_tool_input_elements {
         let count = json_value.count_elements_bounded(
-            Object(json_value.clone_object(args)),
+            Object(clone(args)),
             max_elems,
         )
         if count > max_elems {
@@ -992,10 +992,7 @@ fn dispatch_request(
     if method == "logging/setLevel" {
         return handle_set_log_level(mut srv, req.params)
     }
-    let req_params: Option[Map[String, json_value.JsonValue]] = match req.params {
-        Some(m) => Some(json_value.clone_object(m)),
-        None => None,
-    }
+    let req_params: Option[Map[String, json_value.JsonValue]] = clone(req.params)
     if let Some(handler) = map.get(srv.custom_requests, method) {
         return (handler)(req_params)
     }

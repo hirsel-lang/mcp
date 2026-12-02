@@ -1156,10 +1156,7 @@ pub fn http_client_request_raw(
     for m in parsed_msgs {
         match m {
             Notification(n) => {
-                let np = match n.params {
-                    Some(pm) => Some(json_value.clone_object(pm)),
-                    None => None,
-                }
+                let np: Option[Map[String, json_value.JsonValue]] = clone(n.params)
                 list.push(
                     mut cl.notifications,
                     types.JsonRpcNotification(method: string.from(n.method), params: take np),
@@ -1167,7 +1164,7 @@ pub fn http_client_request_raw(
             },
             ResultResponse(res) => {
                 if res.id == id {
-                    return Ok(json_value.clone_object(res.result))
+                    return Ok(clone(res.result))
                 }
             },
             ErrorResponse(err) => {
@@ -1176,10 +1173,7 @@ pub fn http_client_request_raw(
                     None => true,
                 }
                 if matches {
-                    let edata = match err.error.data {
-                        Some(d) => Some(json_value.clone_value(d)),
-                        None => None,
-                    }
+                    let edata: Option[json_value.JsonValue] = clone(err.error.data)
                     let perr = errors.from_wire_error(err.error.code, err.error.message, take edata)
                     return Error(Protocol(take perr))
                 }

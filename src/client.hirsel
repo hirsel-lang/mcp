@@ -108,10 +108,7 @@ pub fn set_elicitation_handler(mut cl: Client, take handler: ElicitationHandler)
 pub fn drain_notifications(mut cl: Client) -> List[types.JsonRpcNotification] {
     let mut out: List[types.JsonRpcNotification] = list.new()
     for n in cl.notifications {
-        let p = match n.params {
-            Some(m) => Some(json_value.clone_object(m)),
-            None => None,
-        }
+        let p: Option[Map[String, json_value.JsonValue]] = clone(n.params)
         list.push(
             mut out,
             types.JsonRpcNotification(method: string.from(n.method), params: take p),

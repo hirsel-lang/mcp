@@ -35,7 +35,7 @@ pub type UriTemplate: send {
 fn clone_var_value(v: VariableValue) -> VariableValue {
     match v {
         Single(s) => Single(string.from(s)),
-        Multi(xs) => Multi(json_value.clone_string_list(xs)),
+        Multi(xs) => Multi(clone(xs)),
     }
 }
 

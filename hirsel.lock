@@ -11,7 +11,7 @@ edges = ["std@1"]
 [[package]]
 id = "hirsel.ai/h2@4"
 version = "4.1.0"
-root = "sha256:c1ec9704ffedb1d5e46f990e6f64d2861cd09aeb644a31f83052eec40586cd97"
+root = "sha256:b3b55c8baecd749f0e6bcdafbe767e5c0ff52d2c9ef13643b3e44547da0c4915"
 source = "via:runner@1"
 edges = ["std@1"]
 
@@ -23,10 +23,17 @@ source = "via:runner@1"
 edges = ["hirsel.ai/quic@1", "std@1"]
 
 [[package]]
+id = "hirsel.ai/json_value@1"
+version = "1.0.0"
+root = "sha256:c78d5b78c132a54f1176bf470c45dbe69b2732cdd2bc4fd83d7451348dcab70c"
+source = "git:https://github.com/hirsel-lang/formats#568883a5a2f975e5f0ac69336025287685482bbe/packages/json_value"
+edges = ["std@1"]
+
+[[package]]
 id = "hirsel.ai/mcp@1"
 version = "1.0.0"
 source = "member:."
-edges = ["hirsel.ai/bitpack@1", "jwtbind@1", "runner@1", "std@1", "store@1"]
+edges = ["hirsel.ai/bitpack@1", "hirsel.ai/json_value@1", "jwtbind@1", "runner@1", "std@1", "store@1"]
 
 [[package]]
 id = "hirsel.ai/quic@1"
@@ -51,7 +58,7 @@ edges = ["runner@1", "std@1", "store@1"]
 id = "local/hirsel_mcp_conformance@0"
 version = "0.1.0"
 source = "member:conformance/hirsel_harness"
-edges = ["hirsel.ai/mcp@1", "std@1"]
+edges = ["hirsel.ai/json_value@1", "hirsel.ai/mcp@1", "std@1"]
 
 [[package]]
 id = "local/router_conformance@1"
