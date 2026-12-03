@@ -9,7 +9,7 @@ pkg_v1.Workspace(
     ]),
     root_package: Some(Package(
         name: "hirsel.ai/mcp",
-        version: "1.0.0",
+        version: "1.1.0",
         min_hirsel: "0.4.5",
         description: Some("Model Context Protocol clients and servers for Hirsel."),
         charge: ChargeV1,
@@ -59,6 +59,7 @@ pkg_v1.Workspace(
                 ("tests/composition.hirsel", "laws"),
                 ("tests/place.hirsel", "laws"),
                 ("tests/bearer.hirsel", "laws"),
+                ("tests/https.hirsel", "laws"),
                 ("tests/catalog.hirsel", "laws"),
                 ("tests/sessions.hirsel", "sessions"),
                 ("example.hirsel", "example"),
@@ -86,6 +87,17 @@ pkg_v1.Workspace(
                 ReplaceDirs([Dir(".")])))),
             ("hirsel.ai/mcp@1/laws/fixed_catalog_builds_once", TestRun(grant_change: Some(
                 ReplaceDirs([Dir(".")])))),
+            ("hirsel.ai/mcp@1/laws/serve_https_secret_bearer_round_trip", TestRun(
+                grant_change: Some(ReplaceNonDir([
+                    Clock,
+                    Random,
+                    Tasks,
+                    Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                    Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
+                    Net(Tls(
+                        "mcp.test,other.test 0-65535 Roots=sha256:53906a94010232965ca60d2a9d442f91dd1e70eab302bc5099f527e0db425d85")),
+                ])),
+            )),
             ],
         )),
     )),

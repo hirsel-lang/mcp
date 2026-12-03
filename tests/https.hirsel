@@ -1,0 +1,303 @@
+// HTTPS serving (`server.serve_https`) and `Secret` bearer parity laws.
+// Proves TLS 1.3 round-trip with `Secret` bearer tokens, bearer admission enforcement,
+// `refuse_max == 0` TLS configuration refusal, and plaintext `Secret` bearer refusal.
+type HttpsEchoInput: codec + send {
+    text: String
+}
+
+fn https_verify(token: Option[String], _app: ()) -> Option[server.Admitted[String]] {
+    let Some(raw) = view token else {
+        return None
+    }
+    if raw == "alice-secret-4343" {
+        Some(server.Admitted(principal: b"alice", value: string.from("alice")))
+    } else if raw == "bob-secret-4343" {
+        Some(server.Admitted(principal: b"bob", value: string.from("bob")))
+    } else {
+        None
+    }
+}
+
+fn https_whoami(name: String, args: HttpsEchoInput, caller: server.Caller[String]) ->
+    server.ToolReply {
+    let mut out = string.from(name)
+    string.push(mut out, ":")
+    string.push(mut out, server.context(caller))
+    string.push(mut out, ":")
+    string.push(mut out, args.text)
+    Value(take out)
+}
+
+fn https_stream_whoami(name: String, args: HttpsEchoInput, mut call: server.Call, _c: Clock,
+    caller: server.Caller[String]) -> server.Step {
+    if list.len(call.scratch) == 0 {
+        list.push(mut call.scratch, 1u8)
+        return Progress(1, Some(2), Some(string.from("working")))
+    }
+    let mut out = string.from(name)
+    string.push(mut out, ":")
+    string.push(mut out, server.context(caller))
+    string.push(mut out, ":")
+    string.push(mut out, args.text)
+    Text(take out)
+}
+
+fn https_tools() -> List[server.Tool[String]] {
+    let mut tools: List[server.Tool[String]] = list.new()
+    let fmt1: std.json.Format[HttpsEchoInput] = result.unwrap(std.json.interop())
+    list.push(mut tools, result.unwrap(server.tool("whoami", "Immediate caller echo", take fmt1,
+        list.new(), Immediate(https_whoami))))
+    let fmt2: std.json.Format[HttpsEchoInput] = result.unwrap(std.json.interop())
+    list.push(mut tools, result.unwrap(server.tool("stream_whoami", "Streamed caller echo",
+        take fmt2, list.new(), Streamed(https_stream_whoami))))
+    take tools
+}
+
+fn https_live_config() -> std.http.Config {
+    let mut cfg = live_config()
+    cfg.refuse_max = 0
+    take cfg
+}
+
+fn make_https_fixture() -> (Bytes, std.https.Server) {
+    let v = provide.random(6455)
+    let not_before = option.unwrap(std.time.from_unix_ms(0))
+    let not_after = option.unwrap(std.time.from_unix_ms(4102444800000))
+    let mut ca = result.unwrap(std.https.run_ca(v, "wss law CA", not_before, not_after))
+    let mut roots: Bytes = list.new()
+    std.https.push_roots(mut roots, ca)
+    let mut sans: List[std.x509_build.San] = list.new()
+    list.push(mut sans, Dns(string.from("mcp.test")))
+    let leaf = result.unwrap(std.https.issue(mut ca, v, "mcp.test", take sans))
+    let mut identities: List[std.https.Identity] = list.new()
+    list.push(mut identities, take leaf)
+    let tls = option.unwrap(std.https.server(take identities))
+    (take roots, take tls)
+}
+
+fn serve_https_endpoint(take job: (LiveServer, std.https.Server)) waits {
+    let (take live, take tls) = take job
+    let LiveServer(listener: take listener, clock, tasks, registry: take registry,
+        stop: take stop) = take live
+    let mut listeners: List[Listener] = list.new()
+    list.push(mut listeners, take listener)
+    let mut origins: List[String] = list.new()
+    list.push(mut origins, string.from("https://mcp.test"))
+    let state = server.Server(identity: rpc.Identity(name: "HttpsMcpServer", version: "1.0.0"),
+        origins: take origins, resources: list.new(), event_max: 4096, producer_bytes: 65536,
+        producer_steps: 1000000, challenge: string.from("Bearer"))
+    let source = result.unwrap(server.fixed(SIM_MEMORY, SIM_MEMORY, https_tools))
+    let mut routes: std.router.Builder[server.Endpoint[(), String]] = std.router.builder()
+    result.unwrap(server.mount(mut routes, "/mcp", 8192, 262144, server.handle))
+    result.unwrap(server.serve_https(take listeners, clock, tasks, discard_diagnostics(),
+        https_live_config(), result.unwrap(std.router.build(take routes)), take state, take source,
+        take registry, 4096, fn() {}, https_verify, take tls, Some(take stop)))
+}
+
+fn ignore_https_notice(_notice: streamable_http.Notice) -> bool {
+    true
+}
+
+fn plain_verify_spy(token: Option[String], seen: Sender[bool]) -> Option[server.Admitted[()]] {
+    let _ = channel.try_send(seen, token != None)
+    match token {
+        None => Some(server.Admitted(principal: list.new(), value: ())),
+        Some(_) => None,
+    }
+}
+
+fn serve_plain_spy(take job: (LiveServer, Sender[bool])) waits {
+    let (take live, take seen) = take job
+    let LiveServer(listener: take listener, clock, tasks, registry: take registry,
+        stop: take stop) = take live
+    let mut listeners: List[Listener] = list.new()
+    list.push(mut listeners, take listener)
+    let mut origins: List[String] = list.new()
+    list.push(mut origins, string.from("http://mcp.local"))
+    let state = server.Server(identity: rpc.Identity(name: "PlainMcpServer", version: "1.0.0"),
+        origins: take origins, resources: list.new(), event_max: 4096, producer_bytes: 65536,
+        producer_steps: 1000000, challenge: string.from("Bearer"))
+    let source = result.unwrap(server.fixed(SIM_MEMORY, SIM_MEMORY, fn() -> List[server.Tool[()]] {
+        list.new()
+    }))
+    let mut routes: std.router.Builder[server.Endpoint[Sender[bool], ()]] = std.router.builder()
+    result.unwrap(server.mount(mut routes, "/mcp", 8192, 262144, server.handle))
+    result.unwrap(server.serve(take listeners, clock, tasks, discard_diagnostics(), live_config(),
+        result.unwrap(std.router.build(take routes)), take state, take source, take registry, 4096,
+        fn() -> Sender[bool] {
+        channel.sender(seen)
+    }, plain_verify_spy, Some(take stop)))
+}
+
+@test
+fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+    let (take roots, take tls) = make_https_fixture()
+    let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
+    // Nonzero refuse_max under TLS must be refused with Configuration (no plaintext 503).
+    {
+        let (closed, _) = result.unwrap(host.listen(n, std.net.localhost(0), 1))
+        let mut unserved: List[Listener] = list.new()
+        list.push(mut unserved, take closed)
+        let (take bad_reg, bad_owner) = result.unwrap(
+            sessions.start(tasks, c, provide.random(17), 1, 60000))
+        let bad_state = server.Server(identity: rpc.Identity(name: "Bad", version: "1"),
+            origins: list.new(), resources: list.new(), event_max: 4096, producer_bytes: 65536,
+            producer_steps: 1000000, challenge: string.from("Bearer"))
+        let bad_source = result.unwrap(server.fixed(SIM_MEMORY, SIM_MEMORY, https_tools))
+        let mut bad_routes: std.router.Builder[server.Endpoint[(), String]] = std.router.builder()
+        result.unwrap(server.mount(mut bad_routes, "/mcp", 8192, 262144, server.handle))
+        let mut bad_cfg = live_config()
+        bad_cfg.refuse_max = 1
+        match server.serve_https(take unserved, c, tasks, discard_diagnostics(), take bad_cfg,
+            result.unwrap(std.router.build(take bad_routes)), take bad_state, take bad_source,
+            take bad_reg, 4096, fn() {}, https_verify, std.https.share(tls), None) {
+            Error(Configuration) => {},
+            _ => fail("serve_https did not refuse nonzero refuse_max with Configuration"),
+        }
+        let _ = task.cancel_join(take bad_owner)
+    }
+    let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 8))
+    let (take registry, owner) = result.unwrap(
+        sessions.start(tasks, c, provide.random(17), 4, 60000))
+    let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let live = LiveServer(listener: take listener, clock: c, tasks, registry: take registry,
+        stop: take stopping)
+    let running = task.spawn(tasks, bytes 16777216, (take live, take tls), serve_https_endpoint)
+    let alice_secret = result.unwrap(secret.seal(clone(b"alice-secret-4343"), "tls_send(mcp.test)"))
+    let bob_secret = result.unwrap(secret.seal(clone(b"bob-secret-4343"), "tls_send(mcp.test)"))
+    let wrong_secret = result.unwrap(secret.seal(clone(b"wrong-secret-4343"), "tls_send(mcp.test)"))
+    let wrong_host_secret = result.unwrap(
+        secret.seal(clone(b"alice-secret-4343"), "tls_send(other.test)"))
+    let identity = rpc.Identity(name: string.from("https-client"), version: string.from("1"))
+    let peer = streamable_http.Endpoint(address, authority: string.from("mcp.test"),
+        target: string.from("/mcp"), origin: string.from("https://mcp.test"),
+        security: Https(string.from("mcp.test"), Roots(clone(roots))))
+    // 1. Missing bearer is rejected with 401.
+    match streamable_http.connect(n, c, peer, None, identity, SIM_MEMORY, 65536, end) {
+        Error(Http(401)) => {},
+        _ => fail("missing bearer over HTTPS was not rejected with 401"),
+    }
+    // 2. Wrong bearer is rejected with 401.
+    match streamable_http.connect(n, c, peer, Some(secret.share(wrong_secret)), identity,
+        SIM_MEMORY, 65536, end) {
+        Error(Http(401)) => {},
+        _ => fail("wrong bearer over HTTPS was not rejected with 401"),
+    }
+    // 3. Secret sealed for another host is refused by TLS-5 policy before transmission.
+    match streamable_http.connect(n, c, peer, Some(secret.share(wrong_host_secret)), identity,
+        SIM_MEMORY, 65536, end) {
+        Error(Transport(Write(Denied))) => {},
+        _ => fail("secret sealed for other.test was not refused for mcp.test"),
+    }
+    // 4. Certificate hostname mismatch is refused by TLS verification.
+    let wrong_name_peer = streamable_http.Endpoint(address, authority: string.from("other.test"),
+        target: string.from("/mcp"), origin: string.from("https://other.test"),
+        security: Https(string.from("other.test"), Roots(clone(roots))))
+    match streamable_http.connect(n, c, wrong_name_peer, Some(secret.share(wrong_host_secret)),
+        identity, SIM_MEMORY, 65536, end) {
+        Error(Transport(Connect(Tls(Certificate(NameMismatch))))) => {},
+        _ => fail("mismatched server certificate name was not refused"),
+    }
+    // 5. Valid Secret bearer completes full MCP round-trip over TLS 1.3.
+    let session = result.unwrap(streamable_http.connect(n, c, peer, Some(secret.share(
+        alice_secret)), identity, SIM_MEMORY, 65536, end))
+    assert(streamable_http.protocol_version(session) == rpc.REVISION)
+    // Ping succeeds with Alice's Secret bearer.
+    let ping_reply = result.unwrap(streamable_http.call(n, c, peer, session,
+        Some(secret.share(alice_secret)), option.unwrap(rpc.id_value("1")), "ping", map.new(),
+        SIM_MEMORY, 65536, end, ignore_https_notice))
+    assert(ping_reply.status == 200)
+    // Subsequent call without bearer or with wrong bearer is still rejected with 401.
+    match streamable_http.call(n, c, peer, session, None, option.unwrap(rpc.id_value("2")), "ping",
+        map.new(), SIM_MEMORY, 65536, end, ignore_https_notice) {
+        Error(Http(401)) => {},
+        _ => fail("call without bearer over HTTPS was not rejected with 401"),
+    }
+    match streamable_http.call(n, c, peer, session, Some(secret.share(wrong_secret)),
+        option.unwrap(rpc.id_value("3")), "ping", map.new(), SIM_MEMORY, 65536, end,
+        ignore_https_notice) {
+        Error(Http(401)) => {},
+        _ => fail("call with wrong bearer over HTTPS was not rejected with 401"),
+    }
+    // Immediate tool call receives Alice's verified caller context.
+    let immediate = result.unwrap(streamable_http.call(n, c, peer, session,
+        Some(secret.share(alice_secret)), option.unwrap(rpc.id_value("4")), "tools/call",
+        result.unwrap(rpc.object("{\"name\":\"whoami\",\"arguments\":{\"text\":\"hello\"}}")),
+        SIM_MEMORY, 65536, end, ignore_https_notice))
+    assert(immediate.status == 200)
+    assert(std.string.find(immediate.body, 0, "whoami:alice:hello") != None)
+    // Streamed SSE tool call delivers progress + final result over TLS 1.3.
+    let mut progress_seen = false
+    let streamed = result.unwrap(streamable_http.call(n, c, peer, session,
+        Some(secret.share(alice_secret)), option.unwrap(rpc.id_value("5")), "tools/call",
+        result.unwrap(rpc.object(
+        "{\"name\":\"stream_whoami\",\"arguments\":{\"text\":\"sse\"},\"_meta\":{\"progressToken\":\"p1\"}}")),
+        SIM_MEMORY, 65536, end, fn(notice: streamable_http.Notice) -> bool {
+        if notice.method == "notifications/progress" && rpc.field_text(notice.params,
+            "progressToken") == Some("p1") {
+            progress_seen = true
+        }
+        true
+    }))
+    assert(progress_seen)
+    assert(streamed.status == 200)
+    assert(std.string.find(streamed.body, 0, "stream_whoami:alice:sse") != None)
+    // Bob's Secret bearer seats Bob on the same HTTPS endpoint.
+    let bob_reply = result.unwrap(streamable_http.call(n, c, peer, session,
+        Some(secret.share(bob_secret)), option.unwrap(rpc.id_value("6")), "tools/call",
+        result.unwrap(rpc.object("{\"name\":\"whoami\",\"arguments\":{\"text\":\"hi\"}}")),
+        SIM_MEMORY, 65536, end, ignore_https_notice))
+    assert(bob_reply.status == 200)
+    assert(std.string.find(bob_reply.body, 0, "whoami:bob:hi") != None)
+    result.unwrap(channel.send(stop, end))
+    result.unwrap(task.join(take running))
+    result.unwrap(task.join(take owner))
+    Ok(())
+}
+
+@test
+fn streamable_http_refuses_secret_bearer_over_plain_http(n: Net, c: Clock, tasks: Tasks) -> Result[
+    (), ()] waits {
+    let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
+    let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
+    let (take registry, owner) = result.unwrap(
+        sessions.start(tasks, c, provide.random(17), 2, 60000))
+    let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let (seen_tx, seen_rx): (Sender[bool], Receiver[bool]) = channel.new(8)
+    let live = LiveServer(listener: take listener, clock: c, tasks, registry: take registry,
+        stop: take stopping)
+    let running = task.spawn(tasks, bytes 16777216, (take live, take seen_tx), serve_plain_spy)
+    let mut authority = string.from("127.0.0.1:")
+    string.push_u64(mut authority, int.widen(address.port))
+    let plain_peer = streamable_http.Endpoint(address, authority: take authority,
+        target: string.from("/mcp"), origin: string.from("http://mcp.local"), security: Plain)
+    let identity = rpc.Identity(name: string.from("plain-client"), version: string.from("1"))
+    let token = result.unwrap(secret.seal(clone(b"alice-secret-4343"), "tls_send(mcp.test)"))
+    // 1. connect() refuses sending a Secret bearer over plaintext HTTP.
+    match streamable_http.connect(n, c, plain_peer, Some(secret.share(token)), identity, SIM_MEMORY,
+        65536, end) {
+        Error(Transport(Write(Denied))) => {},
+        _ => fail("streamable_http.connect allowed Secret bearer over plaintext HTTP"),
+    }
+    if let Ok(_) = channel.try_receive(seen_rx) {
+        fail("plaintext server verifier ran on refused Secret bearer connect")
+    }
+    // 2. Anonymous connect over plaintext succeeds (proving server is live), then call()
+    //    with a Secret bearer is still refused before any request reaches the server.
+    let session = result.unwrap(
+        streamable_http.connect(n, c, plain_peer, None, identity, SIM_MEMORY, 65536, end))
+    assert(result.unwrap(channel.try_receive(seen_rx)) == false)
+    match streamable_http.call(n, c, plain_peer, session, Some(secret.share(token)),
+        option.unwrap(rpc.id_value("1")), "ping", map.new(), SIM_MEMORY, 65536, end,
+        ignore_https_notice) {
+        Error(Transport(Write(Denied))) => {},
+        _ => fail("streamable_http.call allowed Secret bearer over plaintext HTTP"),
+    }
+    if let Ok(_) = channel.try_receive(seen_rx) {
+        fail("plaintext server verifier ran on refused Secret bearer call")
+    }
+    result.unwrap(channel.send(stop, end))
+    result.unwrap(task.join(take running))
+    result.unwrap(task.join(take owner))
+    Ok(())
+}

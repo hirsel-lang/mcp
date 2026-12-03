@@ -2,6 +2,13 @@
 version = 2
 
 [[package]]
+id = "hirsel.ai/aws_sigv4@1"
+version = "1.0.0"
+root = "sha256:5ea699bda9694b417e0ba06d675cb8fd9b834f01cafc996da340643841405765"
+source = "via:hirsel.ai/s3@1"
+edges = ["std@1"]
+
+[[package]]
 id = "hirsel.ai/bitpack@1"
 version = "1.0.0"
 root = "sha256:fd8965f3285d418d92a77a72f13fec1166fd287a48ddbdaaf9a6a02c5b851416"
@@ -31,7 +38,7 @@ edges = ["std@1"]
 
 [[package]]
 id = "hirsel.ai/mcp@1"
-version = "1.0.0"
+version = "1.1.0"
 source = "member:."
 edges = ["hirsel.ai/bitpack@1", "hirsel.ai/json_value@1", "jwtbind@1", "runner@1", "std@1", "store@1"]
 
@@ -45,9 +52,9 @@ edges = ["std@1"]
 [[package]]
 id = "hirsel.ai/s3@1"
 version = "1.0.0"
-root = "sha256:4d56ab6b0314f041cb9911078f6f592d4abc9fe9dbfa0286ce38fd9a95d44e40"
+root = "sha256:d28143523c578e613d1db7f6815b1108861d7dec119a9806fd61cb231569487e"
 source = "via:runner@1"
-edges = ["std@1"]
+edges = ["hirsel.ai/aws_sigv4@1", "std@1"]
 
 [[package]]
 id = "jwtbind@1"

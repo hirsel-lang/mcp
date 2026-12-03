@@ -205,7 +205,10 @@ admission, `server.promote` takes the verified invocation from that receiver.
 Pass it and the admitted stream work to `server.drive`. Other routes may
 supply their own stream context and driver. HTTP owns stream admission,
 cancellation and backpressure. MCP-only listeners can pass the same routes
-and verifier to `server.serve`, which installs these hooks.
+and verifier to `server.serve` (plaintext HTTP) or `server.serve_https`
+(TLS 1.3 with a `std.https.Server` and `cfg.refuse_max == 0`), which install
+these hooks. Use `server.serve_https` with `streamable_http` `Https` endpoints
+when authenticating with `Secret` bearer tokens end-to-end.
 
 Streamed handlers may yield progress steps before a final text result or tool
 error. Resource handlers return text. A fixed catalog takes a function returning
