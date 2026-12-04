@@ -435,8 +435,8 @@ pub fn serve[App: send, Ctx: send](take listeners: List[Listener], clock: Clock,
     connection_bytes: u64, make_app: scoped[view] fn() -> App, verify: fn(Option[String], App) ->
     Option[Admitted[Ctx]] waits, take stop: Option[Receiver[u64]]) -> Result[(),
     std.http.ServeError] waits {
-    serve_ingress(Listeners(take listeners), clock, tasks, err, take cfg, take routes, take state,
-        take source, take registry, connection_bytes, make_app, verify, take stop)
+    serve_ingress(Listeners(take listeners, None), clock, tasks, err, take cfg, take routes,
+        take state, take source, take registry, connection_bytes, make_app, verify, take stop)
 }
 
 /// Serves an MCP endpoint over TLS 1.3 (`std.http.TlsListeners`). A socket over a
@@ -447,9 +447,9 @@ pub fn serve_https[App: send, Ctx: send](take listeners: List[Listener], clock: 
     connection_bytes: u64, make_app: scoped[view] fn() -> App, verify: fn(Option[String], App) ->
     Option[Admitted[Ctx]] waits, take tls: std.https.Server, take stop: Option[Receiver[u64]]) ->
     Result[(), std.http.ServeError] waits {
-    serve_ingress(TlsListeners(take listeners, std.https.terminator(take tls)), clock, tasks, err,
-        take cfg, take routes, take state, take source, take registry, connection_bytes, make_app,
-        verify, take stop)
+    serve_ingress(TlsListeners(take listeners, std.https.terminator(take tls), None), clock, tasks,
+        err, take cfg, take routes, take state, take source, take registry, connection_bytes,
+        make_app, verify, take stop)
 }
 
 type ResourceText: codec {

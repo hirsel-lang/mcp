@@ -57,9 +57,9 @@ fn note() -> Result[String, String] {
 }
 
 fn config() -> std.http.Config {
-    std.http.Config(ingress: list.new(), sockets_max: 8, http_max: 8, upgrades_max: 0, conns_max: 8,
-        ip_sockets_max: 8, refuse_max: 1, refuse_ms: 100, inbox_cap: 16, head_max: 8192,
-        fields_max: 64, pipeline_max: 8192, body_inline: 8192, body_max: MEMORY, out_cap: 4096,
+    std.http.Config(sockets_max: 8, http_max: 8, upgrades_max: 0, conns_max: 8, ip_sockets_max: 8,
+        refuse_max: 1, refuse_ms: 100, inbox_cap: 16, head_max: 8192, fields_max: 64,
+        pipeline_max: 8192, body_inline: 8192, body_max: MEMORY, out_cap: 4096,
         handler_bytes: MEMORY, first_head_ms: 5000, idle_ms: 5000, head_ms: 5000, body_ms: 5000,
         handler_ms: 5000, write_ms: 5000, drain_ms: 500, linger_ms: 10, drain_max: 8192,
         streams_max: 1, state_max: 0, reads_max: 1, heartbeat_ms: 150,
