@@ -14,8 +14,8 @@ fn make_http_test_server() -> server.McpServer {
             icons: None,
             meta: None,
         ),
-        fn(args: Map[String, json_value.JsonValue]) -> Result[types.CallToolResult,
-            errors.ProtocolError] {
+        fn(args: Map[String, json_value.JsonValue], mut _ctx: server.RequestContext) -> Result[
+            types.CallToolResult, errors.ProtocolError] {
             let a = match json_value.obj_get_i64(args, "a") {
                 Some(n) => n,
                 None => 0,

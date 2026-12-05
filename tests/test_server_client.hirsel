@@ -37,8 +37,8 @@ fn build_demo_server() -> server.McpServer {
             icons: None,
             meta: None,
         ),
-        fn(args: Map[String, json_value.JsonValue]) -> Result[types.CallToolResult,
-            errors.ProtocolError] {
+        fn(args: Map[String, json_value.JsonValue], mut _ctx: server.RequestContext) -> Result[
+            types.CallToolResult, errors.ProtocolError] {
             let msg = match json_value.obj_get_str(args, "message") {
                 Some(take s) => take s,
                 None => string.from(""),
@@ -59,8 +59,8 @@ fn build_demo_server() -> server.McpServer {
             icons: None,
             meta: None,
         ),
-        fn(_args: Map[String, json_value.JsonValue]) -> Result[types.CallToolResult,
-            errors.ProtocolError] {
+        fn(_args: Map[String, json_value.JsonValue], mut _ctx: server.RequestContext) -> Result[
+            types.CallToolResult, errors.ProtocolError] {
             let mut sc: Map[String, json_value.JsonValue] = map.new()
             json_value.obj_set_i64(mut sc, "answer", 42)
             Ok(types.CallToolResult(
@@ -83,8 +83,8 @@ fn build_demo_server() -> server.McpServer {
             icons: None,
             meta: None,
         ),
-        fn(_args: Map[String, json_value.JsonValue]) -> Result[types.CallToolResult,
-            errors.ProtocolError] {
+        fn(_args: Map[String, json_value.JsonValue], mut _ctx: server.RequestContext) -> Result[
+            types.CallToolResult, errors.ProtocolError] {
             Ok(types.call_tool_text("should not run"))
         },
     ))
@@ -622,8 +622,8 @@ fn test_pagination_and_strict_capabilities(tasks: Tasks) -> Result[(), String] w
                 icons: None,
                 meta: None,
             ),
-            fn(_a: Map[String, json_value.JsonValue]) -> Result[types.CallToolResult,
-                errors.ProtocolError] {
+            fn(_a: Map[String, json_value.JsonValue], mut _ctx: server.RequestContext) -> Result[
+                types.CallToolResult, errors.ProtocolError] {
                 Ok(types.call_tool_text("ok"))
             },
         ))

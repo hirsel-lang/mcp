@@ -327,7 +327,122 @@ fn supports_empty_sse_data(sess: EngineSession, pv: String) -> bool {
         "2025-11-25"
 }
 
-fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpResponseData {
+/// Decodes a POST body into its JSON-RPC messages and whether it was a batch, or the HTTP error.
+fn parse_messages(body: Bytes) -> Result[(List[types.JsonRpcMessage], bool), HttpResponseData] {
+    let mut body_copy: Bytes = list.with_capacity(list.len(body))
+    list.append(mut body_copy, body)
+    let body_text = match string.from_utf8(take body_copy) {
+        Ok(take s) => take s,
+        Error(_) => {
+            return Error(json_error_response(400, constants.PARSE_ERROR,
+                "Parse error: Invalid JSON", list.new()))
+        },
+    }
+    let raw_json = match json_value.parse(body_text) {
+        Ok(take v) => take v,
+        Error(_) => {
+            return Error(json_error_response(400, constants.PARSE_ERROR,
+                "Parse error: Invalid JSON", list.new()))
+        },
+    }
+    let mut messages: List[types.JsonRpcMessage] = list.new()
+    let mut is_batch = false
+    match raw_json {
+        Array(arr) => {
+            is_batch = true
+            if list.len(arr) > constants.MAX_BATCH_SIZE {
+                return Error(json_error_response(
+                    400,
+                    constants.INVALID_REQUEST,
+                    "Invalid Request: Batch exceeds maximum size",
+                    list.new(),
+                ))
+            }
+            if list.len(arr) == 0 {
+                return Error(json_error_response(
+                    400,
+                    constants.PARSE_ERROR,
+                    "Parse error: Invalid JSON-RPC message",
+                    list.new(),
+                ))
+            }
+            for item in arr {
+                match types.decode_message_value(item) {
+                    Ok(take m) => list.push(mut messages, take m),
+                    Error(_) => {
+                        return Error(json_error_response(
+                            400,
+                            constants.PARSE_ERROR,
+                            "Parse error: Invalid JSON-RPC message",
+                            list.new(),
+                        ))
+                    },
+                }
+            }
+        },
+        _ => {
+            match types.decode_message_value(raw_json) {
+                Ok(take m) => list.push(mut messages, take m),
+                Error(_) => {
+                    return Error(json_error_response(
+                        400,
+                        constants.PARSE_ERROR,
+                        "Parse error: Invalid JSON-RPC message",
+                        list.new(),
+                    ))
+                },
+            }
+        },
+    }
+    Ok((take messages, is_batch))
+}
+
+/// What the engine made of a request: a finished response, or a POST whose tools/call runs
+/// live on its own SSE stream (only the actor starts those; see `run_live`).
+type Handled: send = Done(HttpResponseData) | Live(LivePlan)
+
+/// A session lent out of the engine for one streamed POST.
+type LivePlan: send {
+    sid: String,
+    session: EngineSession,
+    messages: List[types.JsonRpcMessage],
+    headers: List[(String, String)],
+    stream_id: String,
+    resumable: bool,
+    priming: Option[String],
+}
+
+fn has_tool_call(messages: List[types.JsonRpcMessage]) -> bool {
+    for m in messages {
+        if let Request(r) = m {
+            if r.method == "tools/call" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn sse_headers(sid: Option[String]) -> List[(String, String)] {
+    let mut headers: List[(String, String)] = list.new()
+    if let Some(id) = view sid {
+        list.push(mut headers, (string.from("Mcp-Session-Id"), string.from(id)))
+    }
+    list.push(mut headers, (string.from("Content-Type"), string.from("text/event-stream")))
+    list.push(mut headers, (string.from("Cache-Control"), string.from("no-cache, no-transform")))
+    list.push(mut headers, (string.from("X-Accel-Buffering"), string.from("no")))
+    take headers
+}
+
+fn next_stream_id(mut eng: StreamableHttpEngine) -> String {
+    let stream_seq = eng.next_stream_seq
+    eng.next_stream_seq += 1
+    let mut stream_id = string.from("stream-")
+    string.push_u64(mut stream_id, stream_seq)
+    take stream_id
+}
+
+fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) -> Handled waits {
     // Must accept both application/json and text/event-stream
     let accept_ok = match view req.accept {
         Some(a) => {
@@ -337,12 +452,12 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespo
         None => false,
     }
     if !accept_ok {
-        return json_error_response(
+        return Done(json_error_response(
             406,
             -32000,
             "Not Acceptable: Client must accept both application/json and text/event-stream",
             list.new(),
-        )
+        ))
     }
     // Must have Content-Type essence == application/json
     let ct_ok = match view req.content_type {
@@ -350,80 +465,19 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespo
         None => false,
     }
     if !ct_ok {
-        return json_error_response(
+        return Done(json_error_response(
             415,
             -32000,
             "Unsupported Media Type: Content-Type must be application/json",
             list.new(),
-        )
+        ))
     }
     if req.body_too_large || list.len(req.body) > eng.config.max_request_body_size {
-        return json_error_response(413, -32000, "Request body too large", list.new())
+        return Done(json_error_response(413, -32000, "Request body too large", list.new()))
     }
-    let mut body_copy: Bytes = list.with_capacity(list.len(req.body))
-    list.append(mut body_copy, req.body)
-    let body_text = match string.from_utf8(take body_copy) {
-        Ok(take s) => take s,
-        Error(_) => {
-            return json_error_response(400, constants.PARSE_ERROR, "Parse error: Invalid JSON",
-                list.new())
-        },
-    }
-    let raw_json = match json_value.parse(body_text) {
-        Ok(take v) => take v,
-        Error(_) => {
-            return json_error_response(400, constants.PARSE_ERROR, "Parse error: Invalid JSON",
-                list.new())
-        },
-    }
-    let mut messages: List[types.JsonRpcMessage] = list.new()
-    let mut is_batch = false
-    match raw_json {
-        Array(arr) => {
-            is_batch = true
-            if list.len(arr) > constants.MAX_BATCH_SIZE {
-                return json_error_response(
-                    400,
-                    constants.INVALID_REQUEST,
-                    "Invalid Request: Batch exceeds maximum size",
-                    list.new(),
-                )
-            }
-            if list.len(arr) == 0 {
-                return json_error_response(
-                    400,
-                    constants.PARSE_ERROR,
-                    "Parse error: Invalid JSON-RPC message",
-                    list.new(),
-                )
-            }
-            for item in arr {
-                match types.decode_message_value(item) {
-                    Ok(take m) => list.push(mut messages, take m),
-                    Error(_) => {
-                        return json_error_response(
-                            400,
-                            constants.PARSE_ERROR,
-                            "Parse error: Invalid JSON-RPC message",
-                            list.new(),
-                        )
-                    },
-                }
-            }
-        },
-        _ => {
-            match types.decode_message_value(raw_json) {
-                Ok(take m) => list.push(mut messages, take m),
-                Error(_) => {
-                    return json_error_response(
-                        400,
-                        constants.PARSE_ERROR,
-                        "Parse error: Invalid JSON-RPC message",
-                        list.new(),
-                    )
-                },
-            }
-        },
+    let (take messages, is_batch) = match parse_messages(req.body) {
+        Ok((take ms, batch)) => (take ms, batch),
+        Error(take e) => return Done(take e),
     }
     let mut is_init = false
     let mut init_protocol_version = string.from(constants.DEFAULT_NEGOTIATED_PROTOCOL_VERSION)
@@ -445,49 +499,49 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespo
     let (take sid, take claimed) = if is_init && eng.config.stateful {
         // An initialize on a live session re-initializes it, which the session refuses;
         // without Mcp-Session-Id it opens a new session with its own server.
-        if let Some(live) = view req.session_id {
-            if map.contains(eng.sessions, live) {
-                return json_error_response(
+        if let Some(named) = view req.session_id {
+            if map.contains(eng.sessions, named) {
+                return Done(json_error_response(
                     400,
                     constants.INVALID_REQUEST,
                     "Invalid Request: Server already initialized",
                     list.new(),
-                )
+                ))
             }
         }
         if list.len(messages) > 1 {
-            return json_error_response(
+            return Done(json_error_response(
                 400,
                 constants.INVALID_REQUEST,
                 "Invalid Request: Only one initialization request is allowed",
                 list.new(),
-            )
+            ))
         }
         if map.len(eng.sessions) >= eng.config.max_sessions {
-            return json_error_response(503, -32000, "Session limit reached", list.new())
+            return Done(json_error_response(503, -32000, "Session limit reached", list.new()))
         }
         let new_sid = generate_session_id(eng.rand_cap)
         (Some(take new_sid), EngineSession(mcp_server: (eng.factory)(),
             event_store: event_store_new()))
     } else {
         if is_init && list.len(messages) > 1 {
-            return json_error_response(
+            return Done(json_error_response(
                 400,
                 constants.INVALID_REQUEST,
                 "Invalid Request: Only one initialization request is allowed",
                 list.new(),
-            )
+            ))
         }
         match claim(mut eng, req) {
             Ok((take s, take ss)) => (take s, take ss),
-            Error(take e) => return take e,
+            Error(take e) => return Done(take e),
         }
     }
     let mut sess = take claimed
     if !is_init {
         if let Some(take pv_err) = validate_protocol_version_header(sess, req) {
             restore(mut eng, take sid, take sess)
-            return take pv_err
+            return Done(take pv_err)
         }
     }
     let client_pv = if is_init {
@@ -498,9 +552,30 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespo
             None => string.from(constants.DEFAULT_NEGOTIATED_PROTOCOL_VERSION),
         }
     }
+    if live && !eng.config.enable_json_response && has_tool_call(messages) {
+        if let Some(live_sid) = view sid {
+            let stream_id = next_stream_id(mut eng)
+            let resumable = eng.config.enable_resumability
+            let priming = if resumable && supports_empty_sse_data(sess, client_pv) {
+                let priming_id = event_store_record(mut sess.event_store, stream_id, None)
+                Some(format_sse_priming(priming_id, eng.config.retry_interval_ms))
+            } else {
+                None
+            }
+            return Live(LivePlan(
+                sid: string.from(live_sid),
+                session: take sess,
+                messages: take messages,
+                headers: sse_headers(Some(string.from(live_sid))),
+                stream_id: take stream_id,
+                resumable: resumable,
+                priming: take priming,
+            ))
+        }
+    }
     let resp = respond(mut eng, mut sess, sid, messages, is_batch, client_pv)
     restore(mut eng, take sid, take sess)
-    take resp
+    Done(take resp)
 }
 
 fn respond(
@@ -510,7 +585,7 @@ fn respond(
     messages: List[types.JsonRpcMessage],
     is_batch: bool,
     client_pv: String,
-) -> HttpResponseData {
+) -> HttpResponseData waits {
     let mut has_requests = false
     for m in messages {
         if types.is_request(m) {
@@ -530,11 +605,11 @@ fn respond(
             list.push(mut responses, take reply)
         }
     }
-    let mut headers: List[(String, String)] = list.new()
-    if let Some(id) = view sid {
-        list.push(mut headers, (string.from("Mcp-Session-Id"), string.from(id)))
-    }
     if eng.config.enable_json_response {
+        let mut headers: List[(String, String)] = list.new()
+        if let Some(id) = view sid {
+            list.push(mut headers, (string.from("Mcp-Session-Id"), string.from(id)))
+        }
         list.push(mut headers, (string.from("Content-Type"), string.from("application/json")))
         let body_str = if !is_batch && list.len(responses) == 1 {
             types.encode_message(responses[0])
@@ -552,13 +627,8 @@ fn respond(
         )
     }
     // SSE streaming response format
-    list.push(mut headers, (string.from("Content-Type"), string.from("text/event-stream")))
-    list.push(mut headers, (string.from("Cache-Control"), string.from("no-cache, no-transform")))
-    list.push(mut headers, (string.from("X-Accel-Buffering"), string.from("no")))
-    let stream_seq = eng.next_stream_seq
-    eng.next_stream_seq += 1
-    let mut stream_id = string.from("stream-")
-    string.push_u64(mut stream_id, stream_seq)
+    let headers = sse_headers(sid)
+    let stream_id = next_stream_id(mut eng)
     let mut sse_out = string.new()
     if eng.config.enable_resumability && supports_empty_sse_data(sess, client_pv) {
         let priming_id = event_store_record(mut sess.event_store, stream_id, None)
@@ -617,13 +687,7 @@ fn stream_replay(
     if let Some(take pv_err) = validate_protocol_version_header(sess, req) {
         return take pv_err
     }
-    let mut headers: List[(String, String)] = list.new()
-    list.push(mut headers, (string.from("Content-Type"), string.from("text/event-stream")))
-    list.push(mut headers, (string.from("Cache-Control"), string.from("no-cache, no-transform")))
-    list.push(mut headers, (string.from("X-Accel-Buffering"), string.from("no")))
-    if let Some(id) = view sid {
-        list.push(mut headers, (string.from("Mcp-Session-Id"), string.from(id)))
-    }
+    let headers = sse_headers(sid)
     let mut sse_out = string.new()
     if cfg.enable_resumability {
         if let Some(last_id) = view req.last_event_id {
@@ -670,53 +734,329 @@ fn handle_delete(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRes
     HttpResponseData(status: 200, headers: list.new(), body: list.new())
 }
 
+/// Answers one HTTP request in place. A tools/call handler gets a detached RequestContext:
+/// its notifications are dropped and its requests to the client fail, as in JSON-response mode.
 pub fn handle_http_request(
     mut eng: StreamableHttpEngine,
     req: HttpRequestData,
-) -> HttpResponseData {
+) -> HttpResponseData waits {
+    match handle(mut eng, req, false) {
+        Done(take resp) => take resp,
+        Live(_) => json_error_response(500, -32603, "Internal error", list.new()),
+    }
+}
+
+fn handle(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) -> Handled waits {
     if let Some(take dns_err) = validate_dns_rebinding(eng.config, req) {
-        return take dns_err
+        return Done(take dns_err)
     }
     if req.method == "POST" {
-        return handle_post(mut eng, req)
+        return handle_post(mut eng, req, live)
     }
     if req.method == "GET" {
-        return handle_get(mut eng, req)
+        return Done(handle_get(mut eng, req))
     }
     if req.method == "DELETE" {
-        return handle_delete(mut eng, req)
+        return Done(handle_delete(mut eng, req))
     }
     let mut allow_hdrs: List[(String, String)] = list.new()
     list.push(mut allow_hdrs, (string.from("Allow"), string.from("GET, POST, DELETE")))
-    json_error_response(405, -32000, "Method not allowed.", allow_hdrs)
+    Done(json_error_response(405, -32000, "Method not allowed.", allow_hdrs))
 }
 
 // ============================================================================
 // Live HTTP Server Integration (via std.http + std.router)
 // ============================================================================
-type EngineCommand: send {
-    req: HttpRequestData,
-    reply: Sender[HttpResponseData],
+/// What the actor answers an HTTP request with: a finished response, or the SSE stream of a
+/// live POST whose events arrive on the receiver as the tool runs.
+type EngineReply: send =
+    Whole(HttpResponseData)
+    | Streamed(headers: List[(String, String)], events: Receiver[Bytes])
+
+type EngineCommand: send =
+    Http(req: HttpRequestData, reply: Sender[EngineReply])
+    | Finished(sid: String, session: EngineSession)
+
+/// A session lent to a live POST: client messages for it that are only responses or
+/// notifications go to the running handler's inbox; everything else waits in `queued`.
+type Busy: send {
+    inbox: Option[Sender[types.JsonRpcMessage]],
+    queued: List[(HttpRequestData, Sender[EngineReply])],
 }
 
 type ActorJob: send {
     engine: StreamableHttpEngine,
     rx: Receiver[EngineCommand],
+    done: Sender[EngineCommand],
+    tasks: Tasks,
 }
 
+type Actor: send {
+    engine: StreamableHttpEngine,
+    done: Sender[EngineCommand],
+    tasks: Tasks,
+    busy: Map[String, Busy],
+}
+
+const LIVE_BYTES: u64 = 8388608
+
+const RELAY_BYTES: u64 = 1048576
+
+const LIVE_EVENTS: u64 = 64
+
 fn run_engine_actor(take job: ActorJob) waits {
-    let ActorJob(engine: take eng_init, rx: take rx) = take job
-    let mut eng = take eng_init
+    let ActorJob(engine: take eng, rx: take rx, done: take done, tasks: tasks) = take job
+    let mut actor = Actor(engine: take eng, done: take done, tasks: tasks, busy: map.new())
+    let mut workers: List[(String, Task[()])] = list.new()
     while let Ok(take cmd) = channel.receive(rx) {
-        let EngineCommand(req: take req, reply: take reply) = take cmd
-        let resp = handle_http_request(mut eng, req)
-        let _ = channel.send(reply, take resp)
+        match take cmd {
+            Http(req: take req, reply: take reply) => {
+                actor_http(mut actor, mut workers, take req, take reply)
+            },
+            Finished(sid: take sid, session: take sess) => {
+                let mut i = 0u64
+                while i < list.len(workers) {
+                    if workers[i].0 == sid {
+                        let (_, take worker) = list.remove(mut workers, i)
+                        let _ = task.join(take worker)
+                        break
+                    }
+                    i += 1
+                }
+                map.insert(mut actor.engine.sessions, string.from(sid), take sess)
+                if let Some(take held) = map.remove(mut actor.busy, sid) {
+                    let Busy(queued: take queued, ..) = take held
+                    let mut waiting = take queued
+                    while list.len(waiting) > 0 {
+                        let (take req, take reply) = list.remove(mut waiting, 0)
+                        actor_http(mut actor, mut workers, take req, take reply)
+                    }
+                }
+            },
+        }
     }
 }
 
+fn only_replies(messages: List[types.JsonRpcMessage]) -> bool {
+    for m in messages {
+        if types.is_request(m) {
+            return false
+        }
+    }
+    true
+}
+
+fn forward(held: Busy, take messages: List[types.JsonRpcMessage]) -> bool waits {
+    let Some(inbox) = view held.inbox else {
+        return false
+    }
+    for take m in take messages {
+        let _ = channel.send(inbox, take m)
+    }
+    true
+}
+
+fn actor_http(
+    mut actor: Actor,
+    mut workers: List[(String, Task[()])],
+    take req: HttpRequestData,
+    take reply: Sender[EngineReply],
+) waits {
+    let busy_sid = match view req.session_id {
+        Some(id) => if map.contains(actor.busy, id) {
+            Some(string.from(id))
+        } else {
+            None
+        },
+        None => None,
+    }
+    if let Some(take sid) = take busy_sid {
+        let Some(take held_init) = map.remove(mut actor.busy, sid) else {
+            return
+        }
+        let mut held = take held_init
+        let forwarded = if req.method == "POST" {
+            match parse_messages(req.body) {
+                Ok((take messages, _)) => only_replies(messages) && forward(held, take messages),
+                Error(_) => false,
+            }
+        } else {
+            false
+        }
+        if forwarded {
+            let accepted = HttpResponseData(status: 202, headers: list.new(), body: list.new())
+            let _ = channel.try_send(reply, Whole(take accepted))
+            map.insert(mut actor.busy, take sid, take held)
+            return
+        }
+        // Ending the session closes the running handler's inbox, so a handler waiting on the
+        // client returns and the DELETE runs once the session is back.
+        if req.method == "DELETE" {
+            held.inbox = None
+        }
+        list.push(mut held.queued, (take req, take reply))
+        map.insert(mut actor.busy, take sid, take held)
+        return
+    }
+    match handle(mut actor.engine, req, true) {
+        Done(take resp) => {
+            let _ = channel.try_send(reply, Whole(take resp))
+        },
+        Live(take plan) => start_live(mut actor, mut workers, take plan, take reply),
+    }
+}
+
+fn start_live(
+    mut actor: Actor,
+    mut workers: List[(String, Task[()])],
+    take plan: LivePlan,
+    take reply: Sender[EngineReply],
+) {
+    let LivePlan(
+        sid: take sid,
+        session: take sess,
+        messages: take messages,
+        headers: take headers,
+        stream_id: take stream_id,
+        resumable: resumable,
+        priming: take priming,
+    ) = take plan
+    let (events_tx, events_rx): (Sender[Bytes], Receiver[Bytes]) = channel.new(LIVE_EVENTS)
+    let (inbox_tx, inbox_rx): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) =
+        channel.new(LIVE_EVENTS)
+    if let Some(take first) = take priming {
+        let _ = channel.try_send(events_tx, string.into_bytes(take first))
+    }
+    let job = LiveJob(
+        sid: string.from(sid),
+        session: take sess,
+        messages: take messages,
+        inbox: take inbox_rx,
+        events: take events_tx,
+        stream_id: take stream_id,
+        resumable: resumable,
+        tasks: actor.tasks,
+        done: channel.sender(actor.done),
+    )
+    match task.try_spawn(actor.tasks, bytes LIVE_BYTES, take job, run_live) {
+        Ok(take worker) => {
+            list.push(mut workers, (string.from(sid), take worker))
+            map.insert(mut actor.busy, string.from(sid),
+                Busy(inbox: Some(take inbox_tx), queued: list.new()))
+            let _ = channel.try_send(reply, Streamed(headers: take headers, events: take events_rx))
+        },
+        Error((_, take refused)) => {
+            let LiveJob(sid: take back_sid, session: take back, ..) = take refused
+            map.insert(mut actor.engine.sessions, take back_sid, take back)
+            let busy = json_error_response(503, -32000, "Server busy", list.new())
+            let _ = channel.try_send(reply, Whole(take busy))
+        },
+    }
+}
+
+type LiveJob: send {
+    sid: String,
+    session: EngineSession,
+    messages: List[types.JsonRpcMessage],
+    inbox: Receiver[types.JsonRpcMessage],
+    events: Sender[Bytes],
+    stream_id: String,
+    resumable: bool,
+    tasks: Tasks,
+    done: Sender[EngineCommand],
+}
+
+type RelayJob: send {
+    outbound: Receiver[types.JsonRpcMessage],
+    events: Sender[Bytes],
+    store: InMemoryEventStore,
+    stream_id: String,
+    resumable: bool,
+}
+
+/// Runs a live POST's messages against the lent session. Its handlers reach the client through a
+/// Channel link: what they send is relayed onto the POST's SSE stream (and recorded for
+/// resumption), and client replies arrive on the inbox the actor fills.
+fn run_live(take job: LiveJob) waits {
+    let LiveJob(
+        sid: take sid,
+        session: take sess,
+        messages: take messages,
+        inbox: take inbox,
+        events: take events,
+        stream_id: take stream_id,
+        resumable: resumable,
+        tasks: tasks,
+        done: take done,
+    ) = take job
+    let EngineSession(mcp_server: take srv_init, event_store: take store) = take sess
+    let mut srv = take srv_init
+    let (out_tx, out_rx): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) =
+        channel.new(LIVE_EVENTS)
+    let relay_job = RelayJob(outbound: take out_rx, events: take events, store: take store,
+        stream_id: take stream_id, resumable: resumable)
+    let relay = match task.try_spawn(tasks, bytes RELAY_BYTES, take relay_job, run_relay) {
+        Ok(take t) => take t,
+        Error((_, take refused)) => {
+            let RelayJob(store: take back, ..) = take refused
+            let _ = channel.send(done, Finished(sid: take sid,
+                session: EngineSession(mcp_server: take srv, event_store: take back)))
+            return
+        },
+    }
+    let mut link = server.Channel(transport.TransportChannel(tx: take out_tx, rx: take inbox))
+    let mut pending = take messages
+    while list.len(pending) > 0 {
+        let msg = list.remove(mut pending, 0)
+        if let Some(take reply) = server.handle_message_with(mut srv, msg, mut link, mut pending) {
+            if let Error(_) = server.link_send(mut link, take reply) {
+                break
+            }
+        }
+    }
+    drop(take link)
+    let recorded = match task.join(take relay) {
+        Ok(take st) => take st,
+        Error(_) => event_store_new(),
+    }
+    let _ = channel.send(done, Finished(sid: take sid,
+        session: EngineSession(mcp_server: take srv, event_store: take recorded)))
+}
+
+fn run_relay(take job: RelayJob) -> InMemoryEventStore waits {
+    let RelayJob(
+        outbound: take outbound,
+        events: take events,
+        store: take store_init,
+        stream_id: take stream_id,
+        resumable: resumable,
+    ) = take job
+    let mut store = take store_init
+    let mut streaming = true
+    while let Ok(take msg) = channel.receive(outbound) {
+        let eid: Option[String] = if resumable {
+            Some(event_store_record(mut store, stream_id, Some(types.clone_message(msg))))
+        } else {
+            None
+        }
+        if streaming {
+            if let Some(take event) = format_sse_message(msg, eid) {
+                // A client that dropped the stream resumes it from the store with Last-Event-ID.
+                if let Error(_) = channel.send(events, string.into_bytes(take event)) {
+                    streaming = false
+                }
+            }
+        }
+    }
+    take store
+}
+
+/// Per-connection route state: the actor's command channel and the handoff that passes a live
+/// POST's event receiver to the connection's stream driver.
 type RouteState: send {
     tx: Sender[EngineCommand],
     max_body: u64,
+    handoff: Sender[Receiver[Bytes]],
 }
 
 fn header_string(req: std.http.Request, name: Bytes) -> Option[String] {
@@ -772,26 +1112,81 @@ fn mcp_http_handler(
         body: take body,
         body_too_large: too_large,
     )
-    let (reply_tx, reply_rx): (Sender[HttpResponseData], Receiver[HttpResponseData]) = channel.new(
-        1)
-    let cmd = EngineCommand(req: take req_data, reply: take reply_tx)
+    let (reply_tx, reply_rx): (Sender[EngineReply], Receiver[EngineReply]) = channel.new(1)
+    let cmd = Http(req: take req_data, reply: take reply_tx)
     match channel.send(state.tx, take cmd) {
         Ok(()) => {},
         Error(_) => return Ok(Reply(std.http.response(503, b"MCP server unavailable", true)?)),
     }
-    let Ok(take resp_data) = channel.receive(reply_rx) else {
+    let Ok(take answer) = channel.receive(reply_rx) else {
         return Ok(Reply(std.http.response(503, b"MCP server closed", true)?))
     }
-    let HttpResponseData(status: status, headers: take hdrs, body: take resp_body) = take resp_data
-    let mut http_resp = std.http.response(status, take resp_body, false)?
-    for (hk, hv) in hdrs {
-        let _ = std.http.header(
-            mut http_resp,
-            string.into_bytes(string.from(hk)),
-            string.into_bytes(string.from(hv)),
-        )
+    match take answer {
+        Whole(take resp_data) => {
+            let HttpResponseData(status: status, headers: take hdrs, body: take resp_body) =
+                take resp_data
+            let mut http_resp = std.http.response(status, take resp_body, false)?
+            for (hk, hv) in hdrs {
+                let _ = std.http.header(
+                    mut http_resp,
+                    string.into_bytes(string.from(hk)),
+                    string.into_bytes(string.from(hv)),
+                )
+            }
+            Ok(Reply(take http_resp))
+        },
+        Streamed(headers: take hdrs, events: take events) => {
+            let room = std.stream.Bounds(event_max: STREAM_EVENT_BYTES,
+                producer_bytes: STREAM_PRODUCER_BYTES, producer_steps: STREAM_EVENT_STEPS)
+            let mut spec = std.stream.spec_contextual(req, 200, room)?
+            for (hk, hv) in hdrs {
+                std.stream.header(
+                    mut spec,
+                    string.into_bytes(string.from(hk)),
+                    string.into_bytes(string.from(hv)),
+                )?
+            }
+            if let Error(_) = channel.try_send(state.handoff, take events) {
+                return Ok(Reply(std.http.response(503, b"MCP stream unavailable", true)?))
+            }
+            Ok(Stream(take spec))
+        },
     }
-    Ok(Reply(take http_resp))
+}
+
+// A stream's producer must hold three events (std.stream.producer_fits); the route budget pays
+// for the producer and the connection's output block.
+const STREAM_EVENT_BYTES: u64 = 262144
+
+const STREAM_PRODUCER_BYTES: u64 = 1048576
+
+const STREAM_ROUTE_BYTES: u64 = 4194304
+
+const STREAM_EVENT_STEPS: u64 = 10000000
+
+fn promote_events(handoff: Option[Receiver[Receiver[Bytes]]]) -> Option[Receiver[Bytes]] {
+    let Some(from) = view handoff else {
+        return None
+    }
+    match channel.try_receive(from) {
+        Ok(take events) => Some(take events),
+        Error(_) => None,
+    }
+}
+
+fn next_event_bytes(mut events: Receiver[Bytes]) -> Result[Option[Bytes], ()] waits {
+    match channel.receive(events) {
+        Ok(take chunk) => Ok(Some(take chunk)),
+        Error(_) => Ok(None),
+    }
+}
+
+fn produce_events(take seed: std.stream.Seed, _clock: Clock, take events: Receiver[Bytes]) waits {
+    std.stream.produce_owned(take seed, take events, next_event_bytes)
+}
+
+fn drive_events(take work: std.stream.Work, take events: Receiver[Bytes]) waits {
+    std.stream.drive_contextual(take work, take events, produce_events)
 }
 
 type ServeJob: send {
@@ -803,6 +1198,14 @@ type ServeJob: send {
     path: String,
     stop_rx: Receiver[u64],
 }
+
+const CONNECTION_BYTES: u64 = 65536
+
+const LIVE_STREAMS: u64 = 64
+
+const STREAM_LEASE_MS: u64 = 3600000
+
+const HEARTBEAT_MS: u64 = 15000
 
 fn run_http_server(take job: ServeJob) waits {
     let ServeJob(
@@ -817,28 +1220,35 @@ fn run_http_server(take job: ServeJob) waits {
     let mut listeners: List[Listener] = list.with_capacity(1)
     list.push(mut listeners, take listener)
     let mut b: std.router.Builder[RouteState] = std.router.builder()
-    let _ = std.router.add(mut b, "POST", path, std.router.raw(mcp_http_handler))
+    let _ = std.router.add(mut b, "POST", path, std.router.Route(handler: mcp_http_handler,
+        body_max: None, upgrade_bytes: None, stream_bytes: Some(STREAM_ROUTE_BYTES), steps: None))
     let _ = std.router.add(mut b, "GET", path, std.router.raw(mcp_http_handler))
     let _ = std.router.add(mut b, "DELETE", path, std.router.raw(mcp_http_handler))
     let _ = std.router.add(mut b, "PUT", path, std.router.raw(mcp_http_handler))
     let _ = std.router.add(mut b, "PATCH", path, std.router.raw(mcp_http_handler))
     let routes = result.unwrap(std.router.build(take b))
-    let cfg = std.http.defaults()
+    let mut cfg = std.http.defaults()
+    cfg.streams_max = LIVE_STREAMS
+    cfg.heartbeat_ms = HEARTBEAT_MS
+    cfg.lease = result.unwrap(std.stream.lease(STREAM_LEASE_MS))
     let (diagnostics, _) = provide.stderr(bytes 0, None)
-    let _ = std.http.serve_with_factory(
-        take listeners,
-        c,
-        tasks,
-        diagnostics,
-        take cfg,
-        take routes,
-        4096,
-        fn() -> RouteState {
-            RouteState(tx: channel.sender(actor_tx), max_body: max_body)
-        },
-        Some(take stop_rx),
-    )
+    let make: scoped[view] fn() -> std.http.ConnectionPlan[RouteState, Receiver[Receiver[Bytes]]] =
+        fn() -> std.http.ConnectionPlan[RouteState, Receiver[Receiver[Bytes]]] {
+        let (to, from): (Sender[Receiver[Bytes]], Receiver[Receiver[Bytes]]) = channel.new(1)
+        std.http.ConnectionPlan(
+            state: RouteState(tx: channel.sender(actor_tx), max_body: max_body, handoff: take to),
+            retire: Some(take from))
+    }
+    let promotion: std.http.PromotionConfig[RouteState, Receiver[Bytes], Receiver[Receiver[Bytes]],
+        ()] = std.http.PromotionConfig(lifecycle: std.http.promotion_defaults(CONNECTION_BYTES),
+        make_state: make, make_stream: promote_events, drive: drive_events, retired: None,
+        make_session: None)
+    let _ = std.http.serve_with_promotion_context(take listeners, c, tasks, diagnostics, take cfg,
+        take routes, promotion, Some(take stop_rx))
 }
+
+/// The engine actor's budget, which also pays for the tasks of live POSTs it runs.
+const ACTOR_BYTES: u64 = 33554432
 
 pub type RunningHttpServer {
     addr: Addr,
@@ -863,8 +1273,8 @@ pub fn start_server(
     let eng = engine_new(take factory, take config, rand_cap)
     let (actor_tx, actor_rx): (Sender[EngineCommand], Receiver[EngineCommand]) = channel.new(64)
     let actor_tx_for_srv = channel.sender(actor_tx)
-    let actor_task = task.spawn(tasks_cap, bytes 16777216,
-        ActorJob(engine: take eng, rx: take actor_rx), run_engine_actor)
+    let actor_task = task.spawn(tasks_cap, bytes ACTOR_BYTES, ActorJob(engine: take eng,
+        rx: take actor_rx, done: channel.sender(actor_tx), tasks: tasks_cap), run_engine_actor)
     let (stop_tx, stop_rx): (Sender[u64], Receiver[u64]) = channel.new(1)
     let server_task = task.spawn(
         tasks_cap,

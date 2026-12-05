@@ -1,7 +1,9 @@
 // MCP Server and high-level McpServer implementation.
 // Mirrors @modelcontextprotocol/server Server and McpServer.
-pub type ToolHandler = own[send] fn(Map[String, json_value.JsonValue]) -> Result[
-    types.CallToolResult, errors.ProtocolError]
+// A tool handler receives its arguments and the request-scoped context of the tools/call that
+// invoked it (see RequestContext).
+pub type ToolHandler = own[send] fn(Map[String, json_value.JsonValue], mut RequestContext) ->
+    Result[types.CallToolResult, errors.ProtocolError] waits
 
 pub type ResourceHandler = own[send] fn(String) -> Result[types.ReadResourceResult,
     errors.ProtocolError]
@@ -91,6 +93,8 @@ pub type McpServer: send {
     // Subscriptions & cancellations
     subscribed_uris: Map[String, bool],
     cancelled_requests: Map[types.RequestId, Option[String]],
+    // Id of the next server-to-client request sent from a RequestContext
+    next_outbound_id: i64,
     // Custom low-level handlers
     custom_requests: Map[String, CustomRequestHandler],
     custom_notifications: Map[String, CustomNotificationHandler],
@@ -132,6 +136,7 @@ pub fn with_options(take info: types.Implementation, take opts: ServerOptions) -
         resource_completers: map.new(),
         subscribed_uris: map.new(),
         cancelled_requests: map.new(),
+        next_outbound_id: 0,
         custom_requests: map.new(),
         custom_notifications: map.new(),
     )
@@ -611,13 +616,15 @@ fn handle_list_tools(
 }
 
 fn handle_call_tool(
-    srv: McpServer,
-    params: Option[Map[String, json_value.JsonValue]],
-) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    mut srv: McpServer,
+    req: types.JsonRpcRequest,
+    mut link: Link,
+    mut deferred: List[types.JsonRpcMessage],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] waits {
     if srv.capabilities.tools == None {
         return Error(errors.protocol_error(MethodNotFound, "Method not found"))
     }
-    let Some(p) = view params else {
+    let Some(p) = view req.params else {
         return Error(errors.protocol_error(InvalidParams, "Missing tools/call params"))
     }
     let call_params = match types.call_tool_params_from_json(p) {
@@ -652,8 +659,28 @@ fn handle_call_tool(
             ))
         }
     }
-    let res = (entry.handler)(args)?
-    Ok(types.call_tool_result_to_json(res))
+    let caps = match srv.client_capabilities {
+        Some(c) => Some(types.clone_client_capabilities(c)),
+        None => None,
+    }
+    let mut ctx = RequestContext(
+        request_id: types.clone_request_id(req.id),
+        progress_token: progress_token_of(p),
+        min_log_level: srv.min_log_level,
+        client_capabilities: take caps,
+        link: replace(mut link, Detached),
+        next_id: srv.next_outbound_id,
+        cancelled: false,
+        deferred: list.new(),
+    )
+    let res = (entry.handler)(args, mut ctx)
+    let RequestContext(link: take back, next_id: next_id, deferred: take held, ..) = take ctx
+    link = take back
+    srv.next_outbound_id = next_id
+    for take m in take held {
+        list.push(mut deferred, take m)
+    }
+    Ok(types.call_tool_result_to_json(res?))
 }
 
 fn handle_list_resources(
@@ -962,9 +989,6 @@ fn dispatch_request(
     if method == "tools/list" {
         return handle_list_tools(srv, req.params)
     }
-    if method == "tools/call" {
-        return handle_call_tool(srv, req.params)
-    }
     if method == "resources/list" {
         return handle_list_resources(srv, req.params)
     }
@@ -1018,16 +1042,36 @@ fn dispatch_notification(mut srv: McpServer, notif: types.JsonRpcNotification) {
     }
 }
 
-// Handles a single incoming JSON-RPC message synchronously, returning Some(response) for requests
-// and None for notifications or responses.
+// Handles a single incoming JSON-RPC message with no client link: tool handlers that notify or
+// request through their RequestContext get an error. Returns Some(response) for requests and
+// None for notifications or responses.
 pub fn handle_message(
     mut srv: McpServer,
     msg: types.JsonRpcMessage,
-) -> Option[types.JsonRpcMessage] {
+) -> Option[types.JsonRpcMessage] waits {
+    let mut link = Detached
+    let mut deferred: List[types.JsonRpcMessage] = list.new()
+    handle_message_with(mut srv, msg, mut link, mut deferred)
+}
+
+// Handles a single incoming JSON-RPC message. A tools/call handler talks to the client through
+// `link` while it runs; messages it reads from the link that are not replies to its own requests
+// are appended to `deferred`, in arrival order, for the caller to handle next.
+pub fn handle_message_with(
+    mut srv: McpServer,
+    msg: types.JsonRpcMessage,
+    mut link: Link,
+    mut deferred: List[types.JsonRpcMessage],
+) -> Option[types.JsonRpcMessage] waits {
     match msg {
         Request(r) => {
             let req_id = types.clone_request_id(r.id)
-            match dispatch_request(mut srv, r) {
+            let outcome = if r.method == "tools/call" {
+                handle_call_tool(mut srv, r, mut link, mut deferred)
+            } else {
+                dispatch_request(mut srv, r)
+            }
+            match take outcome {
                 Ok(take res) => {
                     Some(ResultResponse(types.JsonRpcResultResponse(
                         id: take req_id,
@@ -1046,16 +1090,32 @@ pub fn handle_message(
     }
 }
 
-// Serves an McpServer over a TransportChannel until the transport closes.
-pub fn serve_transport(mut srv: McpServer, take tr: transport.TransportChannel) waits {
-    while let Ok(take msg) = transport.receive(tr) {
-        if let Some(take reply) = handle_message(mut srv, msg) {
-            if transport.send(tr, take reply) != Ok(()) {
-                break
+// Serves an McpServer over a link until it closes, handling messages a tool handler deferred
+// before reading new ones.
+fn serve_link(mut srv: McpServer, mut link: Link) -> Result[(), errors.ProtocolError] waits {
+    let mut pending: List[types.JsonRpcMessage] = list.new()
+    loop {
+        let msg = if list.len(pending) > 0 {
+            list.remove(mut pending, 0)
+        } else {
+            match link_receive(mut link)? {
+                Some(take m) => take m,
+                None => return Ok(()),
             }
         }
+        if let Some(take reply) = handle_message_with(mut srv, msg, mut link, mut pending) {
+            link_send(mut link, take reply)?
+        }
     }
-    transport.close(take tr)
+}
+
+// Serves an McpServer over a TransportChannel until the transport closes.
+pub fn serve_transport(mut srv: McpServer, take tr: transport.TransportChannel) waits {
+    let mut link = Channel(take tr)
+    let _ = serve_link(mut srv, mut link)
+    if let Channel(take ch) = take link {
+        transport.close(take ch)
+    }
 }
 
 // Serves an McpServer over Stdin/Stdout using newline-delimited JSON-RPC framing.
@@ -1063,24 +1123,283 @@ pub fn serve_stdio(
     mut srv: McpServer,
     input: Stdin,
     output: Stdout,
-) -> Result[(), stdio.StdioError] waits {
-    let mut rb = stdio.read_buffer_new()
+) -> Result[(), errors.ProtocolError] waits {
+    let mut link = Stdio(input: input, output: output, read_buf: stdio.read_buffer_new())
+    serve_link(mut srv, mut link)
+}
+
+// ============================================================================
+// Request Context
+// ============================================================================
+// Where a RequestContext sends its messages and reads the client's replies.
+// Detached: no client link (JSON-response HTTP mode, direct handle_message calls).
+pub type Link: send =
+    Detached
+    | Channel(transport.TransportChannel)
+    | Stdio(input: Stdin, output: Stdout, read_buf: stdio.ReadBuffer)
+
+// Request-scoped context of one tools/call, after the TS SDK's RequestHandlerExtra: the handler
+// sends notifications tied to the request, sends requests to the client and awaits their
+// results on the same session, and observes cancellation.
+pub type RequestContext: send {
+    request_id: types.RequestId,
+    progress_token: Option[types.ProgressToken],
+    min_log_level: Option[types.LoggingLevel],
+    client_capabilities: Option[types.ClientCapabilities],
+    link: Link,
+    next_id: i64,
+    cancelled: bool,
+    deferred: List[types.JsonRpcMessage],
+}
+
+pub fn request_id(ctx: RequestContext) -> types.RequestId {
+    types.clone_request_id(ctx.request_id)
+}
+
+// The client's capabilities as declared at initialize, if it initialized.
+pub fn client_capabilities(ctx: RequestContext) -> Option[types.ClientCapabilities] {
+    match ctx.client_capabilities {
+        Some(c) => Some(types.clone_client_capabilities(c)),
+        None => None,
+    }
+}
+
+// True once the client sent notifications/cancelled for this request while the handler waited
+// on the link.
+pub fn cancelled(ctx: RequestContext) -> bool {
+    ctx.cancelled
+}
+
+// Sends a notification to the client on the request's session.
+pub fn send_notification(
+    mut ctx: RequestContext,
+    take msg: types.JsonRpcMessage,
+) -> Result[(), errors.ProtocolError] waits {
+    link_send(mut ctx.link, take msg)
+}
+
+// Sends notifications/message unless the session's logging level filters it out.
+pub fn log(
+    mut ctx: RequestContext,
+    level: types.LoggingLevel,
+    logger: Option[String],
+    take data: json_value.JsonValue,
+) -> Result[(), errors.ProtocolError] waits {
+    if let Some(min_lvl) = ctx.min_log_level {
+        if types.logging_level_severity(level) < types.logging_level_severity(min_lvl) {
+            return Ok(())
+        }
+    }
+    let logger_name = match logger {
+        Some(l) => Some(string.from(l)),
+        None => None,
+    }
+    send_notification(mut ctx, logging_message_notification(types.LoggingMessageParams(
+        level: level,
+        logger: take logger_name,
+        data: take data,
+    )))
+}
+
+// Sends notifications/progress for the request's progressToken. Without a token the client did
+// not ask for progress, and this sends nothing.
+pub fn report_progress(
+    mut ctx: RequestContext,
+    value: f64,
+    total: Option[f64],
+    message: Option[String],
+) -> Result[(), errors.ProtocolError] waits {
+    let token: types.ProgressToken = match ctx.progress_token {
+        Some(t) => clone(t),
+        None => return Ok(()),
+    }
+    let note = match message {
+        Some(m) => Some(string.from(m)),
+        None => None,
+    }
+    send_notification(mut ctx, progress_notification(types.ProgressNotificationParams(
+        progress_token: take token,
+        progress: value,
+        total: total,
+        message: take note,
+    )))
+}
+
+// Sends a request to the client and waits for its result. Other messages read meanwhile are
+// deferred to the serving loop; a cancellation of this tools/call ends the wait.
+pub fn send_request(
+    mut ctx: RequestContext,
+    method: String,
+    take params: Map[String, json_value.JsonValue],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] waits {
+    let id = ctx.next_id
+    ctx.next_id = id + 1
+    link_send(mut ctx.link, Request(types.JsonRpcRequest(
+        id: IntId(id),
+        method: string.from(method),
+        params: Some(take params),
+    )))?
     loop {
-        match stdio.read_stdin_message(input, mut rb) {
-            Ok(Some(take msg)) => {
-                if let Some(take reply) = handle_message(mut srv, msg) {
-                    stdio.write_stdout_message(output, reply)?
+        let Some(take msg) = link_receive(mut ctx.link)? else {
+            return Error(errors.protocol_error(InternalError, "Client link closed"))
+        }
+        match take msg {
+            ResultResponse(take r) => {
+                if r.id == IntId(id) {
+                    let types.JsonRpcResultResponse(result: take res, ..) = take r
+                    return Ok(take res)
+                }
+                list.push(mut ctx.deferred, ResultResponse(take r))
+            },
+            ErrorResponse(take e) => {
+                if e.id == Some(IntId(id)) {
+                    let types.JsonRpcErrorResponse(error: take obj, ..) = take e
+                    let types.JsonRpcErrorObject(code: code, message: take m, data: take d) =
+                        take obj
+                    return Error(errors.from_wire_error(code, m, take d))
+                }
+                list.push(mut ctx.deferred, ErrorResponse(take e))
+            },
+            Notification(take n) => {
+                let ends_wait = n.method == "notifications/cancelled" && cancels(n, ctx.request_id)
+                list.push(mut ctx.deferred, Notification(take n))
+                if ends_wait {
+                    ctx.cancelled = true
+                    return Error(errors.protocol_error(InternalError, "Request cancelled"))
                 }
             },
-            Ok(None) => return Ok(()),
-            Error(SchemaError(take reason)) => {
-                let err_resp = types.make_error_response(
-                    None,
-                    errors.protocol_error(InvalidRequest, reason),
-                )
-                stdio.write_stdout_message(output, err_resp)?
-            },
-            Error(take other) => return Error(take other),
+            Request(take r) => list.push(mut ctx.deferred, Request(take r)),
         }
+    }
+}
+
+// Sends sampling/createMessage to the client and waits for the result.
+pub fn create_message(
+    mut ctx: RequestContext,
+    params: types.CreateMessageParams,
+) -> Result[types.CreateMessageResult, errors.ProtocolError] waits {
+    let supported = match ctx.client_capabilities {
+        Some(c) => match c.sampling {
+            Some(_) => true,
+            None => false,
+        },
+        None => false,
+    }
+    if !supported {
+        return Error(missing_capability("sampling", "Client does not support sampling"))
+    }
+    let res = send_request(mut ctx, "sampling/createMessage",
+        types.create_message_params_to_json(params))?
+    match types.create_message_result_from_json(res) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(errors.protocol_error(InvalidParams, "Invalid sampling result")),
+    }
+}
+
+// Sends elicitation/create to the client and waits for the result.
+pub fn elicit(
+    mut ctx: RequestContext,
+    params: types.ElicitRequestParams,
+) -> Result[types.ElicitResult, errors.ProtocolError] waits {
+    let supported = match ctx.client_capabilities {
+        Some(c) => match c.elicitation {
+            Some(e) => match params {
+                FormElicit(..) => e.form,
+                UrlElicit(..) => e.url,
+            },
+            None => false,
+        },
+        None => false,
+    }
+    if !supported {
+        return Error(missing_capability("elicitation", "Client does not support elicitation"))
+    }
+    let res = send_request(mut ctx, "elicitation/create", types.elicit_params_to_json(params))?
+    match types.elicit_result_from_json(res) {
+        Ok(take r) => Ok(take r),
+        Error(_) => Error(errors.protocol_error(InvalidParams, "Invalid elicitation result")),
+    }
+}
+
+fn missing_capability(name: String, message: String) -> errors.ProtocolError {
+    let mut required: Map[String, json_value.JsonValue] = map.new()
+    let empty: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set(mut required, name, Object(take empty))
+    errors.missing_required_client_capability(Object(take required), message)
+}
+
+fn cancels(n: types.JsonRpcNotification, id: types.RequestId) -> bool {
+    let Some(p) = view n.params else {
+        return false
+    }
+    match types.cancelled_params_from_json(p) {
+        Ok(cp) => cp.request_id == Some(types.clone_request_id(id)),
+        Error(_) => false,
+    }
+}
+
+fn progress_token_of(params: Map[String, json_value.JsonValue]) -> Option[types.ProgressToken] {
+    let Some(Object(meta)) = map.get(params, "_meta") else {
+        return None
+    }
+    let Some(tok) = map.get(meta, "progressToken") else {
+        return None
+    }
+    match types.progress_token_from_json(tok) {
+        Ok(take t) => Some(take t),
+        Error(_) => None,
+    }
+}
+
+// Sends one message to the client over a link.
+pub fn link_send(mut link: Link, take msg: types.JsonRpcMessage) -> Result[(),
+    errors.ProtocolError] waits {
+    let sent = match link {
+        // With no client link, notifications are dropped (as the TS SDK does in JSON-response
+        // mode) and requests fail.
+        Detached => {
+            if let Request(_) = msg {
+                return Error(errors.protocol_error(InternalError, "Request has no client link"))
+            }
+            return Ok(())
+        },
+        Channel(ch) => transport.send(ch, take msg) == Ok(()),
+        Stdio(output: out_cap, ..) => match stdio.write_stdout_message(out_cap, msg) {
+            Ok(()) => true,
+            Error(_) => false,
+        },
+    }
+    if sent {
+        Ok(())
+    } else {
+        Error(errors.protocol_error(InternalError, "Client link closed"))
+    }
+}
+
+// Reads the next message from the client; None once the link closes. Undecodable stdio lines
+// are answered with an InvalidRequest error and skipped.
+fn link_receive(mut link: Link) -> Result[Option[types.JsonRpcMessage],
+    errors.ProtocolError] waits {
+    match link {
+        Detached => Error(errors.protocol_error(InternalError, "Request has no client link")),
+        Channel(ch) => match transport.receive(ch) {
+            Ok(take m) => Ok(Some(take m)),
+            Error(_) => Ok(None),
+        },
+        Stdio(input: in_cap, output: out_cap, read_buf: mut rb) => loop {
+            match stdio.read_stdin_message(in_cap, mut rb) {
+                Ok(take m) => return Ok(take m),
+                Error(SchemaError(take reason)) => {
+                    let err_resp = types.make_error_response(
+                        None,
+                        errors.protocol_error(InvalidRequest, reason),
+                    )
+                    if let Error(_) = stdio.write_stdout_message(out_cap, err_resp) {
+                        return Ok(None)
+                    }
+                },
+                Error(_) => return Ok(None),
+            }
+        },
     }
 }
