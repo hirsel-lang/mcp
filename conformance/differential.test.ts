@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import readline from 'node:readline';
 import { after, before, describe, it } from 'node:test';
@@ -69,12 +70,15 @@ class HirselOracle {
 // Helper: Start Hirsel HTTP Server
 // ============================================================================
 
-async function startHirselHttpServer(mode: 'sse' | 'json' | 'stateless-json' | 'resumable'): Promise<{
+async function startHirselHttpServer(
+    mode: 'sse' | 'json' | 'stateless-json' | 'resumable' | 'everything',
+    fixedPort = 0
+): Promise<{
     port: number;
     url: URL;
     stop: () => Promise<void>;
 }> {
-    const proc = spawn(HARNESS_BIN, ['http-server', '0', mode], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const proc = spawn(HARNESS_BIN, ['http-server', String(fixedPort), mode], { stdio: ['pipe', 'pipe', 'pipe'] });
     const port = await new Promise<number>((resolve, reject) => {
         const rl = readline.createInterface({ input: proc.stdout! });
         const timer = setTimeout(() => reject(new Error(`Timed out waiting for Hirsel HTTP server (${mode})`)), 10_000);
@@ -194,12 +198,13 @@ function memoryEventStore(): EventStore {
 
 async function startReferenceTsHttpServer(
     enableJsonResponse: boolean,
-    resumable = false
+    resumable = false,
+    makeServer: () => McpServer = createReferenceTsServer
 ): Promise<{
     port: number;
     stop: () => Promise<void>;
 }> {
-    const mcpServer = createReferenceTsServer();
+    const mcpServer = makeServer();
     const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: () => crypto.randomUUID(),
         enableJsonResponse,
@@ -819,6 +824,124 @@ describe('Streamable HTTP session lifecycle and Last-Event-ID replay: Hirsel vs 
             // The reference itself must exercise replay, or the comparison proves nothing.
             assert.equal(ts.callStreamHasEventIds, true);
             assert.equal((ts.replayed as unknown[]).length, 1);
+            assert.deepEqual(hirsel, ts);
+        } finally {
+            await hirselSrv.stop();
+            await tsSrv.stop();
+        }
+    });
+});
+
+// The tool-handler context fixtures of the official suite's `everything` server, written
+// against the TS SDK's handler context: what a client sees from them is the reference for the
+// Hirsel harness's `everything` tools of the same names.
+function createReferenceContextServer(): McpServer {
+    const server = new McpServer({ name: 'ts-context-server', version: '1.0.0' }, { capabilities: { logging: {} } });
+    server.registerTool('test_tool_with_logging', { description: 'Logs' }, async ctx => {
+        for (const text of ['Tool execution started', 'Tool processing data', 'Tool execution completed']) {
+            await ctx.mcpReq.notify({ method: 'notifications/message', params: { level: 'info', data: text } });
+        }
+        return { content: [{ type: 'text', text: 'Tool with logging executed successfully' }] };
+    });
+    server.registerTool('test_tool_with_progress', { description: 'Progress' }, async ctx => {
+        const progressToken = ctx.mcpReq._meta?.progressToken;
+        for (const step of [0, 50, 100]) {
+            if (progressToken === undefined) break;
+            await ctx.mcpReq.notify({
+                method: 'notifications/progress',
+                params: { progressToken, progress: step, total: 100, message: `Completed step ${step} of 100` }
+            });
+        }
+        return { content: [{ type: 'text', text: 'Tool with progress executed successfully' }] };
+    });
+    server.registerTool('test_sampling', { description: 'Sampling', inputSchema: { prompt: z.string() } }, async ({ prompt }, ctx) => {
+        const res = (await ctx.mcpReq.requestSampling(
+            { messages: [{ role: 'user', content: { type: 'text', text: prompt } }], maxTokens: 100 },
+            { relatedRequestId: ctx.mcpReq.id }
+        )) as { content: { type: string; text?: string } };
+        const text = res.content.type === 'text' ? res.content.text : 'No text response';
+        return { content: [{ type: 'text', text: `LLM response: ${text}` }] };
+    });
+    server.registerTool('test_elicitation', { description: 'Elicitation', inputSchema: { message: z.string() } }, async ({ message }, ctx) => {
+        const res = await ctx.mcpReq.elicitInput(
+            {
+                message,
+                requestedSchema: {
+                    type: 'object',
+                    properties: {
+                        username: { type: 'string', description: "User's response" },
+                        email: { type: 'string', description: "User's email address" }
+                    },
+                    required: ['username', 'email']
+                }
+            },
+            { relatedRequestId: ctx.mcpReq.id }
+        );
+        return { content: [{ type: 'text', text: `User response: action=${res.action}, content=${JSON.stringify(res.content ?? {})}` }] };
+    });
+    return server;
+}
+
+async function freePort(): Promise<number> {
+    const srv = net.createServer();
+    await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', () => resolve()));
+    const port = (srv.address() as net.AddressInfo).port;
+    await new Promise<void>(resolve => srv.close(() => resolve()));
+    return port;
+}
+
+// What the official TS client observes calling the context tools: each call's notifications in
+// arrival order (progress only through the call's own token), the server requests it answered,
+// and the results.
+async function contextTranscript(url: URL): Promise<Record<string, unknown>> {
+    const client = new Client(
+        { name: 'ts-context-client', version: '1.0.0' },
+        { capabilities: { sampling: {}, elicitation: { form: {} } } }
+    );
+    const asked: unknown[] = [];
+    client.setRequestHandler('sampling/createMessage', async req => {
+        asked.push({ method: req.method, params: req.params });
+        return { role: 'assistant', content: { type: 'text', text: 'sampled' }, model: 'oracle' };
+    });
+    client.setRequestHandler('elicitation/create', async req => {
+        asked.push({ method: req.method, params: req.params });
+        // In key order: the fixtures print the content as their JSON library orders it.
+        return { action: 'accept', content: { email: 'ada@example.com', username: 'ada' } };
+    });
+    const logs: unknown[] = [];
+    client.setNotificationHandler('notifications/message', n => {
+        logs.push(n.params);
+    });
+    const transport = new StreamableHTTPClientTransport(url);
+    await client.connect(transport);
+    try {
+        const progress: unknown[] = [];
+        const results: Record<string, unknown> = {};
+        results.progress = await client.callTool(
+            { name: 'test_tool_with_progress', arguments: {} },
+            { onprogress: p => progress.push(p) }
+        );
+        results.logging = await client.callTool({ name: 'test_tool_with_logging', arguments: {} });
+        results.sampling = await client.callTool({ name: 'test_sampling', arguments: { prompt: 'Say hi' } });
+        results.elicitation = await client.callTool({ name: 'test_elicitation', arguments: { message: 'Who?' } });
+        return { progress, logs, asked, results };
+    } finally {
+        await transport.terminateSession();
+        await client.close();
+    }
+}
+
+describe('Tool-handler context over Streamable HTTP: Hirsel vs official TS server', () => {
+    it('delivers progress, log messages and nested sampling and elicitation requests as the TS SDK does', async () => {
+        const hirselSrv = await startHirselHttpServer('everything', await freePort());
+        const tsSrv = await startReferenceTsHttpServer(false, false, createReferenceContextServer);
+        try {
+            const ts = await contextTranscript(new URL(`http://127.0.0.1:${tsSrv.port}/mcp`));
+            const hirsel = await contextTranscript(hirselSrv.url);
+            // The reference must emit every kind of context traffic, or the comparison is vacuous.
+            assert.equal((ts.progress as unknown[]).length, 3);
+            assert.equal((ts.logs as unknown[]).length, 3);
+            assert.equal((ts.asked as unknown[]).length, 2);
             assert.deepEqual(hirsel, ts);
         } finally {
             await hirselSrv.stop();

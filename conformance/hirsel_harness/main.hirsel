@@ -774,6 +774,7 @@ fn run_conformance_client(
     url: String,
     net_cap: Net,
     clock_cap: Clock,
+    tasks_cap: Tasks,
     out_cap: Stdout,
 ) -> Result[(), Exit] waits {
     let Some(rest) = string.strip_prefix(url, "http://") else {
@@ -804,6 +805,12 @@ fn run_conformance_client(
         mcp.types.implementation("hirsel-conformance-client", "0.1.0"),
         mcp.types.empty_client_capabilities(),
     )
+    // Accepts every elicitation with no answers of its own, so the schema's defaults fill it.
+    mcp.streamable_http.http_client_set_elicitation_handler(mut cl, tasks_cap, fn(
+        _params: mcp.types.ElicitRequestParams,
+    ) -> Result[mcp.types.ElicitResult, mcp.errors.ProtocolError] {
+        Ok(mcp.types.ElicitResult(action: Accept, content: None))
+    })
     if let Error(_) = mcp.streamable_http.http_client_connect(mut cl) {
         return Error(Exit(status: 1))
     }
@@ -900,7 +907,7 @@ pub fn main(
             return Error(Exit(status: 2))
         }
         return run_conformance_client(string.from(scenario), string.from(url), net_cap, clock_cap,
-            out_cap)
+            tasks_cap, out_cap)
     }
     if cmd == "oracle" {
         return run_oracle(in_cap, out_cap)

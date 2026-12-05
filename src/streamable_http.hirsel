@@ -1247,7 +1247,8 @@ fn run_http_server(take job: ServeJob) waits {
         take routes, promotion, Some(take stop_rx))
 }
 
-/// The engine actor's budget, which also pays for the tasks of live POSTs it runs.
+/// The engine actor's budget, which also pays for the live POSTs it runs (`LIVE_BYTES` each):
+/// about three tool calls stream at once per server; a POST past that is answered 503.
 const ACTOR_BYTES: u64 = 33554432
 
 pub type RunningHttpServer {
@@ -1317,7 +1318,8 @@ pub fn stop_server(take srv: RunningHttpServer) waits {
 // ============================================================================
 // Streamable HTTP Client (via std.http_client + std.sse)
 // ============================================================================
-pub type StreamableHttpClient: send {
+/// Not `send`: once connected with an elicitation handler it owns its responder tasks.
+pub type StreamableHttpClient {
     net_cap: Net,
     clock_cap: Clock,
     addr: Addr,
@@ -1336,6 +1338,9 @@ pub type StreamableHttpClient: send {
     server_capabilities: Option[types.ServerCapabilities],
     server_instructions: Option[String],
     notifications: List[types.JsonRpcNotification],
+    /// Set by `http_client_set_elicitation_handler`; moves into the responder at connect.
+    elicitation: Option[(Tasks, client.ElicitationHandler)],
+    responder: Option[Responder],
 }
 
 pub fn http_client_new(
@@ -1366,7 +1371,24 @@ pub fn http_client_new(
         server_capabilities: None,
         server_instructions: None,
         notifications: list.new(),
+        elicitation: None,
+        responder: None,
     )
+}
+
+/// Answers the server's `elicitation/create` requests with `handler` and advertises form and
+/// URL elicitation. After `http_client_connect` the client keeps the session's standalone SSE
+/// stream open, so requests the server sends outside any of the client's own requests are
+/// answered too; both run as tasks charged to `tasks`.
+pub fn http_client_set_elicitation_handler(
+    mut cl: StreamableHttpClient,
+    tasks: Tasks,
+    take handler: client.ElicitationHandler,
+) {
+    cl.elicitation = Some((tasks, take handler))
+    if cl.capabilities.elicitation == None {
+        cl.capabilities.elicitation = Some(types.ElicitationCapability(form: true, url: true))
+    }
 }
 
 pub fn http_client_add_header(mut cl: StreamableHttpClient, name: String, value: String) {
@@ -1388,8 +1410,40 @@ fn find_response_header(head: std.http_client.ResponseHead, target: Bytes) -> Op
 
 /// Sends one request and reads the response head; the caller reads the body from the
 /// returned connection and closes it.
+/// What a task needs to send requests to the client's endpoint on its behalf.
+type PostTarget: send {
+    net_cap: Net,
+    clock_cap: Clock,
+    addr: Addr,
+    authority: String,
+    target: String,
+    timeout_ms: u64,
+}
+
+fn post_target(cl: StreamableHttpClient, timeout_ms: u64) -> PostTarget {
+    PostTarget(
+        net_cap: cl.net_cap,
+        clock_cap: cl.clock_cap,
+        addr: cl.addr,
+        authority: string.from(cl.authority),
+        target: string.from(cl.target),
+        timeout_ms: timeout_ms,
+    )
+}
+
 fn open_exchange(
     cl: StreamableHttpClient,
+    method: String,
+    headers: List[(String, String)],
+    body: Bytes,
+) -> Result[(u16, Option[String], Option[String], std.http_client.Connection),
+    errors.McpError] waits {
+    open_endpoint(post_target(cl, cl.timeout_ms), method, headers, body)
+}
+
+/// Sends one request; the endpoint's timeout bounds the whole exchange, body reads included.
+fn open_endpoint(
+    cl: PostTarget,
     method: String,
     headers: List[(String, String)],
     body: Bytes,
@@ -1500,7 +1554,7 @@ fn deliver(
     mut cl: StreamableHttpClient,
     m: types.JsonRpcMessage,
     id: types.RequestId,
-) -> Option[Result[Map[String, json_value.JsonValue], errors.McpError]] {
+) -> Option[Result[Map[String, json_value.JsonValue], errors.McpError]] waits {
     match m {
         Notification(n) => {
             let np: Option[Map[String, json_value.JsonValue]] = clone(n.params)
@@ -1528,8 +1582,47 @@ fn deliver(
             }
             None
         },
-        Request(_) => None,
+        Request(_) => {
+            // A request with no responder goes unanswered, as the client has no handler for it.
+            if let Some(resp) = view cl.responder {
+                let _ = channel.send(resp.requests, types.clone_message(m))
+            }
+            None
+        },
     }
+}
+
+/// Decodes the JSON-RPC messages a chunk of an SSE stream completes.
+fn decode_events(
+    mut dec: std.sse.Decoder,
+    chunk: Bytes,
+) -> Result[List[types.JsonRpcMessage], errors.McpError] {
+    let mut msgs: List[types.JsonRpcMessage] = list.new()
+    let feed_res = std.sse.feed(mut dec, chunk, fn(
+        _ev_name: Bytes,
+        data: Bytes,
+        _ev_id: Bytes,
+    ) -> std.sse.FeedControl[String] {
+        if list.len(data) == 0 {
+            return Continue
+        }
+        let mut data_copy: Bytes = list.with_capacity(list.len(data))
+        list.append(mut data_copy, data)
+        let Ok(take data_str) = string.from_utf8(take data_copy) else {
+            return Fail(string.from("Non-UTF8 SSE event data"))
+        }
+        match types.decode_message(data_str) {
+            Ok(take msg) => {
+                list.push(mut msgs, take msg)
+                Continue
+            },
+            Error(_) => Fail(string.from("Invalid JSON-RPC message in SSE stream")),
+        }
+    })
+    if let Error(_) = feed_res {
+        return Error(Sdk(errors.sdk_error(InvalidResult, "Failed to decode SSE response")))
+    }
+    Ok(take msgs)
 }
 
 /// How one SSE response stream ended for a request.
@@ -1554,31 +1647,7 @@ fn read_sse_reply(
             // A dropped stream is resumable like a closed one.
             Error(_) => break,
         }
-        let mut msgs: List[types.JsonRpcMessage] = list.new()
-        let feed_res = std.sse.feed(mut dec, chunk, fn(
-            _ev_name: Bytes,
-            data: Bytes,
-            _ev_id: Bytes,
-        ) -> std.sse.FeedControl[String] {
-            if list.len(data) == 0 {
-                return Continue
-            }
-            let mut data_copy: Bytes = list.with_capacity(list.len(data))
-            list.append(mut data_copy, data)
-            let Ok(take data_str) = string.from_utf8(take data_copy) else {
-                return Fail(string.from("Non-UTF8 SSE event data"))
-            }
-            match types.decode_message(data_str) {
-                Ok(take msg) => {
-                    list.push(mut msgs, take msg)
-                    Continue
-                },
-                Error(_) => Fail(string.from("Invalid JSON-RPC message in SSE stream")),
-            }
-        })
-        if let Error(_) = feed_res {
-            return Error(Sdk(errors.sdk_error(InvalidResult, "Failed to decode SSE response")))
-        }
+        let msgs = decode_events(mut dec, chunk)?
         for m in msgs {
             if let Some(take reply) = deliver(mut cl, m, id) {
                 return Ok(Replied(take reply))
@@ -1683,6 +1752,225 @@ fn build_post_headers(cl: StreamableHttpClient, include_version: bool) -> List[(
     take hdrs
 }
 
+// ----------------------------------------------------------------------------
+// Server-to-client requests
+// ----------------------------------------------------------------------------
+/// Answers the server's requests and keeps the standalone SSE stream, for a client with an
+/// elicitation handler. Requests from the client's own SSE responses and from the standalone
+/// stream go to one responder task, which POSTs each answer, so an answer never waits on the
+/// stream it arrived on.
+pub type Responder {
+    requests: Sender[types.JsonRpcMessage],
+    task: Task[()],
+    listener: Option[Task[()]],
+    notifications: Receiver[types.JsonRpcNotification],
+}
+
+type ResponderJob: send {
+    endpoint: PostTarget,
+    headers: List[(String, String)],
+    requests: Receiver[types.JsonRpcMessage],
+    handler: client.ElicitationHandler,
+}
+
+type ListenerJob: send {
+    conn: std.http_client.Connection,
+    requests: Sender[types.JsonRpcMessage],
+    notifications: Sender[types.JsonRpcNotification],
+}
+
+const RESPONDER_BYTES: u64 = 8388608
+
+const LISTENER_BYTES: u64 = 4194304
+
+/// The standalone stream stays open for the session; its deadline bounds every read on it.
+const STANDALONE_STREAM_MS: u64 = 86400000
+
+fn run_responder(take job: ResponderJob) waits {
+    let ResponderJob(
+        endpoint: ep,
+        headers: hdrs,
+        requests: take rx,
+        handler: take handler,
+    ) = take job
+    loop {
+        let Ok(take msg) = channel.receive(rx) else {
+            break
+        }
+        let Request(req) = msg else {
+            continue
+        }
+        let reply = if req.method == "elicitation/create" {
+            client.elicitation_reply(handler, req)
+        } else if req.method == "ping" {
+            let empty: Map[String, json_value.JsonValue] = map.new()
+            ResultResponse(types.JsonRpcResultResponse(
+                id: types.clone_request_id(req.id),
+                result: take empty,
+            ))
+        } else {
+            types.make_error_response(
+                Some(types.clone_request_id(req.id)),
+                errors.protocol_error(MethodNotFound, "Method not found"),
+            )
+        }
+        let body = string.into_bytes(types.encode_message(reply))
+        // A refused answer leaves the server's request to its own timeout.
+        if let Ok((_, _, _, take conn)) = open_endpoint(ep, "POST", hdrs, body) {
+            let _ = read_to_end(take conn)
+        }
+    }
+}
+
+fn run_listener(take job: ListenerJob) waits {
+    let ListenerJob(conn: take opened, requests: take rq, notifications: take nt) = take job
+    let mut conn = take opened
+    let mut dec = std.sse.decoder(16777216)
+    let mut chunk: Bytes = list.with_capacity(8192)
+    loop {
+        list.clear(mut chunk)
+        match std.http_client.read(mut conn, mut chunk) {
+            Ok(0) => break,
+            Ok(_) => {},
+            Error(_) => break,
+        }
+        let Ok(take msgs) = decode_events(mut dec, chunk) else {
+            break
+        }
+        for m in msgs {
+            match m {
+                Request(_) => {
+                    let _ = channel.send(rq, types.clone_message(m))
+                },
+                Notification(n) => {
+                    let np: Option[Map[String, json_value.JsonValue]] = clone(n.params)
+                    // A client that stops making requests stops draining; later ones drop.
+                    let _ = channel.try_send(
+                        nt,
+                        types.JsonRpcNotification(method: string.from(n.method), params: take np),
+                    )
+                },
+                _ => {},
+            }
+        }
+    }
+    std.sse.finish(mut dec)
+    std.http_client.close(take conn)
+}
+
+fn session_headers(cl: StreamableHttpClient, accept: String) -> List[(String, String)] {
+    let mut hdrs: List[(String, String)] = list.new()
+    for (k, v) in cl.custom_headers {
+        list.push(mut hdrs, (string.from(k), string.from(v)))
+    }
+    list.push(mut hdrs, (string.from("Accept"), string.from(accept)))
+    if let Some(sid) = view cl.session_id {
+        list.push(mut hdrs, (string.from("Mcp-Session-Id"), string.from(sid)))
+    }
+    if let Some(pv) = view cl.protocol_version {
+        list.push(mut hdrs, (string.from("MCP-Protocol-Version"), string.from(pv)))
+    }
+    take hdrs
+}
+
+/// Starts the responder and, for a stateful session, opens the standalone SSE stream
+/// (Streamable HTTP, "Listening for Messages from the Server"). The GET is answered before
+/// this returns, so the server holds the stream before the client's first request. A server
+/// that refuses the GET leaves the client with no standalone stream.
+fn start_responder(mut cl: StreamableHttpClient) -> Result[(), errors.McpError] waits {
+    let Some((tasks, take handler)) = replace(mut cl.elicitation, None) else {
+        return Ok(())
+    }
+    let mut post_headers = session_headers(cl, "application/json, text/event-stream")
+    list.push(mut post_headers, (string.from("Content-Type"), string.from("application/json")))
+    let (req_tx, req_rx): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) =
+        channel.new(16)
+    let (note_tx, note_rx): (Sender[types.JsonRpcNotification], Receiver[
+        types.JsonRpcNotification]) = channel.new(64)
+    let job = ResponderJob(
+        endpoint: post_target(cl, cl.timeout_ms),
+        headers: take post_headers,
+        requests: take req_rx,
+        handler: take handler,
+    )
+    let answering = match task.try_spawn(tasks, bytes RESPONDER_BYTES, take job, run_responder) {
+        Ok(take t) => take t,
+        Error(_) => {
+            return Error(Sdk(errors.sdk_error(SendFailed, "No room for the elicitation responder")))
+        },
+    }
+    let mut listener: Option[Task[()]] = None
+    if cl.session_id != None {
+        let get_headers = session_headers(cl, "text/event-stream")
+        let opened = open_endpoint(post_target(cl, STANDALONE_STREAM_MS), "GET", get_headers,
+            list.new())
+        if let Ok((status, take ct, _, take conn)) = take opened {
+            let is_sse = match view ct {
+                Some(c) => validation.is_event_stream_content_type(c),
+                None => false,
+            }
+            if status == 200 && is_sse {
+                let ljob = ListenerJob(
+                    conn: take conn,
+                    requests: channel.sender(req_tx),
+                    notifications: take note_tx,
+                )
+                match task.try_spawn(tasks, bytes LISTENER_BYTES, take ljob, run_listener) {
+                    Ok(take t) => {
+                        listener = Some(take t)
+                    },
+                    Error(_) => {
+                        return Error(Sdk(errors.sdk_error(
+                            SendFailed,
+                            "No room for the standalone SSE stream",
+                        )))
+                    },
+                }
+            } else {
+                std.http_client.close(take conn)
+            }
+        }
+    }
+    cl.responder = Some(Responder(
+        requests: take req_tx,
+        task: take answering,
+        listener: take listener,
+        notifications: take note_rx,
+    ))
+    Ok(())
+}
+
+/// Queues the notifications the standalone stream has delivered.
+fn drain_standalone(mut cl: StreamableHttpClient) {
+    let Some(resp) = view cl.responder else {
+        return
+    }
+    loop {
+        let Ok(take n) = channel.try_receive(resp.notifications) else {
+            break
+        }
+        list.push(mut cl.notifications, take n)
+    }
+}
+
+/// Closes the standalone stream, then lets the responder answer what it holds and end.
+fn stop_responder(mut cl: StreamableHttpClient) waits {
+    let Some(take resp) = replace(mut cl.responder, None) else {
+        return
+    }
+    let Responder(
+        requests: take req_tx,
+        task: take responder_task,
+        listener: take listener,
+        notifications: _,
+    ) = take resp
+    if let Some(take l) = take listener {
+        let _ = task.cancel_join(take l)
+    }
+    drop(take req_tx)
+    let _ = task.join(take responder_task)
+}
+
 pub fn http_client_send_notification(
     mut cl: StreamableHttpClient,
     method: String,
@@ -1723,6 +2011,7 @@ pub fn http_client_request_raw(
     method: String,
     take params: Option[Map[String, json_value.JsonValue]],
 ) -> Result[Map[String, json_value.JsonValue], errors.McpError] waits {
+    drain_standalone(mut cl)
     let id_num = cl.next_id
     cl.next_id += 1
     let id: types.RequestId = IntId(id_num)
@@ -1818,6 +2107,7 @@ pub fn http_client_connect(
         None => None,
     }
     http_client_send_notification(mut cl, "notifications/initialized", None)?
+    start_responder(mut cl)?
     Ok(take init_res)
 }
 
@@ -1935,6 +2225,7 @@ pub fn http_client_get_prompt(
 
 pub fn http_client_terminate_session(mut cl: StreamableHttpClient) -> Result[(),
     errors.McpError] waits {
+    stop_responder(mut cl)
     let mut hdrs: List[(String, String)] = list.new()
     for (k, v) in cl.custom_headers {
         list.push(mut hdrs, (string.from(k), string.from(v)))

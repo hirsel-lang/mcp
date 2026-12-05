@@ -259,35 +259,79 @@ fn handle_inbound_server_request(
     }
     if req.method == "elicitation/create" {
         if let Some(handler) = view cl.elicitation_handler {
-            if let Some(p) = view req.params {
-                match types.elicit_params_from_json(p) {
-                    Ok(take ep) => {
-                        match (handler)(ep) {
-                            Ok(take er) => {
-                                return ResultResponse(types.JsonRpcResultResponse(
-                                    id: take req_id,
-                                    result: types.elicit_result_to_json(er),
-                                ))
-                            },
-                            Error(take err) => {
-                                return types.make_error_response(Some(take req_id), err)
-                            },
-                        }
-                    },
-                    Error(_) => {
-                        return types.make_error_response(
-                            Some(take req_id),
-                            errors.protocol_error(InvalidParams, "Invalid elicitation params"),
-                        )
-                    },
-                }
-            }
+            return elicitation_reply(handler, req)
         }
     }
     types.make_error_response(
         Some(take req_id),
         errors.protocol_error(MethodNotFound, "Method not found"),
     )
+}
+
+/// Answers an `elicitation/create` request with the handler's result. When the user
+/// accepts a form, every requested property the content leaves out and the schema gives a
+/// `default` for is filled with that default (SEP-1034).
+pub fn elicitation_reply(
+    handler: ElicitationHandler,
+    req: types.JsonRpcRequest,
+) -> types.JsonRpcMessage {
+    let req_id = types.clone_request_id(req.id)
+    let Some(p) = view req.params else {
+        return types.make_error_response(
+            Some(take req_id),
+            errors.protocol_error(InvalidParams, "Invalid elicitation params"),
+        )
+    }
+    let Ok(take ep) = types.elicit_params_from_json(p) else {
+        return types.make_error_response(
+            Some(take req_id),
+            errors.protocol_error(InvalidParams, "Invalid elicitation params"),
+        )
+    }
+    match (handler)(ep) {
+        Ok(take er) => {
+            let mut answered = take er
+            if let FormElicit(message: _, requested_schema: schema) = ep {
+                apply_elicitation_defaults(schema, mut answered)
+            }
+            ResultResponse(types.JsonRpcResultResponse(
+                id: take req_id,
+                result: types.elicit_result_to_json(answered),
+            ))
+        },
+        Error(take err) => types.make_error_response(Some(take req_id), err),
+    }
+}
+
+fn apply_elicitation_defaults(
+    schema: Map[String, json_value.JsonValue],
+    mut answered: types.ElicitResult,
+) {
+    if answered.action != Accept {
+        return
+    }
+    let Some(props_value) = json_value.obj_get(schema, "properties") else {
+        return
+    }
+    let Some(props) = json_value.as_object(props_value) else {
+        return
+    }
+    let mut content: Map[String, json_value.JsonValue] = match replace(mut answered.content, None) {
+        Some(take c) => take c,
+        None => map.new(),
+    }
+    for (name, prop) in props {
+        if map.contains(content, name) {
+            continue
+        }
+        let Some(fields) = json_value.as_object(prop) else {
+            continue
+        }
+        if let Some(d) = json_value.obj_get(fields, "default") {
+            json_value.obj_set(mut content, name, clone(d))
+        }
+    }
+    answered.content = Some(take content)
 }
 
 pub fn request_raw(

@@ -66,11 +66,13 @@ pub fn main(input: Stdin, output: Stdout) -> Result[(), Exit] waits {
             icons: None,
             meta: None,
         ),
-        fn(args: Map[String, json_value.JsonValue]) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fn(args: Map[String, json_value.JsonValue], mut ctx: mcp.server.RequestContext) -> Result[
+            mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
             let msg = match json_value.obj_get_str(args, "message") {
                 Some(take s) => take s,
                 None => string.from(""),
             }
+            mcp.server.report_progress(mut ctx, 1.0, Some(1.0), None)?
             Ok(mcp.types.call_tool_text(msg))
         },
     ))
@@ -78,6 +80,31 @@ pub fn main(input: Stdin, output: Stdout) -> Result[(), Exit] waits {
     Ok(())
 }
 ```
+
+### Tool-handler context
+
+A tool handler gets the call's `RequestContext`, as a TS SDK handler gets
+`RequestHandlerExtra`. Through it the handler can:
+
+- read `request_id`, `client_capabilities` and `cancelled`;
+- emit `log` messages, filtered by the session's `logging/setLevel`;
+- call `report_progress`, which does nothing when the caller sent no `progressToken`;
+- `send_notification`;
+- ask the client with `send_request`, `create_message` (sampling) or `elicit`.
+
+`create_message` and `elicit` refuse with `missing_required_client_capability`
+when the client did not advertise sampling, or the requested elicitation mode.
+Over Streamable HTTP, a `tools/call` in a stateful SSE session gets a live SSE
+response, so the client sees the context's messages before the result. Over stdio
+and in-memory transports they go on the same channel. In JSON-response or
+stateless mode there is no stream: notifications are dropped and requests to the
+client fail.
+
+The `StreamableHttpClient` answers elicitation through
+`http_client_set_elicitation_handler(mut cl, tasks, handler)`. That call
+advertises form and URL elicitation, and after connect it keeps the session's
+standalone SSE stream open. When the user accepts a form, both clients fill in
+every field the handler left out that has a schema `default` (SEP-1034).
 
 ## Mounting MCP on an application HTTP router
 
@@ -281,8 +308,9 @@ hirsel pack -o /tmp/hirsel-mcp.hpkg
 3. **Stdio Interop (Hirsel Client ↔ TS Server)** — Hirsel `Client` talking to official TS `McpServer` over `StdioServerTransport`.
 4. **Streamable HTTP Interop (TS Client ↔ Hirsel Server)** — official `StreamableHTTPClientTransport` talking to Hirsel `StreamableHttpServer` in `sse`, `json`, and `resumable` modes, plus side-by-side HTTP error status code parity (`400`, `404`, `405`, `406`, `415`).
 5. **Streamable HTTP Interop (Hirsel Client ↔ TS Server)** — Hirsel `StreamableHttpClient` talking to official TS `WebStandardStreamableHTTPServerTransport` in both SSE and JSON modes.
-6. **Session lifecycle and `Last-Event-ID` replay** — one scripted raw-HTTP session against the Hirsel server and the official transport with an event store; the two must agree on replay, unknown event and session IDs, rejected requests and `DELETE`.
-7. **Official conformance suite** — `conformance/official.ts` runs every server scenario of the pinned `@modelcontextprotocol/conformance` against the harness's `everything` server (the suite's reference fixtures), and its non-auth client scenarios (`initialize`, `tools_call`, `sse-retry`, `elicitation-sep1034-client-defaults`) against the Hirsel client. A scenario is green only with at least one SUCCESS and no FAILURE or WARNING; the script prints `executed N/M` for each side and fails on any red or missing scenario.
+6. **Tool-handler context** — the official TS client calls the progress, logging, sampling and elicitation tools on the Hirsel `everything` server and on a TS `McpServer` that uses the SDK's handler context. The progress (through the call's own token), the log messages in order, the nested requests and the results must be identical.
+7. **Session lifecycle and `Last-Event-ID` replay** — one scripted raw-HTTP session against the Hirsel server and the official transport with an event store; the two must agree on replay, unknown event and session IDs, rejected requests and `DELETE`.
+8. **Official conformance suite** — `conformance/official.ts` runs every server scenario of the pinned `@modelcontextprotocol/conformance` against the harness's `everything` server (the suite's reference fixtures), and its non-auth client scenarios (`initialize`, `tools_call`, `sse-retry`, `elicitation-sep1034-client-defaults`) against the Hirsel client. A scenario is green only with at least one SUCCESS and no FAILURE or WARNING; the script prints `executed N/M` for each side and fails on any red or missing scenario.
 
 The engine behind `streamable_http.start_server` takes a `ServerFactory` and builds one `McpServer` with its own event store per session, up to `HttpServerConfig.max_sessions` (an `initialize` past it gets HTTP 503).
 
