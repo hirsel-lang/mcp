@@ -21,8 +21,10 @@ import {
     UnsupportedProtocolVersionError,
     UriTemplate,
     UrlElicitationRequiredError,
-    WebStandardStreamableHTTPServerTransport
+    WebStandardStreamableHTTPServerTransport,
+    type EventStore
 } from '@modelcontextprotocol/server';
+import type { JSONRPCMessage } from '@modelcontextprotocol/core';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 
@@ -164,14 +166,44 @@ function createReferenceTsServer(): McpServer {
 // Helper: Start Official TS SDK Streamable HTTP Server on Node http
 // ============================================================================
 
-async function startReferenceTsHttpServer(enableJsonResponse: boolean): Promise<{
+// The SDK's EventStore contract over one ordered list, with the optional event-id lookup
+// (an unknown id is refused with 400): replay sends the events of the named event's stream
+// that were stored after it.
+function memoryEventStore(): EventStore {
+    const events: Array<{ eventId: string; streamId: string; message: JSONRPCMessage }> = [];
+    return {
+        async storeEvent(streamId, message) {
+            const eventId = `${streamId}_${events.length}`;
+            events.push({ eventId, streamId, message });
+            return eventId;
+        },
+        async getStreamIdForEventId(eventId) {
+            return events.find(e => e.eventId === eventId)?.streamId;
+        },
+        async replayEventsAfter(lastEventId, { send }) {
+            const at = events.findIndex(e => e.eventId === lastEventId);
+            if (at < 0) return '';
+            const { streamId } = events[at];
+            for (const e of events.slice(at + 1)) {
+                if (e.streamId === streamId && Object.keys(e.message).length > 0) await send(e.eventId, e.message);
+            }
+            return streamId;
+        }
+    };
+}
+
+async function startReferenceTsHttpServer(
+    enableJsonResponse: boolean,
+    resumable = false
+): Promise<{
     port: number;
     stop: () => Promise<void>;
 }> {
     const mcpServer = createReferenceTsServer();
     const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: () => crypto.randomUUID(),
-        enableJsonResponse
+        enableJsonResponse,
+        ...(resumable ? { eventStore: memoryEventStore(), retryInterval: 1000 } : {})
     });
     await mcpServer.connect(transport);
 
@@ -654,6 +686,140 @@ describe('Live Streamable HTTP Interop: Official TS Client <-> Hirsel HTTP Serve
                 const tJson = (await tResp.json()) as { error: { code: number } };
                 assert.equal(hJson.error.code, tJson.error.code, `JSON-RPC error code mismatch for ${probe.name}`);
             }
+        } finally {
+            await hirselSrv.stop();
+            await tsSrv.stop();
+        }
+    });
+});
+
+// Reads SSE events from a response until `stop` accepts one or the stream ends; a stream the
+// server keeps open is cut after `ms`.
+async function readSse(
+    resp: Response,
+    stop: (ev: { id?: string; data: string }) => boolean = () => false,
+    ms = 3000
+): Promise<Array<{ id?: string; data: string }>> {
+    const events: Array<{ id?: string; data: string }> = [];
+    const reader = resp.body!.pipeThrough(new TextDecoderStream()).getReader();
+    const timer = setTimeout(() => void reader.cancel(), ms);
+    let buf = '';
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += value.replace(/\r\n?/g, '\n');
+            let cut: number;
+            while ((cut = buf.indexOf('\n\n')) >= 0) {
+                const block = buf.slice(0, cut);
+                buf = buf.slice(cut + 2);
+                const ev: { id?: string; data: string } = { data: '' };
+                const data: string[] = [];
+                for (const line of block.split('\n')) {
+                    const m = /^([^:]*):? ?(.*)$/.exec(line)!;
+                    if (m[1] === 'id') ev.id = m[2];
+                    else if (m[1] === 'data') data.push(m[2]);
+                }
+                ev.data = data.join('\n');
+                events.push(ev);
+                if (stop(ev)) return events;
+            }
+        }
+    } finally {
+        clearTimeout(timer);
+        await reader.cancel().catch(() => {});
+    }
+    return events;
+}
+
+// One scripted session over raw HTTP; returns what a spec-conforming server must agree on.
+async function sessionTranscript(url: URL): Promise<Record<string, unknown>> {
+    const post = (body: unknown, headers: Record<string, string> = {}) =>
+        fetch(url, {
+            method: 'POST',
+            headers: {
+                Accept: 'application/json, text/event-stream',
+                'Content-Type': 'application/json',
+                ...headers
+            },
+            body: JSON.stringify(body)
+        });
+    const errorCode = async (r: Response) => ((await r.json()) as { error?: { code: number } }).error?.code;
+    const out: Record<string, unknown> = {};
+
+    const init = await post({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'probe', version: '1' } }
+    });
+    const sid = init.headers.get('mcp-session-id')!;
+    out.initialize = init.status;
+    await readSse(init, ev => ev.data.includes('"id":1'));
+    const h = { 'Mcp-Session-Id': sid, 'MCP-Protocol-Version': '2025-11-25' };
+    out.initialized = (await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, h)).status;
+
+    // Replay: every event of the tools/call stream after its first id is redelivered on GET.
+    const call = await post(
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'add', arguments: { a: 2, b: 3 } } },
+        h
+    );
+    const callEvents = await readSse(call, ev => ev.data.includes('"id":2'));
+    const firstId = callEvents.find(e => e.id)?.id;
+    out.callStreamHasEventIds = firstId !== undefined;
+    out.callStreamHasReply = callEvents.some(e => e.id && e.data.includes('"id":2'));
+    if (firstId !== undefined) {
+        const replay = await fetch(url, {
+            method: 'GET',
+            headers: { Accept: 'text/event-stream', ...h, 'Last-Event-ID': firstId }
+        });
+        out.replayStatus = replay.status;
+        const replayed = await readSse(replay, ev => ev.data.includes('"id":2'));
+        out.replayed = replayed.filter(e => e.data).map(e => JSON.parse(e.data));
+    }
+    const stale = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream', ...h, 'Last-Event-ID': 'never-issued' }
+    });
+    out.unknownEventId = stale.status;
+    if (stale.body) await readSse(stale, () => true, 500);
+
+    out.unknownSession = await (async () => {
+        const r = await post({ jsonrpc: '2.0', id: 3, method: 'ping' }, { ...h, 'Mcp-Session-Id': 'not-a-session' });
+        return [r.status, await errorCode(r)];
+    })();
+    out.missingSession = await (async () => {
+        const r = await post({ jsonrpc: '2.0', id: 4, method: 'ping' }, { 'MCP-Protocol-Version': '2025-11-25' });
+        return [r.status, await errorCode(r)];
+    })();
+    out.badProtocolVersion = await (async () => {
+        const r = await post({ jsonrpc: '2.0', id: 5, method: 'ping' }, { ...h, 'MCP-Protocol-Version': '1999-01-01' });
+        return [r.status, await errorCode(r)];
+    })();
+    // A rejected request leaves its session usable.
+    const ping = await post({ jsonrpc: '2.0', id: 6, method: 'ping' }, h);
+    out.pingAfterRejections = ping.status;
+    await readSse(ping, ev => ev.data.includes('"id":6'));
+
+    out.delete = (await fetch(url, { method: 'DELETE', headers: h })).status;
+    out.afterDelete = await (async () => {
+        const r = await post({ jsonrpc: '2.0', id: 7, method: 'ping' }, h);
+        return [r.status, await errorCode(r)];
+    })();
+    return out;
+}
+
+describe('Streamable HTTP session lifecycle and Last-Event-ID replay: Hirsel vs official TS transport', () => {
+    it('agrees with WebStandardStreamableHTTPServerTransport (eventStore) on a scripted session', async () => {
+        const hirselSrv = await startHirselHttpServer('resumable');
+        const tsSrv = await startReferenceTsHttpServer(false, true);
+        try {
+            const ts = await sessionTranscript(new URL(`http://127.0.0.1:${tsSrv.port}/mcp`));
+            const hirsel = await sessionTranscript(hirselSrv.url);
+            // The reference itself must exercise replay, or the comparison proves nothing.
+            assert.equal(ts.callStreamHasEventIds, true);
+            assert.equal((ts.replayed as unknown[]).length, 1);
+            assert.deepEqual(hirsel, ts);
         } finally {
             await hirselSrv.stop();
             await tsSrv.stop();

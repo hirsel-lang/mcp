@@ -6,3 +6,4 @@
 *.hpak
 conformance/node_modules/
 conformance/hirsel_harness/hirsel-mcp-harness
+conformance/hirsel_harness/hirsel-mcp-harness.hirsel-debug

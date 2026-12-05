@@ -2,8 +2,10 @@
 // Modes:
 //   stdio-server              Runs a full-featured Hirsel MCP server on stdin/stdout
 //   stdio-client              Runs a Hirsel MCP client on stdin/stdout, writes JSON report to stderr
-//   http-server <port> <mode> Runs a live Streamable HTTP server (mode: sse|json|stateless-json|resumable)
+//   http-server <port> <mode> Runs a live Streamable HTTP server (mode: sse|json|stateless-json|resumable|everything);
+//                             everything serves the official suite's fixtures and needs a fixed port
 //   http-client <port> <path> Connects Hirsel StreamableHttpClient to an MCP HTTP server, prints JSON report
+//   conformance-client <scenario> <url>  Runs the Hirsel HTTP client for an official client scenario
 //   oracle                    Reads newline-delimited JSON oracle queries on stdin, prints JSON verdicts
 fn build_conformance_server() -> mcp.server.McpServer {
     let mut opts = mcp.server.default_options()
@@ -390,6 +392,10 @@ fn run_http_server_mode(
         Ok(p) => p,
         Error(_) => 0,
     }
+    // The everything mode's allowed Host values name the port, so it cannot be ephemeral.
+    if mode == "everything" && port == 0 {
+        return Error(Exit(status: 2))
+    }
     let mut cfg = mcp.streamable_http.default_server_config()
     if mode == "json" {
         cfg.stateful = true
@@ -397,6 +403,21 @@ fn run_http_server_mode(
     } else if mode == "stateless-json" {
         cfg.stateful = false
         cfg.enable_json_response = true
+    } else if mode == "everything" {
+        // Official suite target: resumable SSE with Host/Origin checks for the bound port.
+        cfg.stateful = true
+        cfg.enable_json_response = false
+        cfg.enable_resumability = true
+        cfg.retry_interval_ms = Some(1000)
+        cfg.enable_dns_rebinding_protection = true
+        for host in ["localhost:", "127.0.0.1:"] {
+            let mut h = string.from(host)
+            string.push(mut h, port_str)
+            let mut o = string.from("http://")
+            string.push(mut o, h)
+            list.push(mut cfg.allowed_hosts, take h)
+            list.push(mut cfg.allowed_origins, take o)
+        }
     } else if mode == "resumable" {
         cfg.stateful = true
         cfg.enable_json_response = false
@@ -413,7 +434,11 @@ fn run_http_server_mode(
         clock_cap,
         tasks_cap,
         rand_cap,
-        build_conformance_server(),
+        if mode == "everything" {
+            build_everything_server
+        } else {
+            build_conformance_server
+        },
         take cfg,
     ) {
         Ok(take s) => take s,
@@ -742,6 +767,78 @@ fn run_oracle(in_cap: Stdin, out_cap: Stdout) -> Result[(), Exit] waits {
     Ok(())
 }
 
+/// Runs the Hirsel Streamable HTTP client against an official conformance client scenario.
+/// The suite appends the scenario server's URL (`http://localhost:<port>[/path]`).
+fn run_conformance_client(
+    scenario: String,
+    url: String,
+    net_cap: Net,
+    clock_cap: Clock,
+    out_cap: Stdout,
+) -> Result[(), Exit] waits {
+    let Some(rest) = string.strip_prefix(url, "http://") else {
+        return Error(Exit(status: 2))
+    }
+    let (authority, path) = match string.split_once(rest, "/") {
+        Some((a, p)) => {
+            let mut full = string.from("/")
+            string.push(mut full, p)
+            (string.from(a), take full)
+        },
+        None => (string.from(rest), string.from("/")),
+    }
+    let Some((_, port_text)) = string.rsplit_once(authority, ":") else {
+        return Error(Exit(status: 2))
+    }
+    let parsed_port: Result[u16, ParseError] = int.parse(port_text)
+    let Ok(port) = parsed_port else {
+        return Error(Exit(status: 2))
+    }
+    let addr = Addr(ip: result.unwrap(std.net.parse_ip("127.0.0.1")), port: port)
+    let mut cl = mcp.streamable_http.http_client_new(
+        net_cap,
+        clock_cap,
+        addr,
+        authority,
+        path,
+        mcp.types.implementation("hirsel-conformance-client", "0.1.0"),
+        mcp.types.empty_client_capabilities(),
+    )
+    if let Error(_) = mcp.streamable_http.http_client_connect(mut cl) {
+        return Error(Exit(status: 1))
+    }
+    if let Error(_) = mcp.streamable_http.http_client_list_tools(mut cl, None) {
+        return Error(Exit(status: 1))
+    }
+    let mut call_args: Map[String, json_value.JsonValue] = map.new()
+    let tool = if scenario == "tools_call" {
+        json_value.obj_set_i64(mut call_args, "a", 5)
+        json_value.obj_set_i64(mut call_args, "b", 3)
+        Some("add_numbers")
+    } else if scenario == "sse-retry" {
+        Some("test_reconnection")
+    } else if scenario == "elicitation-sep1034-client-defaults" {
+        Some("test_client_elicitation_defaults")
+    } else {
+        None
+    }
+    if let Some(name) = tool {
+        if let Error(e) = mcp.streamable_http.http_client_call_tool(mut cl, name,
+            Some(take call_args)) {
+            match e {
+                Sdk(se) => {
+                    let _ = stdout.write(out_cap, se.message)
+                },
+                Protocol(pe) => {
+                    let _ = stdout.write(out_cap, pe.message)
+                },
+            }
+            return Error(Exit(status: 1))
+        }
+    }
+    Ok(())
+}
+
 pub fn main(
     argv: Args,
     in_cap: Stdin,
@@ -798,9 +895,372 @@ pub fn main(
         }
         return run_http_client_mode(port_str, path, out_cap, net_cap, clock_cap)
     }
+    if cmd == "conformance-client" {
+        let (Some(scenario), Some(url)) = (args.get(argv, 1), args.get(argv, 2)) else {
+            return Error(Exit(status: 2))
+        }
+        return run_conformance_client(string.from(scenario), string.from(url), net_cap, clock_cap,
+            out_cap)
+    }
     if cmd == "oracle" {
         return run_oracle(in_cap, out_cap)
     }
     let _ = stderr.write(err_cap, "Unknown command\n")
     Error(Exit(status: 2))
+}
+
+// Fixtures of the official conformance suite's reference server
+// (@modelcontextprotocol/conformance examples/servers/typescript/everything-server.ts).
+// Tools that need a request context (logging, progress, sampling, elicitation and
+// mid-call stream close) are left out: the package's tool handlers take only arguments.
+const FIXTURE_PNG: String =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+
+const FIXTURE_WAV: String = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAAB9AAACABAAZGF0YQIAAAA="
+
+const FIXTURE_SCHEMA_2020_12: String =
+    "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"$defs\":{\"address\":{\"type\":\"object\",\"properties\":{\"street\":{\"type\":\"string\"},\"city\":{\"type\":\"string\"}}}},\"properties\":{\"name\":{\"type\":\"string\"},\"address\":{\"$ref\":\"#/$defs/address\"}},\"additionalProperties\":false}"
+
+fn fixture_tool(name: String, description: String, take input_schema: Map[String,
+    json_value.JsonValue]) -> mcp.types.Tool {
+    mcp.types.Tool(
+        name: string.from(name),
+        title: None,
+        description: Some(string.from(description)),
+        input_schema: take input_schema,
+        output_schema: None,
+        annotations: None,
+        icons: None,
+        meta: None,
+    )
+}
+
+fn fixture_resource(uri: String, name: String, mime_type: String) -> mcp.types.Resource {
+    mcp.types.Resource(
+        uri: string.from(uri),
+        name: string.from(name),
+        title: None,
+        description: Some(string.from(name)),
+        mime_type: Some(string.from(mime_type)),
+        size: None,
+        annotations: None,
+        icons: None,
+    )
+}
+
+fn fixture_prompt(name: String, take arguments: List[mcp.types.PromptArgument]) ->
+    mcp.types.Prompt {
+    let args = if list.len(arguments) == 0 {
+        None
+    } else {
+        Some(take arguments)
+    }
+    mcp.types.Prompt(
+        name: string.from(name),
+        title: None,
+        description: Some(string.from(name)),
+        arguments: take args,
+        icons: None,
+    )
+}
+
+fn required_argument(name: String) -> mcp.types.PromptArgument {
+    mcp.types.PromptArgument(name: string.from(name), description: None, required: Some(true))
+}
+
+fn image_block() -> mcp.types.ContentBlock {
+    ImageContent(data: string.from(FIXTURE_PNG), mime_type: string.from("image/png"),
+        annotations: None)
+}
+
+fn embedded_text(uri: String, mime_type: String, text: String) -> mcp.types.ContentBlock {
+    EmbeddedResourceContent(
+        contents: TextResource(
+            uri: string.from(uri),
+            mime_type: Some(string.from(mime_type)),
+            text: string.from(text),
+        ),
+        annotations: None,
+    )
+}
+
+fn tool_result(take content: List[mcp.types.ContentBlock]) -> mcp.types.CallToolResult {
+    mcp.types.CallToolResult(content: take content, structured_content: None, is_error: None)
+}
+
+fn one_message(take content: mcp.types.ContentBlock) -> mcp.types.GetPromptResult {
+    let mut msgs: List[mcp.types.PromptMessage] = list.new()
+    list.push(mut msgs, mcp.types.PromptMessage(role: User, content: take content))
+    mcp.types.GetPromptResult(description: None, messages: take msgs)
+}
+
+fn arg_text(args: Map[String, String], name: String) -> String {
+    match map.get(args, name) {
+        Some(s) => string.from(s),
+        None => string.from(""),
+    }
+}
+
+fn build_everything_server() -> mcp.server.McpServer {
+    let mut srv = mcp.server.with_options(
+        mcp.types.implementation("mcp-conformance-test-server", "1.0.0"),
+        mcp.server.default_options(),
+    )
+    mcp.server.enable_modern_protocol(mut srv)
+    mcp.server.enable_logging(mut srv)
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        fixture_tool("test_simple_text", "Tests simple text content response",
+            mcp.types.empty_input_schema()),
+        fn(_args: Map[String, json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            Ok(mcp.types.call_tool_text("This is a simple text response for testing."))
+        },
+    ))
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        fixture_tool("test_image_content", "Tests image content response",
+            mcp.types.empty_input_schema()),
+        fn(_args: Map[String, json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            let mut content: List[mcp.types.ContentBlock] = list.new()
+            list.push(mut content, image_block())
+            Ok(tool_result(take content))
+        },
+    ))
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        fixture_tool("test_audio_content", "Tests audio content response",
+            mcp.types.empty_input_schema()),
+        fn(_args: Map[String, json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            let mut content: List[mcp.types.ContentBlock] = list.new()
+            list.push(
+                mut content,
+                AudioContent(data: string.from(FIXTURE_WAV), mime_type: string.from("audio/wav"),
+                    annotations: None),
+            )
+            Ok(tool_result(take content))
+        },
+    ))
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        fixture_tool("test_embedded_resource", "Tests embedded resource content response",
+            mcp.types.empty_input_schema()),
+        fn(_args: Map[String, json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            let mut content: List[mcp.types.ContentBlock] = list.new()
+            list.push(
+                mut content,
+                embedded_text("test://embedded-resource", "text/plain",
+                    "This is an embedded resource content."),
+            )
+            Ok(tool_result(take content))
+        },
+    ))
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        fixture_tool("test_multiple_content_types", "Tests response with multiple content types",
+            mcp.types.empty_input_schema()),
+        fn(_args: Map[String, json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            let mut content: List[mcp.types.ContentBlock] = list.new()
+            list.push(mut content, mcp.types.text_content("Multiple content types test:"))
+            list.push(mut content, image_block())
+            list.push(
+                mut content,
+                embedded_text("test://mixed-content-resource", "application/json",
+                    "{\"test\":\"data\",\"value\":123}"),
+            )
+            Ok(tool_result(take content))
+        },
+    ))
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        fixture_tool("test_error_handling", "Tests error response handling",
+            mcp.types.empty_input_schema()),
+        fn(_args: Map[String, json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            Ok(mcp.types.call_tool_error("This tool intentionally returns an error for testing"))
+        },
+    ))
+    let schema_2020_12 = match json_value.parse(FIXTURE_SCHEMA_2020_12) {
+        Ok(Object(take m)) => take m,
+        _ => mcp.types.empty_input_schema(),
+    }
+    let _ = result.unwrap(mcp.server.register_tool(
+        mut srv,
+        fixture_tool(
+            "json_schema_2020_12_tool",
+            "Tool with JSON Schema 2020-12 features for conformance testing (SEP-1613)",
+            take schema_2020_12,
+        ),
+        fn(_args: Map[String, json_value.JsonValue]) -> Result[mcp.types.CallToolResult,
+            mcp.errors.ProtocolError] {
+            Ok(mcp.types.call_tool_text("JSON Schema 2020-12 tool called"))
+        },
+    ))
+    let _ = result.unwrap(mcp.server.register_resource(
+        mut srv,
+        fixture_resource("test://static-text", "static-text", "text/plain"),
+        fn(uri: String) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
+            let mut contents: List[mcp.types.ResourceContents] = list.new()
+            list.push(
+                mut contents,
+                TextResource(
+                    uri: string.from(uri),
+                    mime_type: Some(string.from("text/plain")),
+                    text: string.from("This is the content of the static text resource."),
+                ),
+            )
+            Ok(mcp.types.ReadResourceResult(contents: take contents))
+        },
+    ))
+    let _ = result.unwrap(mcp.server.register_resource(
+        mut srv,
+        fixture_resource("test://static-binary", "static-binary", "image/png"),
+        fn(uri: String) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
+            let mut contents: List[mcp.types.ResourceContents] = list.new()
+            list.push(
+                mut contents,
+                BlobResource(
+                    uri: string.from(uri),
+                    mime_type: Some(string.from("image/png")),
+                    blob: string.from(FIXTURE_PNG),
+                ),
+            )
+            Ok(mcp.types.ReadResourceResult(contents: take contents))
+        },
+    ))
+    let _ = result.unwrap(mcp.server.register_resource(
+        mut srv,
+        fixture_resource("test://watched-resource", "watched-resource", "text/plain"),
+        fn(uri: String) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
+            let mut contents: List[mcp.types.ResourceContents] = list.new()
+            list.push(
+                mut contents,
+                TextResource(
+                    uri: string.from(uri),
+                    mime_type: Some(string.from("text/plain")),
+                    text: string.from("Watched resource content"),
+                ),
+            )
+            Ok(mcp.types.ReadResourceResult(contents: take contents))
+        },
+    ))
+    let _ = result.unwrap(mcp.server.register_resource_template(
+        mut srv,
+        mcp.types.ResourceTemplate(
+            uri_template: string.from("test://template/{id}/data"),
+            name: string.from("template"),
+            title: None,
+            description: Some(string.from("A resource template with parameter substitution")),
+            mime_type: Some(string.from("application/json")),
+            annotations: None,
+            icons: None,
+        ),
+        fn(
+            uri: String,
+            vars: Map[String, mcp.uri_template.VariableValue],
+        ) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
+            let id = match map.get(vars, "id") {
+                Some(Single(s)) => string.from(s),
+                _ => string.from(""),
+            }
+            let mut body = string.from("{\"id\":\"")
+            string.push(mut body, id)
+            string.push(mut body, "\",\"templateTest\":true,\"data\":\"Data for ID: ")
+            string.push(mut body, id)
+            string.push(mut body, "\"}")
+            let mut contents: List[mcp.types.ResourceContents] = list.new()
+            list.push(
+                mut contents,
+                TextResource(
+                    uri: string.from(uri),
+                    mime_type: Some(string.from("application/json")),
+                    text: take body,
+                ),
+            )
+            Ok(mcp.types.ReadResourceResult(contents: take contents))
+        },
+    ))
+    let _ = result.unwrap(mcp.server.register_prompt(
+        mut srv,
+        fixture_prompt("test_simple_prompt", list.new()),
+        fn(_args: Map[String, String]) -> Result[mcp.types.GetPromptResult,
+            mcp.errors.ProtocolError] {
+            Ok(one_message(mcp.types.text_content("This is a simple prompt for testing.")))
+        },
+    ))
+    let mut with_args: List[mcp.types.PromptArgument] = list.new()
+    list.push(mut with_args, required_argument("arg1"))
+    list.push(mut with_args, required_argument("arg2"))
+    let _ = result.unwrap(mcp.server.register_prompt(
+        mut srv,
+        fixture_prompt("test_prompt_with_arguments", take with_args),
+        fn(args: Map[String, String]) -> Result[mcp.types.GetPromptResult,
+            mcp.errors.ProtocolError] {
+            let mut txt = string.from("Prompt with arguments: arg1='")
+            string.push(mut txt, arg_text(args, "arg1"))
+            string.push(mut txt, "', arg2='")
+            string.push(mut txt, arg_text(args, "arg2"))
+            string.push(mut txt, "'")
+            Ok(one_message(mcp.types.text_content(txt)))
+        },
+    ))
+    let mut uri_arg: List[mcp.types.PromptArgument] = list.new()
+    list.push(mut uri_arg, required_argument("resourceUri"))
+    let _ = result.unwrap(mcp.server.register_prompt(
+        mut srv,
+        fixture_prompt("test_prompt_with_embedded_resource", take uri_arg),
+        fn(args: Map[String, String]) -> Result[mcp.types.GetPromptResult,
+            mcp.errors.ProtocolError] {
+            let mut msgs: List[mcp.types.PromptMessage] = list.new()
+            list.push(
+                mut msgs,
+                mcp.types.PromptMessage(
+                    role: User,
+                    content: embedded_text(arg_text(args, "resourceUri"), "text/plain",
+                        "Embedded resource content for testing."),
+                ),
+            )
+            list.push(
+                mut msgs,
+                mcp.types.PromptMessage(
+                    role: User,
+                    content: mcp.types.text_content("Please process the embedded resource above."),
+                ),
+            )
+            Ok(mcp.types.GetPromptResult(description: None, messages: take msgs))
+        },
+    ))
+    let _ = result.unwrap(mcp.server.register_prompt(
+        mut srv,
+        fixture_prompt("test_prompt_with_image", list.new()),
+        fn(_args: Map[String, String]) -> Result[mcp.types.GetPromptResult,
+            mcp.errors.ProtocolError] {
+            let mut msgs: List[mcp.types.PromptMessage] = list.new()
+            list.push(mut msgs, mcp.types.PromptMessage(role: User, content: image_block()))
+            list.push(
+                mut msgs,
+                mcp.types.PromptMessage(
+                    role: User,
+                    content: mcp.types.text_content("Please analyze the image above."),
+                ),
+            )
+            Ok(mcp.types.GetPromptResult(description: None, messages: take msgs))
+        },
+    ))
+    mcp.server.register_prompt_completer(
+        mut srv,
+        "test_prompt_with_arguments",
+        fn(
+            _arg_name: String,
+            _arg_val: String,
+            _ctx: Option[Map[String, String]],
+        ) -> Result[mcp.types.CompleteResult, mcp.errors.ProtocolError] {
+            Ok(mcp.types.CompleteResult(values: list.new(), total: Some(0), has_more: Some(false)))
+        },
+    )
+    take srv
 }

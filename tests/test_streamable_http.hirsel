@@ -75,7 +75,7 @@ fn test_streamable_http_engine_spec_errors_and_resumability(rand_cap: Random) ->
     cfg.enable_dns_rebinding_protection = true
     list.push(mut cfg.allowed_hosts, string.from("127.0.0.1:8080"))
     list.push(mut cfg.allowed_origins, string.from("http://127.0.0.1:8080"))
-    let mut eng = streamable_http.engine_new(make_http_test_server(), take cfg, rand_cap)
+    let mut eng = streamable_http.engine_new(make_http_test_server, take cfg, rand_cap)
     // 1. DNS rebinding: bad Host -> 403
     let r_host = streamable_http.handle_http_request(
         mut eng,
@@ -361,7 +361,7 @@ fn test_live_streamable_http_sse_and_json_modes(
         clock_cap,
         tasks_cap,
         rand_cap,
-        make_http_test_server(),
+        make_http_test_server,
         take cfg_sse,
     ))
     let mut cl = streamable_http.http_client_new(
@@ -415,7 +415,7 @@ fn test_live_streamable_http_sse_and_json_modes(
         clock_cap,
         tasks_cap,
         rand_cap,
-        make_http_test_server(),
+        make_http_test_server,
         take cfg_json,
     ))
     let mut cl2 = streamable_http.http_client_new(

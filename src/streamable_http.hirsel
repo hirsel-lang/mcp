@@ -14,6 +14,8 @@ pub type HttpServerConfig: send {
     enable_dns_rebinding_protection: bool,
     allowed_hosts: List[String],
     allowed_origins: List[String],
+    /// Live stateful sessions the engine holds; an `initialize` past it gets HTTP 503.
+    max_sessions: u64,
 }
 
 pub fn default_server_config() -> HttpServerConfig {
@@ -27,6 +29,7 @@ pub fn default_server_config() -> HttpServerConfig {
         enable_dns_rebinding_protection: false,
         allowed_hosts: list.new(),
         allowed_origins: list.new(),
+        max_sessions: 1024,
     )
 }
 
@@ -140,7 +143,7 @@ fn json_error_response(
     HttpResponseData(status: status, headers: take headers, body: string.into_bytes(take body_str))
 }
 
-fn generate_session_id(rand_cap: Random, seq: u64) -> String {
+fn generate_session_id(rand_cap: Random) -> String {
     let mut raw: Bytes = list.with_capacity(16)
     let mut i: u64 = 0
     while i < 16 {
@@ -158,7 +161,6 @@ fn generate_session_id(rand_cap: Random, seq: u64) -> String {
         }
         j += 1
     }
-    let _ = seq
     take out
 }
 
@@ -198,30 +200,43 @@ fn format_sse_priming(event_id: String, retry_ms: Option[u64]) -> String {
 // ============================================================================
 // Streamable HTTP Transport Engine (Stateful & Stateless)
 // ============================================================================
+/// Builds the McpServer that serves one session. A stateful engine calls it once per
+/// `initialize`, so each client gets its own lifecycle, capabilities, log level and
+/// subscriptions; a stateless engine calls it once and serves every request with that server.
+pub type ServerFactory = own[send] fn() -> server.McpServer
+
+/// One client's session: its server and the events its SSE streams recorded, so a
+/// `Last-Event-ID` only ever replays this session's streams.
+type EngineSession: send {
+    mcp_server: server.McpServer,
+    event_store: InMemoryEventStore,
+}
+
 pub type StreamableHttpEngine: send {
     config: HttpServerConfig,
-    mcp_server: server.McpServer,
-    session_id: Option[String],
-    initialized: bool,
-    closed: bool,
+    factory: ServerFactory,
+    sessions: Map[String, EngineSession],
+    stateless: Option[EngineSession],
     next_stream_seq: u64,
-    event_store: InMemoryEventStore,
     rand_cap: Random,
 }
 
 pub fn engine_new(
-    take mcp_server: server.McpServer,
+    take factory: ServerFactory,
     take config: HttpServerConfig,
     rand_cap: Random,
 ) -> StreamableHttpEngine {
+    let stateless = if config.stateful {
+        None
+    } else {
+        Some(EngineSession(mcp_server: factory(), event_store: event_store_new()))
+    }
     StreamableHttpEngine(
         config: take config,
-        mcp_server: take mcp_server,
-        session_id: None,
-        initialized: false,
-        closed: false,
+        factory: take factory,
+        sessions: map.new(),
+        stateless: take stateless,
         next_stream_seq: 1,
-        event_store: event_store_new(),
         rand_cap: rand_cap,
     )
 }
@@ -258,46 +273,48 @@ fn validate_dns_rebinding(
     None
 }
 
-fn validate_session(
-    eng: StreamableHttpEngine,
-    req: HttpRequestData,
-) -> Option[HttpResponseData] {
+/// Takes the session a non-initialize request names out of the engine, or the HTTP error:
+/// 400 without `Mcp-Session-Id`, 404 for an id the engine never issued or already ended.
+/// The caller puts the session back with `restore`.
+fn claim(mut eng: StreamableHttpEngine, req: HttpRequestData) -> Result[(Option[String],
+    EngineSession), HttpResponseData] {
     if !eng.config.stateful {
-        return None
-    }
-    if !eng.initialized {
-        return Some(json_error_response(
-            400,
-            -32000,
-            "Bad Request: Server not initialized",
-            list.new(),
-        ))
+        let Some(take sess) = replace(mut eng.stateless, None) else {
+            return Error(json_error_response(503, -32603, "MCP server unavailable", list.new()))
+        }
+        return Ok((None, take sess))
     }
     let Some(req_sid) = view req.session_id else {
-        return Some(json_error_response(
+        return Error(json_error_response(
             400,
             -32000,
             "Bad Request: Mcp-Session-Id header is required",
             list.new(),
         ))
     }
-    let Some(active_sid) = view eng.session_id else {
-        return Some(json_error_response(404, -32001, "Session not found", list.new()))
+    let Some(take sess) = map.remove(mut eng.sessions, req_sid) else {
+        return Error(json_error_response(404, -32001, "Session not found", list.new()))
     }
-    if req_sid != active_sid {
-        return Some(json_error_response(404, -32001, "Session not found", list.new()))
+    Ok((Some(string.from(req_sid)), take sess))
+}
+
+fn restore(mut eng: StreamableHttpEngine, take sid: Option[String], take sess: EngineSession) {
+    match take sid {
+        Some(take id) => map.insert(mut eng.sessions, take id, take sess),
+        None => {
+            eng.stateless = Some(take sess)
+        },
     }
-    None
 }
 
 fn validate_protocol_version_header(
-    eng: StreamableHttpEngine,
+    sess: EngineSession,
     req: HttpRequestData,
 ) -> Option[HttpResponseData] {
     let Some(pv) = view req.protocol_version else {
         return None
     }
-    if !constants.contains_version(eng.mcp_server.supported_protocol_versions, pv) {
+    if !constants.contains_version(sess.mcp_server.supported_protocol_versions, pv) {
         let mut msg = string.from("Bad Request: Unsupported protocol version: ")
         string.push(mut msg, pv)
         return Some(json_error_response(400, -32000, msg, list.new()))
@@ -305,8 +322,9 @@ fn validate_protocol_version_header(
     None
 }
 
-fn supports_empty_sse_data(eng: StreamableHttpEngine, pv: String) -> bool {
-    constants.contains_version(eng.mcp_server.supported_protocol_versions, pv) && pv >= "2025-11-25"
+fn supports_empty_sse_data(sess: EngineSession, pv: String) -> bool {
+    constants.contains_version(sess.mcp_server.supported_protocol_versions, pv) && pv >=
+        "2025-11-25"
 }
 
 fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpResponseData {
@@ -407,9 +425,6 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespo
             }
         },
     }
-    if eng.closed {
-        return json_error_response(404, -32001, "Session not found", list.new())
-    }
     let mut is_init = false
     let mut init_protocol_version = string.from(constants.DEFAULT_NEGOTIATED_PROTOCOL_VERSION)
     for m in messages {
@@ -427,14 +442,18 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespo
             }
         }
     }
-    if is_init {
-        if eng.initialized && eng.config.stateful {
-            return json_error_response(
-                400,
-                constants.INVALID_REQUEST,
-                "Invalid Request: Server already initialized",
-                list.new(),
-            )
+    let (take sid, take claimed) = if is_init && eng.config.stateful {
+        // An initialize on a live session re-initializes it, which the session refuses;
+        // without Mcp-Session-Id it opens a new session with its own server.
+        if let Some(live) = view req.session_id {
+            if map.contains(eng.sessions, live) {
+                return json_error_response(
+                    400,
+                    constants.INVALID_REQUEST,
+                    "Invalid Request: Server already initialized",
+                    list.new(),
+                )
+            }
         }
         if list.len(messages) > 1 {
             return json_error_response(
@@ -444,19 +463,54 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespo
                 list.new(),
             )
         }
-        if eng.config.stateful {
-            let sid = generate_session_id(eng.rand_cap, eng.next_stream_seq)
-            eng.session_id = Some(take sid)
+        if map.len(eng.sessions) >= eng.config.max_sessions {
+            return json_error_response(503, -32000, "Session limit reached", list.new())
         }
-        eng.initialized = true
+        let new_sid = generate_session_id(eng.rand_cap)
+        (Some(take new_sid), EngineSession(mcp_server: (eng.factory)(),
+            event_store: event_store_new()))
     } else {
-        if let Some(take sess_err) = validate_session(eng, req) {
-            return take sess_err
+        if is_init && list.len(messages) > 1 {
+            return json_error_response(
+                400,
+                constants.INVALID_REQUEST,
+                "Invalid Request: Only one initialization request is allowed",
+                list.new(),
+            )
         }
-        if let Some(take pv_err) = validate_protocol_version_header(eng, req) {
+        match claim(mut eng, req) {
+            Ok((take s, take ss)) => (take s, take ss),
+            Error(take e) => return take e,
+        }
+    }
+    let mut sess = take claimed
+    if !is_init {
+        if let Some(take pv_err) = validate_protocol_version_header(sess, req) {
+            restore(mut eng, take sid, take sess)
             return take pv_err
         }
     }
+    let client_pv = if is_init {
+        string.from(init_protocol_version)
+    } else {
+        match view req.protocol_version {
+            Some(pv) => string.from(pv),
+            None => string.from(constants.DEFAULT_NEGOTIATED_PROTOCOL_VERSION),
+        }
+    }
+    let resp = respond(mut eng, mut sess, sid, messages, is_batch, client_pv)
+    restore(mut eng, take sid, take sess)
+    take resp
+}
+
+fn respond(
+    mut eng: StreamableHttpEngine,
+    mut sess: EngineSession,
+    sid: Option[String],
+    messages: List[types.JsonRpcMessage],
+    is_batch: bool,
+    client_pv: String,
+) -> HttpResponseData {
     let mut has_requests = false
     for m in messages {
         if types.is_request(m) {
@@ -465,20 +519,20 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespo
     }
     if !has_requests {
         for m in messages {
-            let _ = server.handle_message(mut eng.mcp_server, m)
+            let _ = server.handle_message(mut sess.mcp_server, m)
         }
         return HttpResponseData(status: 202, headers: list.new(), body: list.new())
     }
     // Dispatch all requests
     let mut responses: List[types.JsonRpcMessage] = list.new()
     for m in messages {
-        if let Some(take reply) = server.handle_message(mut eng.mcp_server, m) {
+        if let Some(take reply) = server.handle_message(mut sess.mcp_server, m) {
             list.push(mut responses, take reply)
         }
     }
     let mut headers: List[(String, String)] = list.new()
-    if let Some(sid) = view eng.session_id {
-        list.push(mut headers, (string.from("Mcp-Session-Id"), string.from(sid)))
+    if let Some(id) = view sid {
+        list.push(mut headers, (string.from("Mcp-Session-Id"), string.from(id)))
     }
     if eng.config.enable_json_response {
         list.push(mut headers, (string.from("Content-Type"), string.from("application/json")))
@@ -505,23 +559,15 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespo
     eng.next_stream_seq += 1
     let mut stream_id = string.from("stream-")
     string.push_u64(mut stream_id, stream_seq)
-    let client_pv = if is_init {
-        string.from(init_protocol_version)
-    } else {
-        match view req.protocol_version {
-            Some(pv) => string.from(pv),
-            None => string.from(constants.DEFAULT_NEGOTIATED_PROTOCOL_VERSION),
-        }
-    }
     let mut sse_out = string.new()
-    if eng.config.enable_resumability && supports_empty_sse_data(eng, client_pv) {
-        let priming_id = event_store_record(mut eng.event_store, stream_id, None)
+    if eng.config.enable_resumability && supports_empty_sse_data(sess, client_pv) {
+        let priming_id = event_store_record(mut sess.event_store, stream_id, None)
         string.push(mut sse_out, format_sse_priming(priming_id, eng.config.retry_interval_ms))
     }
     for r in responses {
         let eid: Option[String] = if eng.config.enable_resumability {
             Some(event_store_record(
-                mut eng.event_store,
+                mut sess.event_store,
                 stream_id,
                 Some(types.clone_message(r)),
             ))
@@ -553,23 +599,35 @@ fn handle_get(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespon
             list.new(),
         )
     }
-    if let Some(take sess_err) = validate_session(eng, req) {
-        return take sess_err
+    let (take sid, take sess) = match claim(mut eng, req) {
+        Ok((take s, take ss)) => (take s, take ss),
+        Error(take e) => return take e,
     }
-    if let Some(take pv_err) = validate_protocol_version_header(eng, req) {
+    let resp = stream_replay(eng.config, sess, sid, req)
+    restore(mut eng, take sid, take sess)
+    take resp
+}
+
+fn stream_replay(
+    cfg: HttpServerConfig,
+    sess: EngineSession,
+    sid: Option[String],
+    req: HttpRequestData,
+) -> HttpResponseData {
+    if let Some(take pv_err) = validate_protocol_version_header(sess, req) {
         return take pv_err
     }
     let mut headers: List[(String, String)] = list.new()
     list.push(mut headers, (string.from("Content-Type"), string.from("text/event-stream")))
     list.push(mut headers, (string.from("Cache-Control"), string.from("no-cache, no-transform")))
     list.push(mut headers, (string.from("X-Accel-Buffering"), string.from("no")))
-    if let Some(sid) = view eng.session_id {
-        list.push(mut headers, (string.from("Mcp-Session-Id"), string.from(sid)))
+    if let Some(id) = view sid {
+        list.push(mut headers, (string.from("Mcp-Session-Id"), string.from(id)))
     }
     let mut sse_out = string.new()
-    if eng.config.enable_resumability {
+    if cfg.enable_resumability {
         if let Some(last_id) = view req.last_event_id {
-            match event_store_replay_after(eng.event_store, last_id) {
+            match event_store_replay_after(sess.event_store, last_id) {
                 Some((_, take events)) => {
                     for (eid, msg) in events {
                         let Some(event) = format_sse_message(msg, Some(string.from(eid))) else {
@@ -594,13 +652,21 @@ fn handle_get(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRespon
 }
 
 fn handle_delete(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpResponseData {
-    if let Some(take sess_err) = validate_session(eng, req) {
-        return take sess_err
+    let (take sid, take sess) = match claim(mut eng, req) {
+        Ok((take s, take ss)) => (take s, take ss),
+        Error(take e) => return take e,
     }
-    if let Some(take pv_err) = validate_protocol_version_header(eng, req) {
+    if let Some(take pv_err) = validate_protocol_version_header(sess, req) {
+        restore(mut eng, take sid, take sess)
         return take pv_err
     }
-    eng.closed = true
+    // A stateful session ends here: dropping it removes its server and event store, so
+    // every later request naming it gets 404. A stateless engine has no session to end.
+    if sid == None {
+        restore(mut eng, take sid, take sess)
+        return json_error_response(405, -32000, "Method not allowed.", list.new())
+    }
+    drop(take sess)
     HttpResponseData(status: 200, headers: list.new(), body: list.new())
 }
 
@@ -608,9 +674,6 @@ pub fn handle_http_request(
     mut eng: StreamableHttpEngine,
     req: HttpRequestData,
 ) -> HttpResponseData {
-    if eng.closed {
-        return json_error_response(404, -32001, "Session not found", list.new())
-    }
     if let Some(take dns_err) = validate_dns_rebinding(eng.config, req) {
         return take dns_err
     }
@@ -791,13 +854,13 @@ pub fn start_server(
     clock_cap: Clock,
     tasks_cap: Tasks,
     rand_cap: Random,
-    take mcp_server: server.McpServer,
+    take factory: ServerFactory,
     take config: HttpServerConfig,
 ) -> Result[RunningHttpServer, NetError] waits {
     let (take listener, addr) = host.listen(net_cap, bind_addr, 32)?
     let path = string.from(config.path)
     let max_body = config.max_request_body_size
-    let eng = engine_new(take mcp_server, take config, rand_cap)
+    let eng = engine_new(take factory, take config, rand_cap)
     let (actor_tx, actor_rx): (Sender[EngineCommand], Receiver[EngineCommand]) = channel.new(64)
     let actor_tx_for_srv = channel.sender(actor_tx)
     let actor_task = task.spawn(tasks_cap, bytes 16777216,
@@ -913,12 +976,15 @@ fn find_response_header(head: std.http_client.ResponseHead, target: Bytes) -> Op
     None
 }
 
-pub fn http_client_raw_exchange(
+/// Sends one request and reads the response head; the caller reads the body from the
+/// returned connection and closes it.
+fn open_exchange(
     cl: StreamableHttpClient,
     method: String,
     headers: List[(String, String)],
     body: Bytes,
-) -> Result[(u16, Option[String], Option[String], Bytes), errors.McpError] waits {
+) -> Result[(u16, Option[String], Option[String], std.http_client.Connection),
+    errors.McpError] waits {
     let deadline = clock.deadline_after_ms(host.mono_ns(cl.clock_cap), cl.timeout_ms)
     let mut req_headers: List[std.http_client.Header] = list.new()
     for (hk, hv) in headers {
@@ -963,70 +1029,227 @@ pub fn http_client_raw_exchange(
     let status = std.http_client.status(head)
     let ct = find_response_header(head, b"content-type")
     let sid = find_response_header(head, b"mcp-session-id")
+    Ok((status, take ct, take sid, take conn))
+}
+
+/// Reads the rest of a response body and closes the connection.
+fn read_to_end(take conn: std.http_client.Connection) -> Result[Bytes, errors.McpError] waits {
+    let mut c = take conn
     let mut resp_body: Bytes = list.new()
+    let mut chunk: Bytes = list.with_capacity(8192)
+    loop {
+        list.clear(mut chunk)
+        match std.http_client.read(mut c, mut chunk) {
+            Ok(0) => break,
+            Ok(_) => list.append(mut resp_body, chunk),
+            Error(_) => {
+                std.http_client.close(take c)
+                return Error(Sdk(errors.sdk_error(ConnectionClosed, "HTTP body read failed")))
+            },
+        }
+    }
+    std.http_client.close(take c)
+    Ok(take resp_body)
+}
+
+pub fn http_client_raw_exchange(
+    cl: StreamableHttpClient,
+    method: String,
+    headers: List[(String, String)],
+    body: Bytes,
+) -> Result[(u16, Option[String], Option[String], Bytes), errors.McpError] waits {
+    let (status, take ct, take sid, take conn) = open_exchange(cl, method, headers, body)?
+    let resp_body = read_to_end(take conn)?
+    Ok((status, take ct, take sid, take resp_body))
+}
+
+/// Resumption GETs a request makes after its SSE stream ends without the reply
+/// (TS SDK `StreamableHTTPClientTransport` default `maxRetries`).
+const SSE_RESUME_ATTEMPTS: u64 = 2
+
+/// Wait before a resumption GET when the stream sent no `retry` field
+/// (TS SDK default `initialReconnectionDelay`).
+const DEFAULT_SSE_RETRY_MS: u64 = 1000
+
+fn decoder_last_id(dec: std.sse.Decoder) -> Option[String] {
+    let raw = std.sse.last_event_id(dec)
+    if list.len(raw) == 0 {
+        return None
+    }
+    let mut id_buf: Bytes = list.with_capacity(list.len(raw))
+    list.append(mut id_buf, raw)
+    match string.from_utf8(take id_buf) {
+        Ok(take s) => Some(take s),
+        Error(_) => None,
+    }
+}
+
+/// Files a message that arrived for request `id`: notifications are queued on the client;
+/// the reply (result or error) to `id` is returned.
+fn deliver(
+    mut cl: StreamableHttpClient,
+    m: types.JsonRpcMessage,
+    id: types.RequestId,
+) -> Option[Result[Map[String, json_value.JsonValue], errors.McpError]] {
+    match m {
+        Notification(n) => {
+            let np: Option[Map[String, json_value.JsonValue]] = clone(n.params)
+            list.push(
+                mut cl.notifications,
+                types.JsonRpcNotification(method: string.from(n.method), params: take np),
+            )
+            None
+        },
+        ResultResponse(res) => {
+            if res.id == id {
+                return Some(Ok(clone(res.result)))
+            }
+            None
+        },
+        ErrorResponse(err) => {
+            let matches = match view err.id {
+                Some(rid) => rid == id,
+                None => true,
+            }
+            if matches {
+                let edata: Option[json_value.JsonValue] = clone(err.error.data)
+                let perr = errors.from_wire_error(err.error.code, err.error.message, take edata)
+                return Some(Error(Protocol(take perr)))
+            }
+            None
+        },
+        Request(_) => None,
+    }
+}
+
+/// How one SSE response stream ended for a request.
+type SseOutcome =
+    Replied(Result[Map[String, json_value.JsonValue], errors.McpError])
+    /// The stream closed first, with the last event id and `retry` interval it sent.
+    | Ended(Option[String], Option[u64])
+
+/// Reads SSE events from conn until the reply to `id` arrives or the stream ends.
+fn read_sse_reply(
+    mut cl: StreamableHttpClient,
+    mut conn: std.http_client.Connection,
+    id: types.RequestId,
+) -> Result[SseOutcome, errors.McpError] waits {
+    let mut dec = std.sse.decoder(16777216)
     let mut chunk: Bytes = list.with_capacity(8192)
     loop {
         list.clear(mut chunk)
         match std.http_client.read(mut conn, mut chunk) {
             Ok(0) => break,
-            Ok(_) => list.append(mut resp_body, chunk),
-            Error(_) => {
-                std.http_client.close(take conn)
-                return Error(Sdk(errors.sdk_error(ConnectionClosed, "HTTP body read failed")))
-            },
+            Ok(_) => {},
+            // A dropped stream is resumable like a closed one.
+            Error(_) => break,
+        }
+        let mut msgs: List[types.JsonRpcMessage] = list.new()
+        let feed_res = std.sse.feed(mut dec, chunk, fn(
+            _ev_name: Bytes,
+            data: Bytes,
+            _ev_id: Bytes,
+        ) -> std.sse.FeedControl[String] {
+            if list.len(data) == 0 {
+                return Continue
+            }
+            let mut data_copy: Bytes = list.with_capacity(list.len(data))
+            list.append(mut data_copy, data)
+            let Ok(take data_str) = string.from_utf8(take data_copy) else {
+                return Fail(string.from("Non-UTF8 SSE event data"))
+            }
+            match types.decode_message(data_str) {
+                Ok(take msg) => {
+                    list.push(mut msgs, take msg)
+                    Continue
+                },
+                Error(_) => Fail(string.from("Invalid JSON-RPC message in SSE stream")),
+            }
+        })
+        if let Error(_) = feed_res {
+            return Error(Sdk(errors.sdk_error(InvalidResult, "Failed to decode SSE response")))
+        }
+        for m in msgs {
+            if let Some(take reply) = deliver(mut cl, m, id) {
+                return Ok(Replied(take reply))
+            }
         }
     }
-    std.http_client.close(take conn)
-    Ok((status, take ct, take sid, take resp_body))
+    let last_id = decoder_last_id(dec)
+    let retry = std.sse.retry_ms(dec)
+    std.sse.finish(mut dec)
+    Ok(Ended(take last_id, retry))
 }
 
-fn parse_sse_messages(
-    body: Bytes,
-) -> Result[(List[types.JsonRpcMessage], Option[String]), errors.McpError] {
-    let mut dec = std.sse.decoder(16777216)
-    let mut msgs: List[types.JsonRpcMessage] = list.new()
-    let feed_res = std.sse.feed(mut dec, body, fn(
-        _ev_name: Bytes,
-        data: Bytes,
-        _ev_id: Bytes,
-    ) -> std.sse.FeedControl[String] {
-        if list.len(data) == 0 {
-            return Continue
-        }
-        let mut data_copy: Bytes = list.with_capacity(list.len(data))
-        list.append(mut data_copy, data)
-        let Ok(take data_str) = string.from_utf8(take data_copy) else {
-            return Fail(string.from("Non-UTF8 SSE event data"))
-        }
-        match types.decode_message(data_str) {
-            Ok(take msg) => {
-                list.push(mut msgs, take msg)
-                Continue
+/// Resumes a request whose SSE stream ended before its reply: waits the stream's `retry`
+/// interval, then GETs the endpoint with `Last-Event-ID` (Streamable HTTP, "Resumability
+/// and Redelivery"). A stream that sent no event id cannot be resumed. The last event id
+/// and retry interval carry across reconnections, as in an EventSource.
+fn resume_sse_reply(
+    mut cl: StreamableHttpClient,
+    take first_end: SseOutcome,
+    id: types.RequestId,
+) -> Result[Map[String, json_value.JsonValue], errors.McpError] waits {
+    let mut last_id: Option[String] = None
+    let mut retry: Option[u64] = None
+    let mut outcome = take first_end
+    let mut attempt: u64 = 0
+    loop {
+        match take outcome {
+            Replied(take reply) => return take reply,
+            Ended(take lid, r) => {
+                if let Some(take l) = take lid {
+                    last_id = Some(take l)
+                }
+                if let Some(ms) = r {
+                    retry = Some(ms)
+                }
             },
-            Error(_) => Fail(string.from("Invalid JSON-RPC message in SSE stream")),
         }
-    })
-    match feed_res {
-        Ok(_) => {},
-        Error(_) => {
-            return Error(Sdk(errors.sdk_error(InvalidResult, "Failed to decode SSE response")))
-        },
-    }
-    let last_id: Option[String] = {
-        let last_id_raw = std.sse.last_event_id(dec)
-        if list.len(last_id_raw) > 0 {
-            let mut id_buf: Bytes = list.with_capacity(list.len(last_id_raw))
-            list.append(mut id_buf, last_id_raw)
-            match string.from_utf8(take id_buf) {
-                Ok(take s) => Some(take s),
-                Error(_) => None,
-            }
-        } else {
-            None
+        let Some(lid) = view last_id else {
+            break
         }
+        if attempt == SSE_RESUME_ATTEMPTS {
+            break
+        }
+        attempt += 1
+        cl.last_event_id = Some(string.from(lid))
+        let wait_ms = match retry {
+            Some(ms) => ms,
+            None => DEFAULT_SSE_RETRY_MS,
+        }
+        clock.sleep_ns(cl.clock_cap, int.saturating_mul(wait_ms, 1000000u64))
+        let mut hdrs: List[(String, String)] = list.new()
+        for (k, v) in cl.custom_headers {
+            list.push(mut hdrs, (string.from(k), string.from(v)))
+        }
+        list.push(mut hdrs, (string.from("Accept"), string.from("text/event-stream")))
+        if let Some(sid) = view cl.session_id {
+            list.push(mut hdrs, (string.from("Mcp-Session-Id"), string.from(sid)))
+        }
+        if let Some(pv) = view cl.protocol_version {
+            list.push(mut hdrs, (string.from("MCP-Protocol-Version"), string.from(pv)))
+        }
+        list.push(mut hdrs, (string.from("Last-Event-ID"), string.from(lid)))
+        let (status, take ct, _, take conn) = open_exchange(cl, "GET", hdrs, list.new())?
+        let is_sse = match view ct {
+            Some(c) => validation.is_event_stream_content_type(c),
+            None => false,
+        }
+        if status != 200 || !is_sse {
+            let _ = read_to_end(take conn)
+            return Error(Sdk(errors.sdk_http_error(
+                ClientHttpUnexpectedContent,
+                "SSE resumption GET was refused",
+                status,
+            )))
+        }
+        let mut c = take conn
+        let next = read_sse_reply(mut cl, mut c, id)
+        std.http_client.close(take c)
+        outcome = next?
     }
-    std.sse.finish(mut dec)
-    Ok((take msgs, take last_id))
+    Error(Sdk(errors.sdk_error(InvalidResult, "No matching JSON-RPC response received")))
 }
 
 fn build_post_headers(cl: StreamableHttpClient, include_version: bool) -> List[(String, String)] {
@@ -1101,11 +1324,25 @@ pub fn http_client_request_raw(
     let body = string.into_bytes(types.encode_message(msg))
     let include_ver = method != "initialize"
     let hdrs = build_post_headers(cl, include_ver)
-    let (status, take ct, take new_sid, take resp_body) = http_client_raw_exchange(cl, "POST", hdrs,
-        body)?
+    let (status, take ct, take new_sid, take conn) = open_exchange(cl, "POST", hdrs, body)?
     if let Some(take sid) = take new_sid {
         cl.session_id = Some(take sid)
     }
+    let is_sse = match view ct {
+        Some(c) => validation.is_event_stream_content_type(c),
+        None => false,
+    }
+    let is_json = match view ct {
+        Some(c) => validation.is_json_content_type(c),
+        None => false,
+    }
+    if status >= 200 && status < 300 && is_sse {
+        let mut c = take conn
+        let first = read_sse_reply(mut cl, mut c, id)
+        std.http_client.close(take c)
+        return resume_sse_reply(mut cl, first?, id)
+    }
+    let resp_body = read_to_end(take conn)?
     if status == 401 {
         return Error(Sdk(errors.sdk_http_error(
             ClientHttpAuthentication,
@@ -1123,63 +1360,21 @@ pub fn http_client_request_raw(
             status,
         )))
     }
-    let is_sse = match view ct {
-        Some(c) => validation.is_event_stream_content_type(c),
-        None => false,
-    }
-    let is_json = match view ct {
-        Some(c) => validation.is_json_content_type(c),
-        None => false,
-    }
-    let mut parsed_msgs: List[types.JsonRpcMessage] = list.new()
-    if is_sse {
-        let (take sse_msgs, take last_id) = parse_sse_messages(resp_body)?
-        if let Some(take lid) = take last_id {
-            cl.last_event_id = Some(take lid)
-        }
-        parsed_msgs = take sse_msgs
-    } else if is_json {
-        let Ok(take body_str) = string.from_utf8(take resp_body) else {
-            return Error(Sdk(errors.sdk_error(InvalidResult, "Non-UTF8 JSON response")))
-        }
-        let Ok(take decoded) = types.decode_message(body_str) else {
-            return Error(Sdk(errors.sdk_error(InvalidResult, "Invalid JSON-RPC response")))
-        }
-        list.push(mut parsed_msgs, take decoded)
-    } else {
+    if !is_json {
         return Error(Sdk(errors.sdk_http_error(
             ClientHttpUnexpectedContent,
             "Unexpected Content-Type in Streamable HTTP response",
             status,
         )))
     }
-    for m in parsed_msgs {
-        match m {
-            Notification(n) => {
-                let np: Option[Map[String, json_value.JsonValue]] = clone(n.params)
-                list.push(
-                    mut cl.notifications,
-                    types.JsonRpcNotification(method: string.from(n.method), params: take np),
-                )
-            },
-            ResultResponse(res) => {
-                if res.id == id {
-                    return Ok(clone(res.result))
-                }
-            },
-            ErrorResponse(err) => {
-                let matches = match view err.id {
-                    Some(rid) => rid == id,
-                    None => true,
-                }
-                if matches {
-                    let edata: Option[json_value.JsonValue] = clone(err.error.data)
-                    let perr = errors.from_wire_error(err.error.code, err.error.message, take edata)
-                    return Error(Protocol(take perr))
-                }
-            },
-            Request(_) => {},
-        }
+    let Ok(take body_str) = string.from_utf8(take resp_body) else {
+        return Error(Sdk(errors.sdk_error(InvalidResult, "Non-UTF8 JSON response")))
+    }
+    let Ok(take decoded) = types.decode_message(body_str) else {
+        return Error(Sdk(errors.sdk_error(InvalidResult, "Invalid JSON-RPC response")))
+    }
+    if let Some(take reply) = deliver(mut cl, decoded, id) {
+        return take reply
     }
     Error(Sdk(errors.sdk_error(InvalidResult, "No matching JSON-RPC response received")))
 }

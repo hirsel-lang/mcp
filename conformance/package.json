@@ -3,14 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Differential and cross-implementation interoperability regression tests comparing hirsel.ai/mcp against the official @modelcontextprotocol TypeScript SDK",
+  "description": "Differential, live cross-SDK and official conformance-suite tests of hirsel.ai/mcp against the official @modelcontextprotocol TypeScript SDK",
   "scripts": {
-    "test": "node --test differential.test.ts"
+    "test": "node --test --test-reporter=spec differential.test.ts",
+    "official": "node official.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/client": "^2.4.0",
-    "@modelcontextprotocol/core": "^2.4.0",
-    "@modelcontextprotocol/server": "^2.4.0",
-    "zod": "^4.0.0"
-  }
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/conformance": "0.1.16",
+    "@modelcontextprotocol/core": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "4.6.7"
+  },
+  "packageManager": "pnpm@12.9.1"
 }

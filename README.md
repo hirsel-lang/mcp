@@ -281,6 +281,10 @@ hirsel pack -o /tmp/hirsel-mcp.hpkg
 3. **Stdio Interop (Hirsel Client ↔ TS Server)** — Hirsel `Client` talking to official TS `McpServer` over `StdioServerTransport`.
 4. **Streamable HTTP Interop (TS Client ↔ Hirsel Server)** — official `StreamableHTTPClientTransport` talking to Hirsel `StreamableHttpServer` in `sse`, `json`, and `resumable` modes, plus side-by-side HTTP error status code parity (`400`, `404`, `405`, `406`, `415`).
 5. **Streamable HTTP Interop (Hirsel Client ↔ TS Server)** — Hirsel `StreamableHttpClient` talking to official TS `WebStandardStreamableHTTPServerTransport` in both SSE and JSON modes.
+6. **Session lifecycle and `Last-Event-ID` replay** — one scripted raw-HTTP session against the Hirsel server and the official transport with an event store; the two must agree on replay, unknown event and session IDs, rejected requests and `DELETE`.
+7. **Official conformance suite** — `conformance/official.ts` runs every server scenario of the pinned `@modelcontextprotocol/conformance` against the harness's `everything` server (the suite's reference fixtures), and its non-auth client scenarios (`initialize`, `tools_call`, `sse-retry`, `elicitation-sep1034-client-defaults`) against the Hirsel client. A scenario is green only with at least one SUCCESS and no FAILURE or WARNING; the script prints `executed N/M` for each side and fails on any red or missing scenario.
+
+The engine behind `streamable_http.start_server` takes a `ServerFactory` and builds one `McpServer` with its own event store per session, up to `HttpServerConfig.max_sessions` (an `initialize` past it gets HTTP 503).
 
 Run everything with one command:
 

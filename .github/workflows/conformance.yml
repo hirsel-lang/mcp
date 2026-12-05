@@ -1,0 +1,37 @@
+name: MCP conformance
+
+# The official MCP conformance suite and the cross-SDK differential tests, through
+# conformance/run.sh. Node, pnpm and the suite's packages are pinned in conformance/.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@main
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: conformance/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: conformance/pnpm-lock.yaml
+      - name: Fetch the locked dependencies
+        run: hirsel fetch . --locked
+      - name: Run the conformance suites
+        run: ./conformance/run.sh
