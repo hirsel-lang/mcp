@@ -5,8 +5,10 @@ fn test_jsonrpc_payload_retains_number_spelling() -> Result[(), ()] {
         "{\"result\":{\"z\":1e20,\"a\":[-0,1.50,9007199254740993]},\"jsonrpc\":\"2.0\",\"id\":7}"
     let message = result.unwrap(types.decode_message(source))
     let copied = types.clone_message(message)
-    assert(types.encode_message(copied) ==
-        "{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{\"a\":[-0,1.50,9007199254740993],\"z\":1e20}}")
+    assert(
+        types.encode_message(copied)
+            == "{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{\"a\":[-0,1.50,9007199254740993],\"z\":1e20}}",
+    )
     Ok(())
 }
 
@@ -61,8 +63,10 @@ fn test_protocol_error_classification() -> Result[(), String] {
         return Error(string.from("expected -32602 with extra keys to stay Generic"))
     }
     // UnsupportedProtocolVersion (-32022)
-    let upv = errors.unsupported_protocol_version("2099-01-01",
-        constants.supported_protocol_versions())
+    let upv = errors.unsupported_protocol_version(
+        "2099-01-01",
+        constants.supported_protocol_versions(),
+    )
     match upv.detail {
         UnsupportedProtocolVersionDetail(requested: req, supported: sup) => {
             if req != "2099-01-01" || list.len(sup) != 5 {
@@ -96,13 +100,17 @@ fn test_jsonrpc_strict_schema_validation() -> Result[(), String] {
         return Error(string.from("expected Request"))
     }
     // Valid request with string ID
-    let Ok(_) = types.decode_message(
-        "{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"ping\"}") else {
+    let Ok(
+        _,
+    ) = types.decode_message("{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"ping\"}") else {
         return Error(string.from("valid str-id request rejected"))
     }
     // Valid notification
-    let Ok(m2) = types.decode_message(
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") else {
+    let Ok(
+        m2,
+    ) = types.decode_message(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+    ) else {
         return Error(string.from("valid notification rejected"))
     }
     if !types.is_notification(m2) {
@@ -116,7 +124,9 @@ fn test_jsonrpc_strict_schema_validation() -> Result[(), String] {
         return Error(string.from("expected ResultResponse"))
     }
     // Valid error response (with null id)
-    let Ok(m4) = types.decode_message(
+    let Ok(
+        m4,
+    ) = types.decode_message(
         "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"bad\"}}",
     ) else {
         return Error(string.from("valid error response rejected"))
@@ -133,13 +143,15 @@ fn test_jsonrpc_strict_schema_validation() -> Result[(), String] {
         return Error(string.from("must reject float id"))
     }
     // Reject unknown top-level key (strict schema)
-    if let Ok(_) = types.decode_message(
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"extra\":true}") {
+    if let Ok(
+        _,
+    ) = types.decode_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"extra\":true}") {
         return Error(string.from("must reject unknown top-level key"))
     }
     // Reject array params
-    if let Ok(_) = types.decode_message(
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":[]}") {
+    if let Ok(
+        _,
+    ) = types.decode_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":[]}") {
         return Error(string.from("must reject array params"))
     }
     // Reject non-object result

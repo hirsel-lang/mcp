@@ -29,44 +29,50 @@ fn test_tool_name_invalid_and_warnings() -> Result[(), String] {
     let mut over_limit = string.with_capacity(129)
     std.string.push_repeat(mut over_limit, "a", 129)
     let r_long = validation.validate_tool_name(over_limit)
-    if r_long.is_valid || !list.contains(
-        r_long.warnings,
-        "Tool name exceeds maximum length of 128 characters (current: 129)",
-    ) {
+    if r_long.is_valid
+        || !list.contains(
+            r_long.warnings,
+            "Tool name exceeds maximum length of 128 characters (current: 129)",
+        ) {
         return Error(string.from("129-char name check failed"))
     }
     let r_space = validation.validate_tool_name("get user profile")
-    if r_space.is_valid || !list.contains(
-        r_space.warnings,
-        "Tool name contains spaces, which may cause parsing issues",
-    ) || !list.contains(r_space.warnings, "Tool name contains invalid characters: \" \"") {
+    if r_space.is_valid
+        || !list.contains(
+            r_space.warnings,
+            "Tool name contains spaces, which may cause parsing issues",
+        )
+        || !list.contains(r_space.warnings, "Tool name contains invalid characters: \" \"") {
         return Error(string.from("space name check failed"))
     }
     let r_multi = validation.validate_tool_name("user name@domain,com")
-    if r_multi.is_valid || !list.contains(
-        r_multi.warnings,
-        "Tool name contains invalid characters: \" \", \"@\", \",\"",
-    ) {
+    if r_multi.is_valid
+        || !list.contains(
+            r_multi.warnings,
+            "Tool name contains invalid characters: \" \", \"@\", \",\"",
+        ) {
         return Error(string.from("multi invalid char check failed"))
     }
     let r_unicode = validation.validate_tool_name("user-ñame")
-    if r_unicode.is_valid || !list.contains(r_unicode.warnings,
-        "Tool name contains invalid characters: \"ñ\"") {
+    if r_unicode.is_valid
+        || !list.contains(r_unicode.warnings, "Tool name contains invalid characters: \"ñ\"") {
         return Error(string.from("unicode check failed"))
     }
     // Valid with warnings (leading/trailing dash or dot)
     let r_dash = validation.validate_tool_name("-get-user")
-    if !r_dash.is_valid || !list.contains(
-        r_dash.warnings,
-        "Tool name starts or ends with a dash, which may cause parsing issues in some contexts",
-    ) {
+    if !r_dash.is_valid
+        || !list.contains(
+            r_dash.warnings,
+            "Tool name starts or ends with a dash, which may cause parsing issues in some contexts",
+        ) {
         return Error(string.from("leading dash warning check failed"))
     }
     let r_dot = validation.validate_tool_name(".get.user.")
-    if !r_dot.is_valid || !list.contains(
-        r_dot.warnings,
-        "Tool name starts or ends with a dot, which may cause parsing issues in some contexts",
-    ) {
+    if !r_dot.is_valid
+        || !list.contains(
+            r_dot.warnings,
+            "Tool name starts or ends with a dot, which may cause parsing issues in some contexts",
+        ) {
         return Error(string.from("dot warning check failed"))
     }
     Ok(())

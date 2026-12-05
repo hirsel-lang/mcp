@@ -57,8 +57,8 @@ pub fn header_matches(raw: Bytes, expected: String) -> bool {
         return false
     }
     let mut decoded: Bytes = list.new()
-    std.base64.decode(mut decoded, string.as_bytes(string.slice(wire, 9, end))) && decoded ==
-        string.as_bytes(expected)
+    std.base64.decode(mut decoded, string.as_bytes(string.slice(wire, 9, end)))
+        && decoded == string.as_bytes(expected)
 }
 
 pub fn media(value: String, expected: String) -> bool {
@@ -130,8 +130,13 @@ fn located(at: List[String], last: String) -> String {
     take out
 }
 
-fn annotation(fields: rpc.Fields, raw: String, path: List[String], at: List[String],
-    mut mirrors: List[Mirror]) -> Result[(), String] {
+fn annotation(
+    fields: rpc.Fields,
+    raw: String,
+    path: List[String],
+    at: List[String],
+    mut mirrors: List[Mirror],
+) -> Result[(), String] {
     let field = located(at, "x-mcp-header")
     let Some(take suffix) = rpc.text(raw) else {
         return Error(take field)
@@ -171,8 +176,13 @@ fn annotation(fields: rpc.Fields, raw: String, path: List[String], at: List[Stri
     Ok(())
 }
 
-fn scan(source: String, property_chain: bool, mut path: List[String], mut at: List[String],
-    mut mirrors: List[Mirror]) -> Result[(), String] {
+fn scan(
+    source: String,
+    property_chain: bool,
+    mut path: List[String],
+    mut at: List[String],
+    mut mirrors: List[Mirror],
+) -> Result[(), String] {
     if let Ok(take fields) = rpc.object(source) {
         if let Some(raw) = map.get(fields, "x-mcp-header") {
             if !property_chain {
@@ -247,8 +257,13 @@ pub fn definition(source: String) -> Result[ToolDefinition, Malformed] {
     if let Error(take field) = scan(schema, true, mut path, mut at, mut mirrored) {
         return Error(Malformed(tool: Some(take name), field: take field))
     }
-    Ok(ToolDefinition(source: string.from(source), name: take name, description: take description,
-        schema: string.from(schema), mirrored: take mirrored))
+    Ok(ToolDefinition(
+        source: string.from(source),
+        name: take name,
+        description: take description,
+        schema: string.from(schema),
+        mirrored: take mirrored,
+    ))
 }
 
 /// Reads a `tools/list` result. A malformed definition is excluded from

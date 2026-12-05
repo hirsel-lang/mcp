@@ -26,7 +26,8 @@ fn build_conformance_server() -> mcp.server.McpServer {
     json_value.obj_set(mut add_props, "b", Object(take num_schema_b))
     let mut add_schema = mcp.types.empty_input_schema()
     json_value.obj_set(mut add_schema, "properties", Object(take add_props))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
         mcp.types.Tool(
             name: string.from("add"),
@@ -38,8 +39,10 @@ fn build_conformance_server() -> mcp.server.McpServer {
             icons: None,
             meta: None,
         ),
-        fn(args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fn(
+            args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             let a = match json_value.obj_get_i64(args, "a") {
                 Some(n) => n,
                 None => 0,
@@ -60,7 +63,8 @@ fn build_conformance_server() -> mcp.server.McpServer {
     json_value.obj_set(mut echo_props, "message", Object(take str_schema))
     let mut echo_schema = mcp.types.empty_input_schema()
     json_value.obj_set(mut echo_schema, "properties", Object(take echo_props))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
         mcp.types.Tool(
             name: string.from("echo"),
@@ -72,8 +76,10 @@ fn build_conformance_server() -> mcp.server.McpServer {
             icons: None,
             meta: None,
         ),
-        fn(args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fn(
+            args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             let msg = match json_value.obj_get_str(args, "message") {
                 Some(take s) => take s,
                 None => string.from(""),
@@ -82,7 +88,8 @@ fn build_conformance_server() -> mcp.server.McpServer {
         },
     ))
     // Tool: structured (returns structuredContent without explicit content to test TS SDK compat)
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
         mcp.types.Tool(
             name: string.from("structured"),
@@ -94,8 +101,10 @@ fn build_conformance_server() -> mcp.server.McpServer {
             icons: None,
             meta: None,
         ),
-        fn(_args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             let mut sc: Map[String, json_value.JsonValue] = map.new()
             json_value.obj_set_str(mut sc, "status", "ok")
             json_value.obj_set_i64(mut sc, "value", 42)
@@ -107,7 +116,8 @@ fn build_conformance_server() -> mcp.server.McpServer {
         },
     ))
     // Tool: fail_tool (returns isError: true)
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
         mcp.types.Tool(
             name: string.from("fail_tool"),
@@ -119,13 +129,16 @@ fn build_conformance_server() -> mcp.server.McpServer {
             icons: None,
             meta: None,
         ),
-        fn(_args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             Ok(mcp.types.call_tool_error("something went wrong"))
         },
     ))
     // Tool: disabled_tool
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
         mcp.types.Tool(
             name: string.from("disabled_tool"),
@@ -137,14 +150,17 @@ fn build_conformance_server() -> mcp.server.McpServer {
             icons: None,
             meta: None,
         ),
-        fn(_args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             Ok(mcp.types.call_tool_text("never"))
         },
     ))
     let _ = mcp.server.set_tool_enabled(mut srv, "disabled_tool", false)
     // Resource: file:///hello.txt
-    let _ = result.unwrap(mcp.server.register_resource(
+    let _ = result
+        .unwrap(mcp.server.register_resource(
         mut srv,
         mcp.types.Resource(
             uri: string.from("file:///hello.txt"),
@@ -170,7 +186,8 @@ fn build_conformance_server() -> mcp.server.McpServer {
         },
     ))
     // Resource template: users://{id}/profile
-    let _ = result.unwrap(mcp.server.register_resource_template(
+    let _ = result
+        .unwrap(mcp.server.register_resource_template(
         mut srv,
         mcp.types.ResourceTemplate(
             uri_template: string.from("users://{id}/profile"),
@@ -214,7 +231,8 @@ fn build_conformance_server() -> mcp.server.McpServer {
             required: Some(true),
         ),
     )
-    let _ = result.unwrap(mcp.server.register_prompt(
+    let _ = result
+        .unwrap(mcp.server.register_prompt(
         mut srv,
         mcp.types.Prompt(
             name: string.from("summarize"),
@@ -223,8 +241,9 @@ fn build_conformance_server() -> mcp.server.McpServer {
             arguments: Some(take pargs),
             icons: None,
         ),
-        fn(args: Map[String, String]) -> Result[mcp.types.GetPromptResult,
-            mcp.errors.ProtocolError] {
+        fn(
+            args: Map[String, String],
+        ) -> Result[mcp.types.GetPromptResult, mcp.errors.ProtocolError] {
             let topic = match map.get(args, "topic") {
                 Some(s) => string.from(s),
                 None => string.from(""),
@@ -507,8 +526,11 @@ fn run_http_client_mode(
     let mut add_args: Map[String, json_value.JsonValue] = map.new()
     json_value.obj_set_i64(mut add_args, "a", 10)
     json_value.obj_set_i64(mut add_args, "b", 32)
-    let add_res = match mcp.streamable_http.http_client_call_tool(mut cl, "add",
-        Some(take add_args)) {
+    let add_res = match mcp.streamable_http.http_client_call_tool(
+        mut cl,
+        "add",
+        Some(take add_args),
+    ) {
         Ok(take r) => take r,
         Error(_) => {
             let _ = stdout.write(out_cap, "{\"ok\":false,\"step\":\"call_tool\"}\n")
@@ -806,11 +828,15 @@ fn run_conformance_client(
         mcp.types.empty_client_capabilities(),
     )
     // Accepts every elicitation with no answers of its own, so the schema's defaults fill it.
-    mcp.streamable_http.http_client_set_elicitation_handler(mut cl, tasks_cap, fn(
-        _params: mcp.types.ElicitRequestParams,
-    ) -> Result[mcp.types.ElicitResult, mcp.errors.ProtocolError] {
-        Ok(mcp.types.ElicitResult(action: Accept, content: None))
-    })
+    mcp.streamable_http.http_client_set_elicitation_handler(
+        mut cl,
+        tasks_cap,
+        fn(
+            _params: mcp.types.ElicitRequestParams,
+        ) -> Result[mcp.types.ElicitResult, mcp.errors.ProtocolError] {
+            Ok(mcp.types.ElicitResult(action: Accept, content: None))
+        },
+    )
     if let Error(_) = mcp.streamable_http.http_client_connect(mut cl) {
         return Error(Exit(status: 1))
     }
@@ -830,8 +856,9 @@ fn run_conformance_client(
         None
     }
     if let Some(name) = tool {
-        if let Error(e) = mcp.streamable_http.http_client_call_tool(mut cl, name,
-            Some(take call_args)) {
+        if let Error(
+            e,
+        ) = mcp.streamable_http.http_client_call_tool(mut cl, name, Some(take call_args)) {
             match e {
                 Sdk(se) => {
                     let _ = stdout.write(out_cap, se.message)
@@ -906,8 +933,14 @@ pub fn main(
         let (Some(scenario), Some(url)) = (args.get(argv, 1), args.get(argv, 2)) else {
             return Error(Exit(status: 2))
         }
-        return run_conformance_client(string.from(scenario), string.from(url), net_cap, clock_cap,
-            tasks_cap, out_cap)
+        return run_conformance_client(
+            string.from(scenario),
+            string.from(url),
+            net_cap,
+            clock_cap,
+            tasks_cap,
+            out_cap,
+        )
     }
     if cmd == "oracle" {
         return run_oracle(in_cap, out_cap)
@@ -947,17 +980,25 @@ fn parsed_object(text: String) -> Map[String, json_value.JsonValue] {
     }
 }
 
-fn log_info(mut ctx: mcp.server.RequestContext, text: String) -> Result[(),
-    mcp.errors.ProtocolError] waits {
+fn log_info(
+    mut ctx: mcp.server.RequestContext,
+    text: String,
+) -> Result[(), mcp.errors.ProtocolError] waits {
     mcp.server.log(mut ctx, Info, None, json_value.from_str(text))
 }
 
 // Elicits form input with `schema` and reports the result as the reference server does:
 // "<prefix>action=<action>, content=<json>".
-fn elicit_report(mut ctx: mcp.server.RequestContext, message: String, schema: String,
-    prefix: String) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
-    let params: mcp.types.ElicitRequestParams = FormElicit(message: string.from(message),
-        requested_schema: parsed_object(schema))
+fn elicit_report(
+    mut ctx: mcp.server.RequestContext,
+    message: String,
+    schema: String,
+    prefix: String,
+) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+    let params: mcp.types.ElicitRequestParams = FormElicit(
+        message: string.from(message),
+        requested_schema: parsed_object(schema),
+    )
     match mcp.server.elicit(mut ctx, params) {
         Ok(take res) => {
             let mut text = string.from(prefix)
@@ -975,48 +1016,81 @@ fn elicit_report(mut ctx: mcp.server.RequestContext, message: String, schema: St
 }
 
 fn register_context_tools(mut srv: mcp.server.McpServer) {
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_tool_with_logging", "Tests tool that emits log messages",
-            mcp.types.empty_input_schema()),
-        fn(_args: Map[String, json_value.JsonValue], mut ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+        fixture_tool(
+            "test_tool_with_logging",
+            "Tests tool that emits log messages",
+            mcp.types.empty_input_schema(),
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
             log_info(mut ctx, "Tool execution started")?
             log_info(mut ctx, "Tool processing data")?
             log_info(mut ctx, "Tool execution completed")?
             Ok(mcp.types.call_tool_text("Tool with logging executed successfully"))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_tool_with_progress", "Tests tool that reports progress notifications",
-            mcp.types.empty_input_schema()),
-        fn(_args: Map[String, json_value.JsonValue], mut ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+        fixture_tool(
+            "test_tool_with_progress",
+            "Tests tool that reports progress notifications",
+            mcp.types.empty_input_schema(),
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
             mcp.server.report_progress(mut ctx, 0.0, Some(100.0), Some("Completed step 0 of 100"))?
-            mcp.server.report_progress(mut ctx, 50.0, Some(100.0), Some(
-                "Completed step 50 of 100"))?
-            mcp.server.report_progress(mut ctx, 100.0, Some(100.0),
-                Some("Completed step 100 of 100"))?
+            mcp.server.report_progress(
+                mut ctx,
+                50.0,
+                Some(100.0),
+                Some("Completed step 50 of 100"),
+            )?
+            mcp.server.report_progress(
+                mut ctx,
+                100.0,
+                Some(100.0),
+                Some("Completed step 100 of 100"),
+            )?
             Ok(mcp.types.call_tool_text("Tool with progress executed successfully"))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_sampling", "Tests server-initiated sampling (LLM completion request)",
-            parsed_object(FIXTURE_SAMPLING_INPUT)),
-        fn(args: Map[String, json_value.JsonValue], mut ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+        fixture_tool(
+            "test_sampling",
+            "Tests server-initiated sampling (LLM completion request)",
+            parsed_object(FIXTURE_SAMPLING_INPUT),
+        ),
+        fn(
+            args: Map[String, json_value.JsonValue],
+            mut ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
             let prompt = match json_value.obj_get_str(args, "prompt") {
                 Some(take p) => take p,
                 None => string.from(""),
             }
             let mut messages: List[mcp.types.SamplingMessage] = list.new()
-            list.push(mut messages,
-                mcp.types.SamplingMessage(role: User, content: mcp.types.text_content(prompt)))
-            let params = mcp.types.CreateMessageParams(messages: take messages, max_tokens: 100,
-                system_prompt: None, temperature: None, stop_sequences: None,
-                model_preferences: None)
+            list.push(
+                mut messages,
+                mcp.types.SamplingMessage(role: User, content: mcp.types.text_content(prompt)),
+            )
+            let params = mcp.types.CreateMessageParams(
+                messages: take messages,
+                max_tokens: 100,
+                system_prompt: None,
+                temperature: None,
+                stop_sequences: None,
+                model_preferences: None,
+            )
             match mcp.server.create_message(mut ctx, params) {
                 Ok(take res) => {
                     let mut text = string.from("LLM response: ")
@@ -1030,12 +1104,18 @@ fn register_context_tools(mut srv: mcp.server.McpServer) {
             }
         },
     ))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_elicitation", "Tests server-initiated elicitation (user input request)",
-            parsed_object(FIXTURE_ELICIT_INPUT)),
-        fn(args: Map[String, json_value.JsonValue], mut ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+        fixture_tool(
+            "test_elicitation",
+            "Tests server-initiated elicitation (user input request)",
+            parsed_object(FIXTURE_ELICIT_INPUT),
+        ),
+        fn(
+            args: Map[String, json_value.JsonValue],
+            mut ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
             let message = match json_value.obj_get_str(args, "message") {
                 Some(take m) => take m,
                 None => string.from(""),
@@ -1043,25 +1123,44 @@ fn register_context_tools(mut srv: mcp.server.McpServer) {
             elicit_report(mut ctx, message, FIXTURE_ELICIT_SCHEMA, "User response: ")
         },
     ))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_elicitation_sep1034_defaults",
-            "Tests elicitation with default values per SEP-1034", mcp.types.empty_input_schema()),
-        fn(_args: Map[String, json_value.JsonValue], mut ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
-            elicit_report(mut ctx, "Please review and update the form fields with defaults",
-                FIXTURE_SEP1034_SCHEMA, "Elicitation completed: ")
+        fixture_tool(
+            "test_elicitation_sep1034_defaults",
+            "Tests elicitation with default values per SEP-1034",
+            mcp.types.empty_input_schema(),
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+            elicit_report(
+                mut ctx,
+                "Please review and update the form fields with defaults",
+                FIXTURE_SEP1034_SCHEMA,
+                "Elicitation completed: ",
+            )
         },
     ))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_elicitation_sep1330_enums",
+        fixture_tool(
+            "test_elicitation_sep1330_enums",
             "Tests elicitation with enum schema improvements per SEP-1330",
-            mcp.types.empty_input_schema()),
-        fn(_args: Map[String, json_value.JsonValue], mut ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
-            elicit_report(mut ctx, "Please select options from the enum fields",
-                FIXTURE_SEP1330_SCHEMA, "Elicitation completed: ")
+            mcp.types.empty_input_schema(),
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+            elicit_report(
+                mut ctx,
+                "Please select options from the enum fields",
+                FIXTURE_SEP1330_SCHEMA,
+                "Elicitation completed: ",
+            )
         },
     ))
 }
@@ -1069,8 +1168,11 @@ fn register_context_tools(mut srv: mcp.server.McpServer) {
 const FIXTURE_SCHEMA_2020_12: String =
     "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"$defs\":{\"address\":{\"type\":\"object\",\"properties\":{\"street\":{\"type\":\"string\"},\"city\":{\"type\":\"string\"}}}},\"properties\":{\"name\":{\"type\":\"string\"},\"address\":{\"$ref\":\"#/$defs/address\"}},\"additionalProperties\":false}"
 
-fn fixture_tool(name: String, description: String, take input_schema: Map[String,
-    json_value.JsonValue]) -> mcp.types.Tool {
+fn fixture_tool(
+    name: String,
+    description: String,
+    take input_schema: Map[String, json_value.JsonValue],
+) -> mcp.types.Tool {
     mcp.types.Tool(
         name: string.from(name),
         title: None,
@@ -1096,8 +1198,10 @@ fn fixture_resource(uri: String, name: String, mime_type: String) -> mcp.types.R
     )
 }
 
-fn fixture_prompt(name: String, take arguments: List[mcp.types.PromptArgument]) ->
-    mcp.types.Prompt {
+fn fixture_prompt(
+    name: String,
+    take arguments: List[mcp.types.PromptArgument],
+) -> mcp.types.Prompt {
     let args = if list.len(arguments) == 0 {
         None
     } else {
@@ -1117,8 +1221,11 @@ fn required_argument(name: String) -> mcp.types.PromptArgument {
 }
 
 fn image_block() -> mcp.types.ContentBlock {
-    ImageContent(data: string.from(FIXTURE_PNG), mime_type: string.from("image/png"),
-        annotations: None)
+    ImageContent(
+        data: string.from(FIXTURE_PNG),
+        mime_type: string.from("image/png"),
+        annotations: None,
+    )
 }
 
 fn embedded_text(uri: String, mime_type: String, text: String) -> mcp.types.ContentBlock {
@@ -1156,79 +1263,124 @@ fn build_everything_server() -> mcp.server.McpServer {
     )
     mcp.server.enable_modern_protocol(mut srv)
     mcp.server.enable_logging(mut srv)
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_simple_text", "Tests simple text content response",
-            mcp.types.empty_input_schema()),
-        fn(_args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fixture_tool(
+            "test_simple_text",
+            "Tests simple text content response",
+            mcp.types.empty_input_schema(),
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             Ok(mcp.types.call_tool_text("This is a simple text response for testing."))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_image_content", "Tests image content response",
-            mcp.types.empty_input_schema()),
-        fn(_args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fixture_tool(
+            "test_image_content",
+            "Tests image content response",
+            mcp.types.empty_input_schema(),
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             let mut content: List[mcp.types.ContentBlock] = list.new()
             list.push(mut content, image_block())
             Ok(tool_result(take content))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_audio_content", "Tests audio content response",
-            mcp.types.empty_input_schema()),
-        fn(_args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fixture_tool(
+            "test_audio_content",
+            "Tests audio content response",
+            mcp.types.empty_input_schema(),
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             let mut content: List[mcp.types.ContentBlock] = list.new()
             list.push(
                 mut content,
-                AudioContent(data: string.from(FIXTURE_WAV), mime_type: string.from("audio/wav"),
-                    annotations: None),
+                AudioContent(
+                    data: string.from(FIXTURE_WAV),
+                    mime_type: string.from("audio/wav"),
+                    annotations: None,
+                ),
             )
             Ok(tool_result(take content))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_embedded_resource", "Tests embedded resource content response",
-            mcp.types.empty_input_schema()),
-        fn(_args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fixture_tool(
+            "test_embedded_resource",
+            "Tests embedded resource content response",
+            mcp.types.empty_input_schema(),
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             let mut content: List[mcp.types.ContentBlock] = list.new()
             list.push(
                 mut content,
-                embedded_text("test://embedded-resource", "text/plain",
-                    "This is an embedded resource content."),
+                embedded_text(
+                    "test://embedded-resource",
+                    "text/plain",
+                    "This is an embedded resource content.",
+                ),
             )
             Ok(tool_result(take content))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_multiple_content_types", "Tests response with multiple content types",
-            mcp.types.empty_input_schema()),
-        fn(_args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fixture_tool(
+            "test_multiple_content_types",
+            "Tests response with multiple content types",
+            mcp.types.empty_input_schema(),
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             let mut content: List[mcp.types.ContentBlock] = list.new()
             list.push(mut content, mcp.types.text_content("Multiple content types test:"))
             list.push(mut content, image_block())
             list.push(
                 mut content,
-                embedded_text("test://mixed-content-resource", "application/json",
-                    "{\"test\":\"data\",\"value\":123}"),
+                embedded_text(
+                    "test://mixed-content-resource",
+                    "application/json",
+                    "{\"test\":\"data\",\"value\":123}",
+                ),
             )
             Ok(tool_result(take content))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
-        fixture_tool("test_error_handling", "Tests error response handling",
-            mcp.types.empty_input_schema()),
-        fn(_args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fixture_tool(
+            "test_error_handling",
+            "Tests error response handling",
+            mcp.types.empty_input_schema(),
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             Ok(mcp.types.call_tool_error("This tool intentionally returns an error for testing"))
         },
     ))
@@ -1237,19 +1389,23 @@ fn build_everything_server() -> mcp.server.McpServer {
         Ok(Object(take m)) => take m,
         _ => mcp.types.empty_input_schema(),
     }
-    let _ = result.unwrap(mcp.server.register_tool(
+    let _ = result
+        .unwrap(mcp.server.register_tool(
         mut srv,
         fixture_tool(
             "json_schema_2020_12_tool",
             "Tool with JSON Schema 2020-12 features for conformance testing (SEP-1613)",
             take schema_2020_12,
         ),
-        fn(_args: Map[String, json_value.JsonValue], mut _ctx: mcp.server.RequestContext) -> Result[
-            mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut _ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             Ok(mcp.types.call_tool_text("JSON Schema 2020-12 tool called"))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_resource(
+    let _ = result
+        .unwrap(mcp.server.register_resource(
         mut srv,
         fixture_resource("test://static-text", "static-text", "text/plain"),
         fn(uri: String) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
@@ -1265,7 +1421,8 @@ fn build_everything_server() -> mcp.server.McpServer {
             Ok(mcp.types.ReadResourceResult(contents: take contents))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_resource(
+    let _ = result
+        .unwrap(mcp.server.register_resource(
         mut srv,
         fixture_resource("test://static-binary", "static-binary", "image/png"),
         fn(uri: String) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
@@ -1281,7 +1438,8 @@ fn build_everything_server() -> mcp.server.McpServer {
             Ok(mcp.types.ReadResourceResult(contents: take contents))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_resource(
+    let _ = result
+        .unwrap(mcp.server.register_resource(
         mut srv,
         fixture_resource("test://watched-resource", "watched-resource", "text/plain"),
         fn(uri: String) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
@@ -1297,7 +1455,8 @@ fn build_everything_server() -> mcp.server.McpServer {
             Ok(mcp.types.ReadResourceResult(contents: take contents))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_resource_template(
+    let _ = result
+        .unwrap(mcp.server.register_resource_template(
         mut srv,
         mcp.types.ResourceTemplate(
             uri_template: string.from("test://template/{id}/data"),
@@ -1333,22 +1492,26 @@ fn build_everything_server() -> mcp.server.McpServer {
             Ok(mcp.types.ReadResourceResult(contents: take contents))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_prompt(
+    let _ = result
+        .unwrap(mcp.server.register_prompt(
         mut srv,
         fixture_prompt("test_simple_prompt", list.new()),
-        fn(_args: Map[String, String]) -> Result[mcp.types.GetPromptResult,
-            mcp.errors.ProtocolError] {
+        fn(
+            _args: Map[String, String],
+        ) -> Result[mcp.types.GetPromptResult, mcp.errors.ProtocolError] {
             Ok(one_message(mcp.types.text_content("This is a simple prompt for testing.")))
         },
     ))
     let mut with_args: List[mcp.types.PromptArgument] = list.new()
     list.push(mut with_args, required_argument("arg1"))
     list.push(mut with_args, required_argument("arg2"))
-    let _ = result.unwrap(mcp.server.register_prompt(
+    let _ = result
+        .unwrap(mcp.server.register_prompt(
         mut srv,
         fixture_prompt("test_prompt_with_arguments", take with_args),
-        fn(args: Map[String, String]) -> Result[mcp.types.GetPromptResult,
-            mcp.errors.ProtocolError] {
+        fn(
+            args: Map[String, String],
+        ) -> Result[mcp.types.GetPromptResult, mcp.errors.ProtocolError] {
             let mut txt = string.from("Prompt with arguments: arg1='")
             string.push(mut txt, arg_text(args, "arg1"))
             string.push(mut txt, "', arg2='")
@@ -1359,18 +1522,23 @@ fn build_everything_server() -> mcp.server.McpServer {
     ))
     let mut uri_arg: List[mcp.types.PromptArgument] = list.new()
     list.push(mut uri_arg, required_argument("resourceUri"))
-    let _ = result.unwrap(mcp.server.register_prompt(
+    let _ = result
+        .unwrap(mcp.server.register_prompt(
         mut srv,
         fixture_prompt("test_prompt_with_embedded_resource", take uri_arg),
-        fn(args: Map[String, String]) -> Result[mcp.types.GetPromptResult,
-            mcp.errors.ProtocolError] {
+        fn(
+            args: Map[String, String],
+        ) -> Result[mcp.types.GetPromptResult, mcp.errors.ProtocolError] {
             let mut msgs: List[mcp.types.PromptMessage] = list.new()
             list.push(
                 mut msgs,
                 mcp.types.PromptMessage(
                     role: User,
-                    content: embedded_text(arg_text(args, "resourceUri"), "text/plain",
-                        "Embedded resource content for testing."),
+                    content: embedded_text(
+                        arg_text(args, "resourceUri"),
+                        "text/plain",
+                        "Embedded resource content for testing.",
+                    ),
                 ),
             )
             list.push(
@@ -1383,11 +1551,13 @@ fn build_everything_server() -> mcp.server.McpServer {
             Ok(mcp.types.GetPromptResult(description: None, messages: take msgs))
         },
     ))
-    let _ = result.unwrap(mcp.server.register_prompt(
+    let _ = result
+        .unwrap(mcp.server.register_prompt(
         mut srv,
         fixture_prompt("test_prompt_with_image", list.new()),
-        fn(_args: Map[String, String]) -> Result[mcp.types.GetPromptResult,
-            mcp.errors.ProtocolError] {
+        fn(
+            _args: Map[String, String],
+        ) -> Result[mcp.types.GetPromptResult, mcp.errors.ProtocolError] {
             let mut msgs: List[mcp.types.PromptMessage] = list.new()
             list.push(mut msgs, mcp.types.PromptMessage(role: User, content: image_block()))
             list.push(

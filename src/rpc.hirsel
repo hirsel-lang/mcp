@@ -3,9 +3,12 @@ pub type Transport: key = PerRequest | InitializeSession
 /// Supported MCP revisions, newest first. LANG-20 does not admit aggregates
 /// of static Strings as constants.
 pub fn supported() -> Inline[(String, Transport), 4] {
-    [(constants.FIRST_MODERN_PROTOCOL_VERSION, PerRequest), (constants.LATEST_PROTOCOL_VERSION,
-        InitializeSession), ("2025-06-18", InitializeSession), (
-        constants.DEFAULT_NEGOTIATED_PROTOCOL_VERSION, InitializeSession)]
+    [
+        (constants.FIRST_MODERN_PROTOCOL_VERSION, PerRequest),
+        (constants.LATEST_PROTOCOL_VERSION, InitializeSession),
+        ("2025-06-18", InitializeSession),
+        (constants.DEFAULT_NEGOTIATED_PROTOCOL_VERSION, InitializeSession),
+    ]
 }
 
 pub fn versions(mode: Option[Transport]) -> List[String] {
@@ -62,27 +65,40 @@ pub fn fault(take id: Option[Id], code: i64, message: String) -> Fault {
 }
 
 pub fn object(source: String) -> Result[Fields, std.json.Error] {
-    std.json.decode(source, fn(input: String, mut cursor: std.json.Cursor) -> Result[Fields,
-        std.json.Error] {
-        std.json.record_of(input, mut cursor, map.new(), fn(key: String, data: String,
-            mut field: std.json.Cursor, mut fields: Fields) -> Result[(), std.json.Error] {
-            if let Some(_) = map.get(fields, key) {
-                return Error(Syntax(0))
-            }
-            let raw = std.json.read_raw(data, mut field)?
-            let _ = map.insert(mut fields, string.from(key), string.from(raw))
-            Ok(())
-        })
-    })
+    std.json.decode(
+        source,
+        fn(input: String, mut cursor: std.json.Cursor) -> Result[Fields, std.json.Error] {
+            std.json.record_of(
+                input,
+                mut cursor,
+                map.new(),
+                fn(
+                    key: String,
+                    data: String,
+                    mut field: std.json.Cursor,
+                    mut fields: Fields,
+                ) -> Result[(), std.json.Error] {
+                    if let Some(_) = map.get(fields, key) {
+                        return Error(Syntax(0))
+                    }
+                    let raw = std.json.read_raw(data, mut field)?
+                    let _ = map.insert(mut fields, string.from(key), string.from(raw))
+                    Ok(())
+                },
+            )
+        },
+    )
 }
 
 pub fn text(source: String) -> Option[String] {
-    match std.json.decode(source, fn(input: String, mut c: std.json.Cursor) -> Result[String,
-        std.json.Error] {
-        let mut decoded = string.new()
-        std.json.read_string(mut decoded, input, mut c)?
-        Ok(take decoded)
-    }) {
+    match std.json.decode(
+        source,
+        fn(input: String, mut c: std.json.Cursor) -> Result[String, std.json.Error] {
+            let mut decoded = string.new()
+            std.json.read_string(mut decoded, input, mut c)?
+            Ok(take decoded)
+        },
+    ) {
         Ok(take s) => Some(take s),
         Error(_) => None,
     }
@@ -170,13 +186,19 @@ pub fn request(source: String) -> Result[Request, Fault] {
     let Some(take method) = field_text(fields, "method") else {
         return Error(fault(take id, -32600, "Invalid method"))
     }
-    if !versioned(fields) || (match map.get(fields, "result") {
-        Some(_) => true,
-        None => false
-    }) || (match map.get(fields, "error") {
-        Some(_) => true,
-        None => false
-    }) {
+    if !versioned(fields)
+        || (
+            match map.get(fields, "result") {
+                Some(_) => true,
+                None => false
+            }
+        )
+        || (
+            match map.get(fields, "error") {
+                Some(_) => true,
+                None => false
+            }
+        ) {
         return Error(fault(take id, -32600, "Invalid request"))
     }
     let Ok(take arguments) = params(fields) else {
@@ -196,16 +218,24 @@ pub fn incoming(source: String) -> Result[Incoming, ()] {
     let value = map.get(fields, "result")
     let problem = map.get(fields, "error")
     if let Some(take method) = field_text(fields, "method") {
-        if (match id {
-            Some(_) => true,
-            None => false
-        }) || (match value {
-            Some(_) => true,
-            None => false
-        }) || (match problem {
-            Some(_) => true,
-            None => false
-        }) {
+        if (
+            match id {
+                Some(_) => true,
+                None => false
+            }
+        )
+            || (
+                match value {
+                    Some(_) => true,
+                    None => false
+                }
+            )
+            || (
+                match problem {
+                    Some(_) => true,
+                    None => false
+                }
+            ) {
             return Error(())
         }
         let Ok(take arguments) = params(fields) else {
@@ -213,10 +243,12 @@ pub fn incoming(source: String) -> Result[Incoming, ()] {
         }
         return Ok(Notification(take method, take arguments))
     }
-    if (match map.get(fields, "method") {
-        Some(_) => true,
-        None => false
-    }) {
+    if (
+        match map.get(fields, "method") {
+            Some(_) => true,
+            None => false
+        }
+    ) {
         return Error(())
     }
     match (value, problem) {
@@ -259,8 +291,12 @@ pub fn write_id(writer: std.json.Writer, mut out: String, id: Id) {
     }
 }
 
-pub fn write_fields(writer: std.json.Writer, mut out: String, mut items: std.json.Items,
-    fields: Fields) {
+pub fn write_fields(
+    writer: std.json.Writer,
+    mut out: String,
+    mut items: std.json.Items,
+    fields: Fields,
+) {
     for (key, raw) in fields {
         std.json.write_member(writer, mut out, mut items, key)
         let _ = std.json.write_raw(writer, mut out, raw)
@@ -277,47 +313,115 @@ pub fn encode_initialize_result(id: Id, fields: Fields) -> String {
 
 fn encode_result_body(id: Id, fields: Fields, complete: bool) -> String {
     let mut out = string.from("")
-    std.json.write(mut out, false, fn(document, mut document_out) {
-        std.json.object(document, mut document_out, 0, fn(w, mut w_out, mut items) {
-            std.json.field_string(w, mut w_out, mut items, "jsonrpc", constants.JSONRPC_VERSION)
-            std.json.write_member(w, mut w_out, mut items, "id")
-            write_id(w, mut w_out, id)
-            std.json.write_member(w, mut w_out, mut items, "result")
-            std.json.object(w, mut w_out, 1, fn(result_writer, mut result_writer_out,
-                mut result_items) {
-                if complete {
-                    std.json.field_string(result_writer, mut result_writer_out, mut result_items,
-                        "resultType", "complete")
-                }
-                write_fields(result_writer, mut result_writer_out, mut result_items, fields)
-            })
-        })
-    })
+    std.json.write(
+        mut out,
+        false,
+        fn(document, mut document_out) {
+            std.json.object(
+                document,
+                mut document_out,
+                0,
+                fn(w, mut w_out, mut items) {
+                    std.json.field_string(
+                        w,
+                        mut w_out,
+                        mut items,
+                        "jsonrpc",
+                        constants.JSONRPC_VERSION,
+                    )
+                    std.json.write_member(w, mut w_out, mut items, "id")
+                    write_id(w, mut w_out, id)
+                    std.json.write_member(w, mut w_out, mut items, "result")
+                    std.json.object(
+                        w,
+                        mut w_out,
+                        1,
+                        fn(result_writer, mut result_writer_out, mut result_items) {
+                            if complete {
+                                std.json.field_string(
+                                    result_writer,
+                                    mut result_writer_out,
+                                    mut result_items,
+                                    "resultType",
+                                    "complete",
+                                )
+                            }
+                            write_fields(
+                                result_writer,
+                                mut result_writer_out,
+                                mut result_items,
+                                fields,
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    )
     take out
 }
 
 pub fn encode_fault(error: Fault) -> String {
     let mut out = string.from("")
-    std.json.write(mut out, false, fn(document, mut document_out) {
-        std.json.object(document, mut document_out, 0, fn(w, mut w_out, mut items) {
-            std.json.field_string(w, mut w_out, mut items, "jsonrpc", constants.JSONRPC_VERSION)
-            if let Some(id) = error.id {
-                std.json.write_member(w, mut w_out, mut items, "id")
-                write_id(w, mut w_out, id)
-            }
-            std.json.write_member(w, mut w_out, mut items, "error")
-            std.json.object(w, mut w_out, 1, fn(detail_writer, mut detail_writer_out, mut detail) {
-                std.json.field_i64(detail_writer, mut detail_writer_out, mut detail, "code",
-                    error.code)
-                std.json.field_string(detail_writer, mut detail_writer_out, mut detail, "message",
-                    error.message)
-                if let Some(data) = error.data {
-                    std.json.write_member(detail_writer, mut detail_writer_out, mut detail, "data")
-                    let _ = std.json.write_raw(detail_writer, mut detail_writer_out, data)
-                }
-            })
-        })
-    })
+    std.json.write(
+        mut out,
+        false,
+        fn(document, mut document_out) {
+            std.json.object(
+                document,
+                mut document_out,
+                0,
+                fn(w, mut w_out, mut items) {
+                    std.json.field_string(
+                        w,
+                        mut w_out,
+                        mut items,
+                        "jsonrpc",
+                        constants.JSONRPC_VERSION,
+                    )
+                    if let Some(id) = error.id {
+                        std.json.write_member(w, mut w_out, mut items, "id")
+                        write_id(w, mut w_out, id)
+                    }
+                    std.json.write_member(w, mut w_out, mut items, "error")
+                    std.json.object(
+                        w,
+                        mut w_out,
+                        1,
+                        fn(detail_writer, mut detail_writer_out, mut detail) {
+                            std.json.field_i64(
+                                detail_writer,
+                                mut detail_writer_out,
+                                mut detail,
+                                "code",
+                                error.code,
+                            )
+                            std.json.field_string(
+                                detail_writer,
+                                mut detail_writer_out,
+                                mut detail,
+                                "message",
+                                error.message,
+                            )
+                            if let Some(data) = error.data {
+                                std.json.write_member(
+                                    detail_writer,
+                                    mut detail_writer_out,
+                                    mut detail,
+                                    "data",
+                                )
+                                let _ = std.json.write_raw(
+                                    detail_writer,
+                                    mut detail_writer_out,
+                                    data,
+                                )
+                            }
+                        },
+                    )
+                },
+            )
+        },
+    )
     take out
 }
 
@@ -347,43 +451,82 @@ pub fn put(mut fields: Fields, key: String, take raw: String) {
 
 pub fn encode_object(fields: Fields) -> String {
     let mut out = string.new()
-    std.json.write(mut out, false, fn(document, mut document_out) {
-        std.json.object(document, mut document_out, 0, fn(w, mut w_out, mut items) {
-            write_fields(w, mut w_out, mut items, fields)
-        })
-    })
+    std.json.write(
+        mut out,
+        false,
+        fn(document, mut document_out) {
+            std.json.object(
+                document,
+                mut document_out,
+                0,
+                fn(w, mut w_out, mut items) {
+                    write_fields(w, mut w_out, mut items, fields)
+                },
+            )
+        },
+    )
     take out
 }
 
 pub fn encode_call(id: Option[Id], method: String, params_fields: Fields) -> String {
     let mut out = string.new()
-    std.json.write(mut out, false, fn(document, mut document_out) {
-        std.json.object(document, mut document_out, 0, fn(w, mut w_out, mut items) {
-            std.json.field_string(w, mut w_out, mut items, "jsonrpc", constants.JSONRPC_VERSION)
-            if let Some(call_id) = id {
-                std.json.write_member(w, mut w_out, mut items, "id")
-                write_id(w, mut w_out, call_id)
-            }
-            std.json.field_string(w, mut w_out, mut items, "method", method)
-            std.json.write_member(w, mut w_out, mut items, "params")
-            std.json.object(w, mut w_out, 1, fn(params_writer, mut params_writer_out,
-                mut params_items) {
-                write_fields(params_writer, mut params_writer_out, mut params_items, params_fields)
-            })
-        })
-    })
+    std.json.write(
+        mut out,
+        false,
+        fn(document, mut document_out) {
+            std.json.object(
+                document,
+                mut document_out,
+                0,
+                fn(w, mut w_out, mut items) {
+                    std.json.field_string(
+                        w,
+                        mut w_out,
+                        mut items,
+                        "jsonrpc",
+                        constants.JSONRPC_VERSION,
+                    )
+                    if let Some(call_id) = id {
+                        std.json.write_member(w, mut w_out, mut items, "id")
+                        write_id(w, mut w_out, call_id)
+                    }
+                    std.json.field_string(w, mut w_out, mut items, "method", method)
+                    std.json.write_member(w, mut w_out, mut items, "params")
+                    std.json.object(
+                        w,
+                        mut w_out,
+                        1,
+                        fn(params_writer, mut params_writer_out, mut params_items) {
+                            write_fields(
+                                params_writer,
+                                mut params_writer_out,
+                                mut params_items,
+                                params_fields,
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    )
     take out
 }
 
 pub fn array(source: String) -> Result[List[String], std.json.Error] {
-    std.json.decode(source, fn(input: String, mut cursor: std.json.Cursor) -> Result[List[String],
-        std.json.Error] {
-        let mut items: List[String] = list.new()
-        std.json.list_of(mut items, input, mut cursor, fn(data: String,
-            mut item: std.json.Cursor) -> Result[String, std.json.Error] {
-            let raw = std.json.read_raw(data, mut item)?
-            Ok(string.from(raw))
-        })?
-        Ok(take items)
-    })
+    std.json.decode(
+        source,
+        fn(input: String, mut cursor: std.json.Cursor) -> Result[List[String], std.json.Error] {
+            let mut items: List[String] = list.new()
+            std.json.list_of(
+                mut items,
+                input,
+                mut cursor,
+                fn(data: String, mut item: std.json.Cursor) -> Result[String, std.json.Error] {
+                    let raw = std.json.read_raw(data, mut item)?
+                    Ok(string.from(raw))
+                },
+            )?
+            Ok(take items)
+        },
+    )
 }

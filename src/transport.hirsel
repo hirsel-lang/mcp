@@ -14,10 +14,14 @@ pub fn in_memory_pair(capacity: u64) -> (TransportChannel, TransportChannel) {
     } else {
         capacity
     }
-    let (c_to_s_tx, c_to_s_rx): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) =
-        channel.new(cap)
-    let (s_to_c_tx, s_to_c_rx): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) =
-        channel.new(cap)
+    let (
+        c_to_s_tx,
+        c_to_s_rx,
+    ): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) = channel.new(cap)
+    let (
+        s_to_c_tx,
+        s_to_c_rx,
+    ): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) = channel.new(cap)
     let client_end = TransportChannel(tx: take c_to_s_tx, rx: take s_to_c_rx)
     let server_end = TransportChannel(tx: take s_to_c_tx, rx: take c_to_s_rx)
     (take client_end, take server_end)

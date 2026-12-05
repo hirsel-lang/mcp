@@ -10,8 +10,10 @@ type DocumentContext: send {
     calls: Sender[(Principal, u32)]
 }
 
-fn verify_account(token: Option[String], calls: Sender[(Principal, u32)]) -> Option[server.Admitted[
-    DocumentContext]] {
+fn verify_account(
+    token: Option[String],
+    calls: Sender[(Principal, u32)],
+) -> Option[server.Admitted[DocumentContext]] {
     let (account, principal): (Principal, Bytes) = if token == Some("north-key") {
         (North, b"north")
     } else if token == Some("south-key") {
@@ -19,12 +21,19 @@ fn verify_account(token: Option[String], calls: Sender[(Principal, u32)]) -> Opt
     } else {
         return None
     }
-    Some(server.Admitted(principal: take principal,
-        value: DocumentContext(account, calls: channel.sender(calls))))
+    Some(server.Admitted(
+        principal: take principal,
+        value: DocumentContext(account, calls: channel.sender(calls)),
+    ))
 }
 
-fn read_document(name: String, arguments: ReadDocument, mut call: server.Call, clock: Clock,
-    caller: server.Caller[DocumentContext]) -> server.Step {
+fn read_document(
+    name: String,
+    arguments: ReadDocument,
+    mut call: server.Call,
+    clock: Clock,
+    caller: server.Caller[DocumentContext],
+) -> server.Step {
     if name != "read_document" {
         return ToolError(string.from("unexpected tool name"))
     }
@@ -41,88 +50,170 @@ type AppConnection: send {
     title: String
 }
 
-fn mcp_route(req: std.http.Request, scratch: Region, mut resp: std.http.Responder,
-    app: AppConnection) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+fn mcp_route(
+    req: std.http.Request,
+    scratch: Region,
+    mut resp: std.http.Responder,
+    app: AppConnection,
+) -> Result[std.http.Outcome, std.http.HandlerError] waits {
     server.handle(req, scratch, mut resp, app.mcp)
 }
 
-fn app_route(req: std.http.Request, scratch: Region, mut resp: std.http.Responder,
-    app: AppConnection) -> Result[std.http.Outcome, std.http.HandlerError] {
+fn app_route(
+    req: std.http.Request,
+    scratch: Region,
+    mut resp: std.http.Responder,
+    app: AppConnection,
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     Ok(Reply(std.http.response(200, std.http.copy_bytes(string.as_bytes(app.title)), false)?))
 }
 
 fn accept_socket(take socket: std.upgrade.Taken) waits {
-    let started: Result[std.upgrade.Started[()], std.upgrade.StartError] = std.upgrade.start(
-        take socket)
+    let started: Result[
+        std.upgrade.Started[()],
+        std.upgrade.StartError,
+    ] = std.upgrade.start(take socket)
     if let Ok(take ready) = take started {
         let mut connected = take ready
         let _ = std.upgrade.established(mut connected.socket)
     }
 }
 
-fn app_socket(req: std.http.Request, scratch: Region, mut resp: std.http.Responder,
-    app: AppConnection) -> Result[std.http.Outcome, std.http.HandlerError] {
-    std.http.websocket_upgrade(req, std.http_origin.native_origin(), None, 4096,
-        Encoded(list.new(), accept_socket))
+fn app_socket(
+    req: std.http.Request,
+    scratch: Region,
+    mut resp: std.http.Responder,
+    app: AppConnection,
+) -> Result[std.http.Outcome, std.http.HandlerError] {
+    std.http.websocket_upgrade(
+        req,
+        std.http_origin.native_origin(),
+        None,
+        4096,
+        Encoded(list.new(), accept_socket),
+    )
 }
 
 fn app_tools() -> List[server.Tool[DocumentContext]] {
     let mut tools: List[server.Tool[DocumentContext]] = list.new()
     let format: std.json.Format[ReadDocument] = result.unwrap(std.json.interop())
-    list.push(mut tools, result.unwrap(server.tool("read_document", "Read a document", take format,
-        list.new(), Streamed(read_document))))
+    list.push(
+        mut tools,
+        result
+            .unwrap(server.tool(
+            "read_document",
+            "Read a document",
+            take format,
+            list.new(),
+            Streamed(read_document),
+        )),
+    )
     take tools
 }
 
 fn serve_app(take job: (LiveServer, Sender[(Principal, u32)])) waits {
     let (take live, take calls) = take job
-    let LiveServer(listener: take listener, clock, tasks, registry: take registry,
-        stop: take stop) = take live
+    let LiveServer(
+        listener: take listener,
+        clock,
+        tasks,
+        registry: take registry,
+        stop: take stop,
+    ) = take live
     let mut listeners: List[Listener] = list.new()
     list.push(mut listeners, take listener)
-    let app = server.Server(identity: rpc.Identity(name: "ExampleServer", version: "1.0.0"),
-        origins: list.new(), resources: list.new(), event_max: 4096, producer_bytes: 65536,
-        producer_steps: 1000000, challenge: string.from("Bearer"))
+    let app = server.Server(
+        identity: rpc.Identity(name: "ExampleServer", version: "1.0.0"),
+        origins: list.new(),
+        resources: list.new(),
+        event_max: 4096,
+        producer_bytes: 65536,
+        producer_steps: 1000000,
+        challenge: string.from("Bearer"),
+    )
     let source = result.unwrap(server.fixed(SIM_MEMORY, SIM_MEMORY, app_tools))
     let (take tools, _catalog) = result.unwrap(server.catalog(tasks, take source))
     let state = arc.new(take app)
     let mut routes: std.router.Builder[AppConnection] = std.router.builder()
     result.unwrap(server.mount(mut routes, "/mcp", 8192, 262144, mcp_route))
     result.unwrap(std.router.add(mut routes, "GET", "/status", std.router.raw(app_route)))
-    result.unwrap(std.router.add(mut routes, "GET", "/socket", std.router.Route(handler: app_socket,
-        body_max: None, upgrade_bytes: Some(4096), stream_bytes: None, steps: None)))
-    let make: scoped[view] fn() -> std.http.ConnectionPlan[AppConnection, Receiver[
-        server.Invocation[DocumentContext]]] = fn() -> std.http.ConnectionPlan[AppConnection,
-        Receiver[server.Invocation[DocumentContext]]] {
-        let std.http.ConnectionPlan(state: take endpoint, retire: take retire) = server.connection(
-            state, registry, tools, channel.sender(calls), verify_account)
-        std.http.ConnectionPlan(state: AppConnection(mcp: take endpoint, title: "ready"),
-            retire: take retire)
+    result
+        .unwrap(std.router.add(
+        mut routes,
+        "GET",
+        "/socket",
+        std.router.Route(
+            handler: app_socket,
+            body_max: None,
+            upgrade_bytes: Some(4096),
+            stream_bytes: None,
+            steps: None,
+        ),
+    ))
+    let make: scoped[view] fn() -> std.http.ConnectionPlan[
+        AppConnection,
+        Receiver[server.Invocation[DocumentContext]],
+    ] = fn() -> std.http.ConnectionPlan[
+        AppConnection,
+        Receiver[server.Invocation[DocumentContext]],
+    ] {
+        let std.http.ConnectionPlan(
+            state: take endpoint,
+            retire: take retire,
+        ) = server.connection(state, registry, tools, channel.sender(calls), verify_account)
+        std.http.ConnectionPlan(
+            state: AppConnection(mcp: take endpoint, title: "ready"),
+            retire: take retire,
+        )
     }
     let mut cfg = live_config()
     cfg.upgrades_max = 1
     cfg.state_max = 64
-    let promotion: std.http.PromotionConfig[AppConnection, server.Invocation[DocumentContext],
-        Receiver[server.Invocation[DocumentContext]], ()] = std.http.PromotionConfig(
-        lifecycle: std.http.promotion_defaults(4096), make_state: make, make_stream: server.promote,
-        drive: server.drive, retired: None, make_session: None)
-    result.unwrap(std.http.serve_with_promotion_context(take listeners, clock, tasks,
-        discard_diagnostics(), take cfg, result.unwrap(std.router.build(take routes)), promotion,
-        Some(take stop)))
+    let promotion: std.http.PromotionConfig[
+        AppConnection,
+        server.Invocation[DocumentContext],
+        Receiver[server.Invocation[DocumentContext]],
+        (),
+    ] = std.http.PromotionConfig(
+        lifecycle: std.http.promotion_defaults(4096),
+        make_state: make,
+        make_stream: server.promote,
+        drive: server.drive,
+        retired: None,
+        make_session: None,
+    )
+    result
+        .unwrap(std.http.serve_with_promotion_context(
+        take listeners,
+        clock,
+        tasks,
+        discard_diagnostics(),
+        take cfg,
+        result.unwrap(std.router.build(take routes)),
+        promotion,
+        Some(take stop),
+    ))
 }
 
 fn expect_upgrade(peer: WirePeer) waits {
     let until = At(peer.clock, peer.deadline)
-    let (take read_half, take write_half) = net.split(
-        result.unwrap(host.connect(peer.net, peer.address, until)))
+    let (
+        take read_half,
+        take write_half,
+    ) = net.split(result.unwrap(host.connect(peer.net, peer.address, until)))
     let mut reader = take read_half
     let mut writer = take write_half
     let request =
         b"GET /socket HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
     let mut sent = 0u64
     while sent < list.len(request) {
-        let wrote = result.unwrap(
-            host.send_pair(mut writer, list.slice(request, sent, list.len(request)), b"", until))
+        let wrote = result
+            .unwrap(host.send_pair(
+            mut writer,
+            list.slice(request, sent, list.len(request)),
+            b"",
+            until,
+        ))
         if wrote == 0 {
             fail("upgrade request closed")
         }
@@ -134,16 +225,17 @@ fn expect_upgrade(peer: WirePeer) waits {
         match std.http1.response(wire, mut head) {
             Complete => break,
             Partial => {
-                if result.unwrap(
-                    host.recv_bounded(mut reader, mut wire, 1024 - list.len(wire), until)) == 0 {
+                if result
+                    .unwrap(host.recv_bounded(mut reader, mut wire, 1024 - list.len(wire), until))
+                    == 0 {
                     fail("upgrade response closed")
                 }
             },
             _ => fail("invalid upgrade response"),
         }
     }
-    if head.status != 101 || sim_field(wire, head, b"sec-websocket-accept") != Some(
-        b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") {
+    if head.status != 101
+        || sim_field(wire, head, b"sec-websocket-accept") != Some(b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") {
         fail("expected the RFC 6455 example handshake")
     }
 }
@@ -154,14 +246,28 @@ fn principals_share_one_listener(n: Net, c: Clock, tasks: Tasks) -> Result[(), (
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let mut authority = string.from("127.0.0.1:")
     string.push_u64(mut authority, int.widen(address.port))
-    let mut peer = WirePeer(net: n, clock: c, address, authority: take authority, target: "/mcp",
-        authorization: Some("Bearer north-key"), deadline: end)
-    let (take registry, owner) = result.unwrap(
-        sessions.start(tasks, c, provide.random(17), 2, 60000))
+    let mut peer = WirePeer(
+        net: n,
+        clock: c,
+        address,
+        authority: take authority,
+        target: "/mcp",
+        authorization: Some("Bearer north-key"),
+        deadline: end,
+    )
+    let (
+        take registry,
+        owner,
+    ) = result.unwrap(sessions.start(tasks, c, provide.random(17), 2, 60000))
     let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
     let (calls, seen): (Sender[(Principal, u32)], Receiver[(Principal, u32)]) = channel.new(8)
-    let live = LiveServer(listener: take listener, clock: c, tasks, registry: take registry,
-        stop: take stopping)
+    let live = LiveServer(
+        listener: take listener,
+        clock: c,
+        tasks,
+        registry: take registry,
+        stop: take stopping,
+    )
     let running = task.spawn(tasks, bytes 16777216, (take live, take calls), serve_app)
     let version = Some("2025-06-18")
     let session = Some(open_weather_session(peer, LEGACY_INITIALIZE, "2025-06-18"))
@@ -174,15 +280,20 @@ fn principals_share_one_listener(n: Net, c: Clock, tasks: Tasks) -> Result[(), (
     if let Ok(_) = channel.try_receive(seen) {
         fail("invalid arguments ran the tool")
     }
-    if bad_arguments.status != 400 || bad_arguments.media != Some("application/json") ||
-        bad_arguments.body !=
-        "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"Invalid tool arguments at /page: ExpectedValue\"}}" {
+    if bad_arguments.status != 400
+        || bad_arguments.media != Some("application/json")
+        || bad_arguments.body
+            != "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"Invalid tool arguments at /page: ExpectedValue\"}}" {
         fail(string.from(bad_arguments.body))
     }
     let request =
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"read_document\",\"arguments\":{\"account\":\"north\",\"page\":2}}}"
-    expect_tool_text(wire_request(peer, "POST", request, version, session, false), false,
-        "north private document", false)
+    expect_tool_text(
+        wire_request(peer, "POST", request, version, session, false),
+        false,
+        "north private document",
+        false,
+    )
     peer.authorization = Some("Bearer south-key")
     let south_request =
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"read_document\",\"arguments\":{\"account\":\"north\",\"page\":5}}}"
@@ -193,8 +304,12 @@ fn principals_share_one_listener(n: Net, c: Clock, tasks: Tasks) -> Result[(), (
     if wire_request(peer, "POST", LEGACY_INITIALIZED, version, south_session, false).status != 202 {
         fail("south's session did not become ready")
     }
-    expect_tool_text(wire_request(peer, "POST", south_request, version, south_session, false),
-        false, "south private document", false)
+    expect_tool_text(
+        wire_request(peer, "POST", south_request, version, south_session, false),
+        false,
+        "south private document",
+        false,
+    )
     peer.authorization = Some("Bearer north-key")
     if wire_request(peer, "DELETE", "", version, south_session, false).status != 404 {
         fail("north deleted south's session")
@@ -212,8 +327,12 @@ fn principals_share_one_listener(n: Net, c: Clock, tasks: Tasks) -> Result[(), (
         fail("missing bearer could delete the session")
     }
     peer.target = "/mcp?token=north%2Dkey"
-    expect_tool_text(wire_request(peer, "POST", request, version, session, false), false,
-        "north private document", false)
+    expect_tool_text(
+        wire_request(peer, "POST", request, version, session, false),
+        false,
+        "north private document",
+        false,
+    )
     peer.authorization = Some("Bearer south-key")
     if wire_request(peer, "POST", request, version, session, false).status != 401 {
         fail("ambiguous credentials reached the tool")

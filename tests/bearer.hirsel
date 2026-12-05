@@ -68,8 +68,11 @@ fn seat(caller: store.Caller, _app: ()) -> Option[store.Caller] {
 }
 
 // The dispatched name and seated caller as "<tool>:<issuer byte>:<subject>".
-fn whoami(name: String, _arguments: WeatherInput, caller: server.Caller[store.Caller]) ->
-    server.ToolReply {
+fn whoami(
+    name: String,
+    _arguments: WeatherInput,
+    caller: server.Caller[store.Caller],
+) -> server.ToolReply {
     let seated = server.context(caller)
     let mut text = string.from(name)
     string.push(mut text, ":")
@@ -82,35 +85,86 @@ fn whoami(name: String, _arguments: WeatherInput, caller: server.Caller[store.Ca
 fn whoami_tools(caller: server.Caller[store.Caller]) -> List[server.Tool[store.Caller]] {
     let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
     let mut tools: List[server.Tool[store.Caller]] = list.new()
-    list.push(mut tools, result.unwrap(
-        server.tool("whoami", "The seated caller", take format, list.new(), Immediate(whoami))))
+    list.push(
+        mut tools,
+        result
+            .unwrap(server.tool(
+            "whoami",
+            "The seated caller",
+            take format,
+            list.new(),
+            Immediate(whoami),
+        )),
+    )
     if server.context(caller).subject == b"alice" {
         let private_format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
-        list.push(mut tools, result.unwrap(server.tool("private", "A caller-specific tool",
-            take private_format, list.new(), Immediate(whoami))))
+        list.push(
+            mut tools,
+            result
+                .unwrap(server.tool(
+                "private",
+                "A caller-specific tool",
+                take private_format,
+                list.new(),
+                Immediate(whoami),
+            )),
+        )
     }
     take tools
 }
 
 fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant)) waits {
     let (take live, take grant) = take job
-    let LiveServer(listener: take listener, clock, tasks, registry: take registry,
-        stop: take stop) = take live
+    let LiveServer(
+        listener: take listener,
+        clock,
+        tasks,
+        registry: take registry,
+        stop: take stop,
+    ) = take live
     let mut listeners: List[Listener] = list.new()
     list.push(mut listeners, take listener)
-    let mut state = server.Server(identity: rpc.Identity(name: "ExampleServer", version: "1.0.0"),
-        origins: list.new(), resources: list.new(), event_max: 4096, producer_bytes: 65536,
-        producer_steps: 1000000, challenge: string.from("Bearer"))
+    let mut state = server.Server(
+        identity: rpc.Identity(name: "ExampleServer", version: "1.0.0"),
+        origins: list.new(),
+        resources: list.new(),
+        event_max: 4096,
+        producer_bytes: 65536,
+        producer_steps: 1000000,
+        challenge: string.from("Bearer"),
+    )
     let source = server.dynamic(whoami_tools, SIM_MEMORY, SIM_MEMORY)
-    let mut routes: std.router.Builder[server.Endpoint[server.Bearer[(), store.Caller],
-        store.Caller]] = std.router.builder()
-    result.unwrap(server.mount_bearer(mut routes, mut state, grant, 8192, 262144, server.handle,
-        server.protected_resource))
-    result.unwrap(server.serve(take listeners, clock, tasks, discard_diagnostics(), live_config(),
-        result.unwrap(std.router.build(take routes)), take state, take source, take registry, 4096,
+    let mut routes: std.router.Builder[
+        server.Endpoint[server.Bearer[(), store.Caller], store.Caller],
+    ] = std.router.builder()
+    result
+        .unwrap(server.mount_bearer(
+        mut routes,
+        mut state,
+        grant,
+        8192,
+        262144,
+        server.handle,
+        server.protected_resource,
+    ))
+    result
+        .unwrap(server.serve(
+        take listeners,
+        clock,
+        tasks,
+        discard_diagnostics(),
+        live_config(),
+        result.unwrap(std.router.build(take routes)),
+        take state,
+        take source,
+        take registry,
+        4096,
         fn() -> server.Bearer[(), store.Caller] {
-        server.Bearer(grant: jwtbind.share_public(grant), app: (), admit: seat)
-    }, server.bearer, Some(take stop)))
+            server.Bearer(grant: jwtbind.share_public(grant), app: (), admit: seat)
+        },
+        server.bearer,
+        Some(take stop),
+    ))
 }
 
 fn bearer_of(token: String) -> Option[String] {
@@ -132,8 +186,8 @@ fn tool_text(reply: WireReply) -> String {
         fail("tools/call omitted content")
     }
     let format: std.json.Format[List[Map[String, String]]] = result.unwrap(std.json.interop())
-    let items = result.unwrap(
-        std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(raw)), 4096))
+    let items = result
+        .unwrap(std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(raw)), 4096))
     if list.len(items) != 1 {
         fail("tools/call returned other than one content item")
     }
@@ -150,8 +204,12 @@ fn refused_with_challenge(reply: WireReply) -> bool {
 @test
 fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let (seed_clock, take hand) = provide.clock(0u64, BEFORE_E_MS)
-    let issuer = jwtbind.issuer_defaults(string.from(BEARER_ISS), string.from(BEARER_AUD), 9u8,
-        std.jwt.allow(Rs256))
+    let issuer = jwtbind.issuer_defaults(
+        string.from(BEARER_ISS),
+        string.from(BEARER_AUD),
+        9u8,
+        std.jwt.allow(Rs256),
+    )
     let verifier = match jwtbind.static_verifier(take issuer, JWKS, seed_clock) {
         Ok(take v) => take v,
         Error(_) => fail("the RS256 issuer was refused"),
@@ -160,15 +218,33 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let mut authority = string.from("127.0.0.1:")
     string.push_u64(mut authority, int.widen(address.port))
-    let mut peer = WirePeer(net: n, clock: c, address, authority: take authority, target: "/mcp",
-        authorization: bearer_of(T_ALICE), deadline: end)
-    let (take registry, owner) = result.unwrap(
-        sessions.start(tasks, c, provide.random(17), 2, 60000))
+    let mut peer = WirePeer(
+        net: n,
+        clock: c,
+        address,
+        authority: take authority,
+        target: "/mcp",
+        authorization: bearer_of(T_ALICE),
+        deadline: end,
+    )
+    let (
+        take registry,
+        owner,
+    ) = result.unwrap(sessions.start(tasks, c, provide.random(17), 2, 60000))
     let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
-    let live = LiveServer(listener: take listener, clock: c, tasks, registry: take registry,
-        stop: take stopping)
-    let running = task.spawn(tasks, bytes 16777216, (take live, jwtbind.public_grant(verifier)),
-        serve_bearer)
+    let live = LiveServer(
+        listener: take listener,
+        clock: c,
+        tasks,
+        registry: take registry,
+        stop: take stopping,
+    )
+    let running = task.spawn(
+        tasks,
+        bytes 16777216,
+        (take live, jwtbind.public_grant(verifier)),
+        serve_bearer,
+    )
     let version = Some("2025-06-18")
     // A valid token opens a session and its caller, issuer 9 and sub "alice", is seated.
     let session = Some(open_weather_session(peer, LEGACY_INITIALIZE, "2025-06-18"))
@@ -179,8 +255,10 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
         fail("alice's token did not seat alice")
     }
     assert(private_listed(wire_request(peer, "POST", LIST_TOOLS, version, session, false)))
-    assert(tool_text(wire_request(peer, "POST", PRIVATE_TOOL, version, session, false)) ==
-        "private:9:alice")
+    assert(
+        tool_text(wire_request(peer, "POST", PRIVATE_TOOL, version, session, false))
+            == "private:9:alice",
+    )
     // Each refused token, and none at all, gets 401 with the RFC 9728 challenge.
     for token in [T_EXPIRED, T_OTHER_AUD, T_OTHER_ISS, T_UNKNOWN_KID] {
         peer.authorization = bearer_of(token)
@@ -204,8 +282,8 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     if wire_request(peer, "POST", LEGACY_INITIALIZED, version, bob_session, false).status != 202 {
         fail("bob's session did not become ready")
     }
-    if tool_text(wire_request(peer, "POST", WHOAMI, version, bob_session, false)) !=
-        "whoami:9:bob" {
+    if tool_text(wire_request(peer, "POST", WHOAMI, version, bob_session, false))
+        != "whoami:9:bob" {
         fail("bob's token did not seat bob")
     }
     assert(!private_listed(wire_request(peer, "POST", LIST_TOOLS, version, bob_session, false)))
@@ -232,8 +310,8 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
         fail("the metadata omitted authorization_servers")
     }
     let format: std.json.Format[List[String]] = result.unwrap(std.json.interop())
-    let servers = result.unwrap(
-        std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(raw)), 4096))
+    let servers = result
+        .unwrap(std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(raw)), 4096))
     if list.len(servers) != 1 || servers[0] != BEARER_ISS {
         fail("the metadata authorization server is not the issuer")
     }

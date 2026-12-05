@@ -91,8 +91,10 @@ pub fn read_buffer_read_message(
 }
 
 // Writes a JSON-RPC message as newline-delimited UTF-8 to Stdout.
-pub fn write_stdout_message(out: Stdout, msg: types.JsonRpcMessage) -> Result[(),
-    StdioError] waits {
+pub fn write_stdout_message(
+    out: Stdout,
+    msg: types.JsonRpcMessage,
+) -> Result[(), StdioError] waits {
     let line = serialize_message(msg)
     match stdout.write(out, line) {
         Ok(()) => Ok(()),

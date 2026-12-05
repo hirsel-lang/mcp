@@ -108,13 +108,23 @@ fn trim_and_strip_star(s: String) -> String {
     let out_bytes = string.as_bytes(out)
     let olen = list.len(out_bytes)
     let mut lo: u64 = 0
-    while lo < olen && (out_bytes[lo] == b' ' || out_bytes[lo] == b'\t' || out_bytes[lo] == b'\r' ||
-        out_bytes[lo] == b'\n') {
+    while lo < olen
+        && (
+            out_bytes[lo] == b' '
+                || out_bytes[lo] == b'\t'
+                || out_bytes[lo] == b'\r'
+                || out_bytes[lo] == b'\n'
+        ) {
         lo += 1
     }
     let mut hi: u64 = olen
-    while hi > lo && (out_bytes[hi - 1] == b' ' || out_bytes[hi - 1] == b'\t' || out_bytes[hi -
-        1] == b'\r' || out_bytes[hi - 1] == b'\n') {
+    while hi > lo
+        && (
+            out_bytes[hi - 1] == b' '
+                || out_bytes[hi - 1] == b'\t'
+                || out_bytes[hi - 1] == b'\r'
+                || out_bytes[hi - 1] == b'\n'
+        ) {
         hi -= 1
     }
     string.from(string.slice(out, lo, hi))
@@ -219,14 +229,33 @@ fn hex_upper(nibble: u8) -> u8 {
 }
 
 fn is_uri_component_unreserved(b: u8) -> bool {
-    (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'-' ||
-        b == b'_' || b == b'.' || b == b'!' || b == b'~' || b == b'*' || b == b'\'' || b == b'(' ||
-        b == b')'
+    (b >= b'A' && b <= b'Z')
+        || (b >= b'a' && b <= b'z')
+        || (b >= b'0' && b <= b'9')
+        || b == b'-'
+        || b == b'_'
+        || b == b'.'
+        || b == b'!'
+        || b == b'~'
+        || b == b'*'
+        || b == b'\''
+        || b == b'('
+        || b == b')'
 }
 
 fn is_uri_unreserved(b: u8) -> bool {
-    is_uri_component_unreserved(b) || b == b';' || b == b',' || b == b'/' || b == b'?' || b ==
-        b':' || b == b'@' || b == b'&' || b == b'=' || b == b'+' || b == b'$' || b == b'#'
+    is_uri_component_unreserved(b)
+        || b == b';'
+        || b == b','
+        || b == b'/'
+        || b == b'?'
+        || b == b':'
+        || b == b'@'
+        || b == b'&'
+        || b == b'='
+        || b == b'+'
+        || b == b'$'
+        || b == b'#'
 }
 
 fn percent_encode(value: String, allow_reserved: bool) -> String {
@@ -269,11 +298,7 @@ fn expand_part(e: TemplateExpr, vars: Map[String, VariableValue]) -> String {
     }
 }
 
-fn expand_query_part(
-    e: TemplateExpr,
-    vars: Map[String, VariableValue],
-    prefix: String,
-) -> String {
+fn expand_query_part(e: TemplateExpr, vars: Map[String, VariableValue], prefix: String) -> String {
     let mut pairs: List[String] = list.new()
     for nm in e.names {
         if let Some(val) = map.get(vars, nm) {
@@ -389,10 +414,7 @@ pub fn expand(t: UriTemplate, vars: Map[String, VariableValue]) -> String {
                 }
                 if is_q && has_query_param && std.string.starts_with(expanded, "?") {
                     string.push(mut out, "&")
-                    string.push(
-                        mut out,
-                        string.slice(expanded, 1, string.byte_len(expanded)),
-                    )
+                    string.push(mut out, string.slice(expanded, 1, string.byte_len(expanded)))
                 } else {
                     string.push(mut out, expanded)
                 }

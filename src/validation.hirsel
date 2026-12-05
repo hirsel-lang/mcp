@@ -6,8 +6,12 @@ pub type ToolNameValidationResult: send {
 }
 
 fn is_valid_tool_name_byte(b: u8) -> bool {
-    (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'_' ||
-        b == b'-' || b == b'.'
+    (b >= b'A' && b <= b'Z')
+        || (b >= b'a' && b <= b'z')
+        || (b >= b'0' && b <= b'9')
+        || b == b'_'
+        || b == b'-'
+        || b == b'.'
 }
 
 fn is_valid_tool_name_char(c: char) -> bool {
@@ -104,13 +108,18 @@ fn trim_ascii_whitespace(s: String) -> String {
     let raw = string.as_bytes(s)
     let len = list.len(raw)
     let mut lo: u64 = 0
-    while lo < len && (raw[lo] == b' ' || raw[lo] == b'\t' || raw[lo] == b'\r' || raw[lo] ==
-        b'\n') {
+    while lo < len
+        && (raw[lo] == b' ' || raw[lo] == b'\t' || raw[lo] == b'\r' || raw[lo] == b'\n') {
         lo += 1
     }
     let mut hi: u64 = len
-    while hi > lo && (raw[hi - 1] == b' ' || raw[hi - 1] == b'\t' || raw[hi - 1] == b'\r' ||
-        raw[hi - 1] == b'\n') {
+    while hi > lo
+        && (
+            raw[hi - 1] == b' '
+                || raw[hi - 1] == b'\t'
+                || raw[hi - 1] == b'\r'
+                || raw[hi - 1] == b'\n'
+        ) {
         hi -= 1
     }
     string.from(string.slice(s, lo, hi))

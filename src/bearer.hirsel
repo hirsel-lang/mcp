@@ -61,21 +61,28 @@ fn protected(grant: jwtbind.PublicGrant) -> Result[Protected, BearerError] {
     string.push(mut metadata_path, suffix)
     let mut metadata_url = string.from(string.slice(identifier, 0u64, path_at))
     string.push(mut metadata_url, metadata_path)
-    Ok(Protected(identifier: take identifier, path: take path, metadata_path: take metadata_path,
-        metadata_url: take metadata_url))
+    Ok(Protected(
+        identifier: take identifier,
+        path: take path,
+        metadata_path: take metadata_path,
+        metadata_url: take metadata_url,
+    ))
 }
 
 /// The verifier of a bearer endpoint, passed to `connection` or `serve`. A token jwtbind binds
 /// becomes the caller: its issuer byte and subject are the principal that binds sessions, and
 /// `admit` builds the tool context from it. A missing token, one jwtbind refuses (expired, another
 /// `iss` or `aud`, an unknown `kid`, a bad signature) and an `admit` refusal all get the 401.
-pub fn bearer[App: send, Ctx: send](token: Option[String], site: Bearer[App, Ctx]) -> Option[
-    Admitted[Ctx]] waits {
+pub fn bearer[App: send, Ctx: send](
+    token: Option[String],
+    site: Bearer[App, Ctx],
+) -> Option[Admitted[Ctx]] waits {
     let Some(raw) = view token else {
         return None
     }
-    let Ok(binding) = jwtbind.verify_public(site.grant, std.http.copy_bytes(string.as_bytes(
-        raw))) else {
+    let Ok(
+        binding,
+    ) = jwtbind.verify_public(site.grant, std.http.copy_bytes(string.as_bytes(raw))) else {
         return None
     }
     let mut principal: Bytes = list.with_capacity(1u64 + list.len(binding.caller.subject))
@@ -92,17 +99,32 @@ pub fn bearer[App: send, Ctx: send](token: Option[String], site: Bearer[App, Ctx
 /// document at the well-known path RFC 9728 §3.1 derives from it. Sets the server's 401 challenge
 /// to `Bearer resource_metadata="<metadata URL>"`. `handler` delegates to `handle` and `metadata`
 /// to `protected_resource`, each with the connection's endpoint; use `bearer` as its verifier.
-pub fn mount_bearer[S: send](mut routes: std.router.Builder[S], mut state: Server,
-    grant: jwtbind.PublicGrant, body_max: u64, stream_bytes: u64, handler: fn(std.http.Request,
-    Region, mut std.http.Responder, S) -> Result[std.http.Outcome, std.http.HandlerError] waits,
-    metadata: fn(std.http.Request, Region, mut std.http.Responder, S) -> Result[std.http.Outcome,
-    std.http.HandlerError] waits) -> Result[(), BearerError] {
+pub fn mount_bearer[S: send](
+    mut routes: std.router.Builder[S],
+    mut state: Server,
+    grant: jwtbind.PublicGrant,
+    body_max: u64,
+    stream_bytes: u64,
+    handler: fn(
+        std.http.Request,
+        Region,
+        mut std.http.Responder,
+        S,
+    ) -> Result[std.http.Outcome, std.http.HandlerError] waits,
+    metadata: fn(
+        std.http.Request,
+        Region,
+        mut std.http.Responder,
+        S,
+    ) -> Result[std.http.Outcome, std.http.HandlerError] waits,
+) -> Result[(), BearerError] {
     let place = protected(grant)?
     if let Error(e) = mount(mut routes, place.path, body_max, stream_bytes, handler) {
         return Error(Route(e))
     }
-    if let Error(e) = std.router.add(mut routes, "GET", place.metadata_path,
-        std.router.raw(metadata)) {
+    if let Error(
+        e,
+    ) = std.router.add(mut routes, "GET", place.metadata_path, std.router.raw(metadata)) {
         return Error(Route(e))
     }
     let mut challenge = string.from("Bearer resource_metadata=\"")
@@ -114,9 +136,12 @@ pub fn mount_bearer[S: send](mut routes: std.router.Builder[S], mut state: Serve
 
 /// The RFC 9728 protected resource metadata of a bearer endpoint: its `resource` identifier and
 /// the issuer as its only authorization server.
-pub fn protected_resource[App: send, Ctx: send](req: std.http.Request, scratch: Region,
-    mut responder: std.http.Responder, site: Endpoint[Bearer[App, Ctx], Ctx]) -> Result[
-    std.http.Outcome, std.http.HandlerError] {
+pub fn protected_resource[App: send, Ctx: send](
+    req: std.http.Request,
+    scratch: Region,
+    mut responder: std.http.Responder,
+    site: Endpoint[Bearer[App, Ctx], Ctx],
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let Ok(place) = protected(site.app.grant) else {
         return std.http.empty_reply(500, false)
     }

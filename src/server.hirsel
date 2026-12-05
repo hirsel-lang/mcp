@@ -2,23 +2,33 @@
 // Mirrors @modelcontextprotocol/server Server and McpServer.
 // A tool handler receives its arguments and the request-scoped context of the tools/call that
 // invoked it (see RequestContext).
-pub type ToolHandler = own[send] fn(Map[String, json_value.JsonValue], mut RequestContext) ->
-    Result[types.CallToolResult, errors.ProtocolError] waits
+pub type ToolHandler = own[send] fn(
+    Map[String, json_value.JsonValue],
+    mut RequestContext,
+) -> Result[types.CallToolResult, errors.ProtocolError] waits
 
-pub type ResourceHandler = own[send] fn(String) -> Result[types.ReadResourceResult,
-    errors.ProtocolError]
+pub type ResourceHandler = own[send] fn(
+    String,
+) -> Result[types.ReadResourceResult, errors.ProtocolError]
 
-pub type ResourceTemplateHandler = own[send] fn(String, Map[String, uri_template.VariableValue]) ->
-    Result[types.ReadResourceResult, errors.ProtocolError]
+pub type ResourceTemplateHandler = own[send] fn(
+    String,
+    Map[String, uri_template.VariableValue],
+) -> Result[types.ReadResourceResult, errors.ProtocolError]
 
-pub type PromptHandler = own[send] fn(Map[String, String]) -> Result[types.GetPromptResult,
-    errors.ProtocolError]
+pub type PromptHandler = own[send] fn(
+    Map[String, String],
+) -> Result[types.GetPromptResult, errors.ProtocolError]
 
-pub type CompletionHandler = own[send] fn(String, String, Option[Map[String, String]]) -> Result[
-    types.CompleteResult, errors.ProtocolError]
+pub type CompletionHandler = own[send] fn(
+    String,
+    String,
+    Option[Map[String, String]],
+) -> Result[types.CompleteResult, errors.ProtocolError]
 
-pub type CustomRequestHandler = own[send] fn(Option[Map[String, json_value.JsonValue]]) -> Result[
-    Map[String, json_value.JsonValue], errors.ProtocolError]
+pub type CustomRequestHandler = own[send] fn(
+    Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError]
 
 pub type CustomNotificationHandler = own[send] fn(Option[Map[String, json_value.JsonValue]])
 
@@ -158,11 +168,7 @@ pub fn enable_logging(mut srv: McpServer) {
     srv.capabilities.logging = true
 }
 
-pub fn set_request_handler(
-    mut srv: McpServer,
-    method: String,
-    take handler: CustomRequestHandler,
-) {
+pub fn set_request_handler(mut srv: McpServer, method: String, take handler: CustomRequestHandler) {
     map.insert(mut srv.custom_requests, string.from(method), take handler)
 }
 
@@ -187,8 +193,12 @@ fn ensure_resources_capability(mut srv: McpServer) {
     match srv.capabilities.resources {
         Some(_) => {},
         None => {
-            srv.capabilities.resources = Some(
-                types.ResourcesCapability(subscribe: Some(true), list_changed: Some(true)))
+            srv
+                .capabilities
+                .resources = Some(types.ResourcesCapability(
+                subscribe: Some(true),
+                list_changed: Some(true),
+            ))
         },
     }
 }
@@ -239,9 +249,13 @@ pub fn register_tool(
 }
 
 pub fn set_tool_enabled(mut srv: McpServer, name: String, enabled: bool) -> bool {
-    match map.update(mut srv.tools, name, fn(mut entry: RegisteredTool) {
-        entry.enabled = enabled
-    }) {
+    match map.update(
+        mut srv.tools,
+        name,
+        fn(mut entry: RegisteredTool) {
+            entry.enabled = enabled
+        },
+    ) {
         Some(_) => true,
         None => false,
     }
@@ -283,9 +297,13 @@ pub fn register_resource(
 }
 
 pub fn set_resource_enabled(mut srv: McpServer, uri: String, enabled: bool) -> bool {
-    match map.update(mut srv.resources, uri, fn(mut entry: RegisteredResource) {
-        entry.enabled = enabled
-    }) {
+    match map.update(
+        mut srv.resources,
+        uri,
+        fn(mut entry: RegisteredResource) {
+            entry.enabled = enabled
+        },
+    ) {
         Some(_) => true,
         None => false,
     }
@@ -333,9 +351,13 @@ pub fn register_resource_template(
 }
 
 pub fn set_resource_template_enabled(mut srv: McpServer, name: String, enabled: bool) -> bool {
-    match map.update(mut srv.templates, name, fn(mut entry: RegisteredResourceTemplate) {
-        entry.enabled = enabled
-    }) {
+    match map.update(
+        mut srv.templates,
+        name,
+        fn(mut entry: RegisteredResourceTemplate) {
+            entry.enabled = enabled
+        },
+    ) {
         Some(_) => true,
         None => false,
     }
@@ -377,9 +399,13 @@ pub fn register_prompt(
 }
 
 pub fn set_prompt_enabled(mut srv: McpServer, name: String, enabled: bool) -> bool {
-    match map.update(mut srv.prompts, name, fn(mut entry: RegisteredPrompt) {
-        entry.enabled = enabled
-    }) {
+    match map.update(
+        mut srv.prompts,
+        name,
+        fn(mut entry: RegisteredPrompt) {
+            entry.enabled = enabled
+        },
+    ) {
         Some(_) => true,
         None => false,
     }
@@ -487,8 +513,9 @@ pub fn cancelled_notification(params: types.CancelledNotificationParams) -> type
 // ============================================================================
 // Pagination Helper
 // ============================================================================
-fn parse_cursor(params: Option[Map[String, json_value.JsonValue]]) -> Result[u64,
-    errors.ProtocolError] {
+fn parse_cursor(
+    params: Option[Map[String, json_value.JsonValue]],
+) -> Result[u64, errors.ProtocolError] {
     let Some(p) = view params else {
         return Ok(0)
     }
@@ -548,8 +575,10 @@ fn handle_initialize(
         Ok(take ip) => take ip,
         Error(_) => return Error(errors.protocol_error(InvalidParams, "Invalid initialize params")),
     }
-    let negotiated = constants.negotiate_legacy_version(srv.supported_protocol_versions,
-        init_params.protocol_version)
+    let negotiated = constants.negotiate_legacy_version(
+        srv.supported_protocol_versions,
+        init_params.protocol_version,
+    )
     srv.negotiated_protocol_version = Some(string.from(negotiated))
     srv.client_info = Some(types.clone_implementation(init_params.client_info))
     srv.client_capabilities = Some(types.clone_client_capabilities(init_params.capabilities))
@@ -609,7 +638,8 @@ fn handle_list_tools(
         list.push(mut page, types.clone_tool(enabled_tools[i]))
         i += 1
     }
-    Ok(types.list_tools_result_to_json(types.ListToolsResult(
+    Ok(types
+        .list_tools_result_to_json(types.ListToolsResult(
         tools: take page,
         next_cursor: take next_cursor,
     )))
@@ -648,10 +678,7 @@ fn handle_call_tool(
         None => map.new(),
     }
     if let Some(max_elems) = srv.max_tool_input_elements {
-        let count = json_value.count_elements_bounded(
-            Object(clone(args)),
-            max_elems,
-        )
+        let count = json_value.count_elements_bounded(Object(clone(args)), max_elems)
         if count > max_elems {
             return Error(errors.protocol_error(
                 InvalidParams,
@@ -706,7 +733,8 @@ fn handle_list_resources(
         list.push(mut page, types.clone_resource(enabled_res[i]))
         i += 1
     }
-    Ok(types.list_resources_result_to_json(types.ListResourcesResult(
+    Ok(types
+        .list_resources_result_to_json(types.ListResourcesResult(
         resources: take page,
         next_cursor: take next_cursor,
     )))
@@ -735,7 +763,8 @@ fn handle_list_resource_templates(
         list.push(mut page, types.clone_resource_template(enabled_tpls[i]))
         i += 1
     }
-    Ok(types.list_resource_templates_result_to_json(types.ListResourceTemplatesResult(
+    Ok(types
+        .list_resource_templates_result_to_json(types.ListResourceTemplatesResult(
         resource_templates: take page,
         next_cursor: take next_cursor,
     )))
@@ -832,15 +861,19 @@ fn handle_list_prompts(
             }
         }
     }
-    let (start, end, take next_cursor) = page_bounds(list.len(enabled_prompts), offset,
-        srv.page_size)
+    let (
+        start,
+        end,
+        take next_cursor,
+    ) = page_bounds(list.len(enabled_prompts), offset, srv.page_size)
     let mut page: List[types.Prompt] = list.with_capacity(end - start)
     let mut i = start
     while i < end {
         list.push(mut page, types.clone_prompt(enabled_prompts[i]))
         i += 1
     }
-    Ok(types.list_prompts_result_to_json(types.ListPromptsResult(
+    Ok(types
+        .list_prompts_result_to_json(types.ListPromptsResult(
         prompts: take page,
         next_cursor: take next_cursor,
     )))
@@ -874,8 +907,10 @@ fn handle_get_prompt(
     let mut args: Map[String, String] = map.new()
     if let Some(av) = map.get(p, "arguments") {
         let Some(ao) = json_value.as_object(av) else {
-            return Error(
-                errors.protocol_error(InvalidParams, "prompts/get arguments must be object"))
+            return Error(errors.protocol_error(
+                InvalidParams,
+                "prompts/get arguments must be object",
+            ))
         }
         for (k, v) in ao {
             let Some(vs) = json_value.as_str(v) else {
@@ -929,7 +964,8 @@ fn handle_complete(
                 string.push(mut msg, " not found")
                 return Error(errors.protocol_error(InvalidParams, msg))
             }
-            Ok(types.complete_result_to_json(types.CompleteResult(
+            Ok(types
+                .complete_result_to_json(types.CompleteResult(
                 values: list.new(),
                 total: Some(0),
                 has_more: Some(false),
@@ -940,7 +976,8 @@ fn handle_complete(
                 let res = (handler)(cp.argument_name, cp.argument_value, cp.context_arguments)?
                 return Ok(types.complete_result_to_json(res))
             }
-            Ok(types.complete_result_to_json(types.CompleteResult(
+            Ok(types
+                .complete_result_to_json(types.CompleteResult(
                 values: list.new(),
                 total: Some(0),
                 has_more: Some(false),
@@ -1029,8 +1066,10 @@ fn dispatch_notification(mut srv: McpServer, notif: types.JsonRpcNotification) {
     } else if notif.method == "notifications/cancelled" {
         if let Some(p) = view notif.params {
             if let Ok(take cp) = types.cancelled_params_from_json(p) {
-                let types.CancelledNotificationParams(request_id: take opt_rid,
-                    reason: take opt_reason) = take cp
+                let types.CancelledNotificationParams(
+                    request_id: take opt_rid,
+                    reason: take opt_reason,
+                ) = take cp
                 if let Some(take rid) = take opt_rid {
                     map.insert(mut srv.cancelled_requests, take rid, take opt_reason)
                 }
@@ -1194,11 +1233,14 @@ pub fn log(
         Some(l) => Some(string.from(l)),
         None => None,
     }
-    send_notification(mut ctx, logging_message_notification(types.LoggingMessageParams(
-        level: level,
-        logger: take logger_name,
-        data: take data,
-    )))
+    send_notification(
+        mut ctx,
+        logging_message_notification(types.LoggingMessageParams(
+            level: level,
+            logger: take logger_name,
+            data: take data,
+        )),
+    )
 }
 
 // Sends notifications/progress for the request's progressToken. Without a token the client did
@@ -1217,12 +1259,15 @@ pub fn report_progress(
         Some(m) => Some(string.from(m)),
         None => None,
     }
-    send_notification(mut ctx, progress_notification(types.ProgressNotificationParams(
-        progress_token: take token,
-        progress: value,
-        total: total,
-        message: take note,
-    )))
+    send_notification(
+        mut ctx,
+        progress_notification(types.ProgressNotificationParams(
+            progress_token: take token,
+            progress: value,
+            total: total,
+            message: take note,
+        )),
+    )
 }
 
 // Sends a request to the client and waits for its result. Other messages read meanwhile are
@@ -1234,11 +1279,14 @@ pub fn send_request(
 ) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] waits {
     let id = ctx.next_id
     ctx.next_id = id + 1
-    link_send(mut ctx.link, Request(types.JsonRpcRequest(
-        id: IntId(id),
-        method: string.from(method),
-        params: Some(take params),
-    )))?
+    link_send(
+        mut ctx.link,
+        Request(types.JsonRpcRequest(
+            id: IntId(id),
+            method: string.from(method),
+            params: Some(take params),
+        )),
+    )?
     loop {
         let Some(take msg) = link_receive(mut ctx.link)? else {
             return Error(errors.protocol_error(InternalError, "Client link closed"))
@@ -1254,8 +1302,11 @@ pub fn send_request(
             ErrorResponse(take e) => {
                 if e.id == Some(IntId(id)) {
                     let types.JsonRpcErrorResponse(error: take obj, ..) = take e
-                    let types.JsonRpcErrorObject(code: code, message: take m, data: take d) =
-                        take obj
+                    let types.JsonRpcErrorObject(
+                        code: code,
+                        message: take m,
+                        data: take d,
+                    ) = take obj
                     return Error(errors.from_wire_error(code, m, take d))
                 }
                 list.push(mut ctx.deferred, ErrorResponse(take e))
@@ -1288,8 +1339,11 @@ pub fn create_message(
     if !supported {
         return Error(missing_capability("sampling", "Client does not support sampling"))
     }
-    let res = send_request(mut ctx, "sampling/createMessage",
-        types.create_message_params_to_json(params))?
+    let res = send_request(
+        mut ctx,
+        "sampling/createMessage",
+        types.create_message_params_to_json(params),
+    )?
     match types.create_message_result_from_json(res) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(errors.protocol_error(InvalidParams, "Invalid sampling result")),
@@ -1352,8 +1406,10 @@ fn progress_token_of(params: Map[String, json_value.JsonValue]) -> Option[types.
 }
 
 // Sends one message to the client over a link.
-pub fn link_send(mut link: Link, take msg: types.JsonRpcMessage) -> Result[(),
-    errors.ProtocolError] waits {
+pub fn link_send(
+    mut link: Link,
+    take msg: types.JsonRpcMessage,
+) -> Result[(), errors.ProtocolError] waits {
     let sent = match link {
         // With no client link, notifications are dropped (as the TS SDK does in JSON-response
         // mode) and requests fail.
@@ -1378,8 +1434,9 @@ pub fn link_send(mut link: Link, take msg: types.JsonRpcMessage) -> Result[(),
 
 // Reads the next message from the client; None once the link closes. Undecodable stdio lines
 // are answered with an InvalidRequest error and skipped.
-fn link_receive(mut link: Link) -> Result[Option[types.JsonRpcMessage],
-    errors.ProtocolError] waits {
+fn link_receive(
+    mut link: Link,
+) -> Result[Option[types.JsonRpcMessage], errors.ProtocolError] waits {
     match link {
         Detached => Error(errors.protocol_error(InternalError, "Request has no client link")),
         Channel(ch) => match transport.receive(ch) {

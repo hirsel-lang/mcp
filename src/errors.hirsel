@@ -103,10 +103,7 @@ pub fn resource_not_found_message(uri: String, message: String) -> ProtocolError
     )
 }
 
-pub fn unsupported_protocol_version(
-    requested: String,
-    supported: List[String],
-) -> ProtocolError {
+pub fn unsupported_protocol_version(requested: String, supported: List[String]) -> ProtocolError {
     let mut msg = string.from("Unsupported protocol version: ")
     string.push(mut msg, requested)
     let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(supported))
@@ -132,11 +129,7 @@ pub fn missing_required_client_capability(
     message: String,
 ) -> ProtocolError {
     let mut data_obj: Map[String, json_value.JsonValue] = map.new()
-    json_value.obj_set(
-        mut data_obj,
-        "requiredCapabilities",
-        clone(required_capabilities),
-    )
+    json_value.obj_set(mut data_obj, "requiredCapabilities", clone(required_capabilities))
     ProtocolError(
         code: constants.MISSING_REQUIRED_CLIENT_CAPABILITY,
         message: string.from(message),
@@ -152,11 +145,7 @@ pub fn url_elicitation_required(
     message: String,
 ) -> ProtocolError {
     let mut data_obj: Map[String, json_value.JsonValue] = map.new()
-    json_value.obj_set(
-        mut data_obj,
-        "elicitations",
-        Array(clone(elicitations)),
-    )
+    json_value.obj_set(mut data_obj, "elicitations", Array(clone(elicitations)))
     ProtocolError(
         code: constants.URL_ELICITATION_REQUIRED,
         message: string.from(message),
@@ -172,18 +161,10 @@ pub fn from_wire_error(
     take data: Option[json_value.JsonValue],
 ) -> ProtocolError {
     let detail = classify_error_detail(code, data)
-    ProtocolError(
-        code: code,
-        message: string.from(message),
-        data: take data,
-        detail: take detail,
-    )
+    ProtocolError(code: code, message: string.from(message), data: take data, detail: take detail)
 }
 
-fn classify_error_detail(
-    code: i64,
-    data: Option[json_value.JsonValue],
-) -> ProtocolErrorDetail {
+fn classify_error_detail(code: i64, data: Option[json_value.JsonValue]) -> ProtocolErrorDetail {
     let Some(data_val) = view data else {
         return Generic
     }
@@ -193,9 +174,7 @@ fn classify_error_detail(
     if code == constants.URL_ELICITATION_REQUIRED {
         if let Some(elicits_val) = map.get(obj, "elicitations") {
             if let Some(elicits) = json_value.as_array(elicits_val) {
-                return UrlElicitationRequiredDetail(
-                    elicitations: clone(elicits),
-                )
+                return UrlElicitationRequiredDetail(elicitations: clone(elicits))
             }
         }
     }

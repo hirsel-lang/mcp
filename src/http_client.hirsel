@@ -45,8 +45,14 @@ pub opaque type Session: send {
 }
 
 fn per_request(identity: rpc.Identity) -> Session {
-    Session(identity: rpc.Identity(name: string.from(identity.name),
-        version: string.from(identity.version)), version: string.from(rpc.REVISION), id: None)
+    Session(
+        identity: rpc.Identity(
+            name: string.from(identity.name),
+            version: string.from(identity.version),
+        ),
+        version: string.from(rpc.REVISION),
+        id: None,
+    )
 }
 
 pub fn protocol_version(session: Session) -> View[String] in session {
@@ -84,17 +90,41 @@ pub type Notice: send {
 }
 
 fn header(name: String, value: String) -> std.http_client.Header {
-    std.http_client.Header(name: string.from(name),
-        value: Public(string.into_bytes(string.from(value))))
+    std.http_client.Header(
+        name: string.from(name),
+        value: Public(string.into_bytes(string.from(value))),
+    )
 }
 
-fn open(n: Net, clock: Clock, target: Endpoint, request: std.http_client.Request, deadline: u64) ->
-    Result[std.http_client.Connection, Error] waits {
+fn open(
+    n: Net,
+    clock: Clock,
+    target: Endpoint,
+    request: std.http_client.Request,
+    deadline: u64,
+) -> Result[std.http_client.Connection, Error] waits {
     let connection = match target.security {
-        Plain => std.http_client.dial(n, target.address, target.authority, clock, request,
-            deadline),
-        Https(hostname, trust) => std.http_client.https(n, target.address, target.authority,
-            hostname, trust, clock, request, deadline),
+        Plain => std.http_client.dial(
+            n,
+            target.address,
+            target.authority,
+            clock,
+            request,
+            deadline,
+        ),
+        Https(
+            hostname,
+            trust,
+        ) => std.http_client.https(
+            n,
+            target.address,
+            target.authority,
+            hostname,
+            trust,
+            clock,
+            request,
+            deadline,
+        ),
     }
     match take connection {
         Ok(take ready) => Ok(take ready),
@@ -117,8 +147,10 @@ fn response_media(head: std.http_client.ResponseHead, expected: String) -> bool 
     false
 }
 
-fn read_fragment(mut connection: std.http_client.Connection, mut input: Bytes) -> Result[u64,
-    Error] waits {
+fn read_fragment(
+    mut connection: std.http_client.Connection,
+    mut input: Bytes,
+) -> Result[u64, Error] waits {
     match std.http_client.read(mut connection, mut input) {
         Ok(n) => Ok(n),
         Error(e) => Error(Transport(e)),
@@ -137,8 +169,12 @@ fn response_message(raw: Bytes) -> Result[rpc.Incoming, Error] {
 
 // A per-request (rpc.REVISION) result carries resultType "complete"; an
 // initialize-session result is any JSON object.
-fn finish(take message: rpc.Incoming, id: rpc.Id, status: u16, stateless_result: bool) -> Result[
-    String, Error] {
+fn finish(
+    take message: rpc.Incoming,
+    id: rpc.Id,
+    status: u16,
+    stateless_result: bool,
+) -> Result[String, Error] {
     match take message {
         Reply(reply_id, take data) => {
             if status != 200 || !rpc.same_id(reply_id, id) {
@@ -168,8 +204,13 @@ fn finish(take message: rpc.Incoming, id: rpc.Id, status: u16, stateless_result:
     }
 }
 
-fn read_events(mut connection: std.http_client.Connection, id: rpc.Id, stateless_result: bool,
-    event_max: u64, on_notice: scoped fn(Notice) -> bool) -> Result[String, Error] waits {
+fn read_events(
+    mut connection: std.http_client.Connection,
+    id: rpc.Id,
+    stateless_result: bool,
+    event_max: u64,
+    on_notice: scoped fn(Notice) -> bool,
+) -> Result[String, Error] waits {
     let mut decoder = std.sse.decoder(event_max)
     let mut chunk: Bytes = list.with_capacity(8192)
     let mut terminal: Option[String] = None
@@ -179,31 +220,34 @@ fn read_events(mut connection: std.http_client.Connection, id: rpc.Id, stateless
             std.sse.finish(mut decoder)
             return Error(Disconnected)
         }
-        let fed = std.sse.feed(mut decoder, chunk, fn(name: Bytes, data: Bytes, event_id: Bytes) ->
-            std.sse.FeedControl[Error] {
-            // 2025-11-25 servers prime a stream with an event ID and empty data.
-            if name != b"message" || list.len(data) == 0 {
-                return Continue
-            }
-            match response_message(data) {
-                Ok(Notification(take method, take params_fields)) => {
-                    let notice = Notice(method: take method, params: take params_fields)
-                    if on_notice(notice) {
-                        Continue
-                    } else {
-                        Fail(Cancelled)
-                    }
-                },
-                Ok(take message) => match finish(take message, id, 200, stateless_result) {
-                    Ok(take answer) => {
-                        terminal = Some(take answer)
-                        Stop
+        let fed = std.sse.feed(
+            mut decoder,
+            chunk,
+            fn(name: Bytes, data: Bytes, event_id: Bytes) -> std.sse.FeedControl[Error] {
+                // 2025-11-25 servers prime a stream with an event ID and empty data.
+                if name != b"message" || list.len(data) == 0 {
+                    return Continue
+                }
+                match response_message(data) {
+                    Ok(Notification(take method, take params_fields)) => {
+                        let notice = Notice(method: take method, params: take params_fields)
+                        if on_notice(notice) {
+                            Continue
+                        } else {
+                            Fail(Cancelled)
+                        }
+                    },
+                    Ok(take message) => match finish(take message, id, 200, stateless_result) {
+                        Ok(take answer) => {
+                            terminal = Some(take answer)
+                            Stop
+                        },
+                        Error(take issue) => Fail(take issue),
                     },
                     Error(take issue) => Fail(take issue),
-                },
-                Error(take issue) => Fail(take issue),
-            }
-        })
+                }
+            },
+        )
         match take fed {
             Ok(Stopped(_)) => return Ok(option.unwrap(take terminal)),
             Ok(Consumed(_)) => list.clear(mut chunk),
@@ -234,10 +278,22 @@ fn shared(bearer: Option[Secret]) -> Option[Secret] {
 // accepts with 202. `opening` marks the initialize request, which carries no
 // version header. Per-request metadata, Mcp-Method, Mcp-Name and Mcp-Param-*
 // belong to rpc.REVISION only.
-fn post(n: Net, clock: Clock, peer: Endpoint, session: Session, take bearer: Option[Secret],
-    take id: Option[rpc.Id], method: String, take params_fields: rpc.Fields, mirrored: List[(String,
-    String)], opening: bool, body_max: u64, event_max: u64, deadline: u64, on_notice: scoped fn(
-    Notice) -> bool) -> Result[Reply, Error] waits {
+fn post(
+    n: Net,
+    clock: Clock,
+    peer: Endpoint,
+    session: Session,
+    take bearer: Option[Secret],
+    take id: Option[rpc.Id],
+    method: String,
+    take params_fields: rpc.Fields,
+    mirrored: List[(String, String)],
+    opening: bool,
+    body_max: u64,
+    event_max: u64,
+    deadline: u64,
+    on_notice: scoped fn(Notice) -> bool,
+) -> Result[Reply, Error] waits {
     let stateless_mode = session.version == rpc.REVISION
     let mut params = take params_fields
     if stateless_mode {
@@ -280,8 +336,13 @@ fn post(n: Net, clock: Clock, peer: Endpoint, session: Session, take bearer: Opt
         list.push(mut headers, header("Mcp-Session-Id", sid))
     }
     if let Some(take token) = take bearer {
-        list.push(mut headers, std.http_client.Header(name: string.from("Authorization"),
-            value: Protected(b"Bearer ", take token)))
+        list.push(
+            mut headers,
+            std.http_client.Header(
+                name: string.from("Authorization"),
+                value: Protected(b"Bearer ", take token),
+            ),
+        )
     }
     for (_, raw) in params {
         if let Error(_) = std.json.size(raw) {
@@ -291,9 +352,13 @@ fn post(n: Net, clock: Clock, peer: Endpoint, session: Session, take bearer: Opt
     let body = match id {
         Some(call_id) => {
             let mut encoded_id = string.new()
-            std.json.write(mut encoded_id, false, fn(w, mut w_out) {
-                rpc.write_id(w, mut w_out, call_id)
-            })
+            std.json.write(
+                mut encoded_id,
+                false,
+                fn(w, mut w_out) {
+                    rpc.write_id(w, mut w_out, call_id)
+                },
+            )
             let Some(take copied) = rpc.id_value(encoded_id) else {
                 return Error(InvalidRequest)
             }
@@ -301,8 +366,12 @@ fn post(n: Net, clock: Clock, peer: Endpoint, session: Session, take bearer: Opt
         },
         None => rpc.encode_call(None, method, params),
     }
-    let request = std.http_client.Request(method: string.from("POST"),
-        target: string.from(peer.target), headers: take headers, body: Fixed(string.byte_len(body)))
+    let request = std.http_client.Request(
+        method: string.from("POST"),
+        target: string.from(peer.target),
+        headers: take headers,
+        body: Fixed(string.byte_len(body)),
+    )
     let mut connection = open(n, clock, peer, request, deadline)?
     if let Error(e) = std.http_client.write(mut connection, string.as_bytes(body)) {
         return Error(Transport(e))
@@ -312,8 +381,12 @@ fn post(n: Net, clock: Clock, peer: Endpoint, session: Session, take bearer: Opt
     }
     let (status, events, json, fields) = {
         let head = std.http_client.head(connection)
-        (std.http_client.status(head), response_media(head, "text/event-stream"), response_media(
-            head, "application/json"), response_headers(head))
+        (
+            std.http_client.status(head),
+            response_media(head, "text/event-stream"),
+            response_media(head, "application/json"),
+            response_headers(head),
+        )
     }
     let expired = match session.id {
         Some(_) => status == 404,
@@ -411,18 +484,45 @@ fn session_header(reply: Reply) -> Result[Option[String], Error] {
     }
 }
 
-fn initialize(n: Net, clock: Clock, peer: Endpoint, bearer: Option[Secret], identity: rpc.Identity,
-    requested: String, body_max: u64, event_max: u64, deadline: u64) -> Result[Session,
-    Error] waits {
-    let opening = Session(identity: rpc.Identity(name: string.from(identity.name),
-        version: string.from(identity.version)), version: string.from(requested), id: None)
+fn initialize(
+    n: Net,
+    clock: Clock,
+    peer: Endpoint,
+    bearer: Option[Secret],
+    identity: rpc.Identity,
+    requested: String,
+    body_max: u64,
+    event_max: u64,
+    deadline: u64,
+) -> Result[Session, Error] waits {
+    let opening = Session(
+        identity: rpc.Identity(
+            name: string.from(identity.name),
+            version: string.from(identity.version),
+        ),
+        version: string.from(requested),
+        id: None,
+    )
     let mut params: rpc.Fields = map.new()
     rpc.put(mut params, "protocolVersion", rpc.typed_json(requested))
     rpc.put(mut params, "capabilities", string.from("{}"))
     rpc.put(mut params, "clientInfo", rpc.typed_json(identity))
-    let reply = post(n, clock, peer, opening, shared(bearer),
-        Some(TextId(string.from("initialize"))), "initialize", take params, list.new(), true,
-        body_max, event_max, deadline, ignore)?
+    let reply = post(
+        n,
+        clock,
+        peer,
+        opening,
+        shared(bearer),
+        Some(TextId(string.from("initialize"))),
+        "initialize",
+        take params,
+        list.new(),
+        true,
+        body_max,
+        event_max,
+        deadline,
+        ignore,
+    )?
     let Ok(fields) = rpc.object(reply.body) else {
         return Error(InvalidMessage)
     }
@@ -433,10 +533,30 @@ fn initialize(n: Net, clock: Clock, peer: Endpoint, bearer: Option[Secret], iden
         return Error(Unsupported(take chosen))
     }
     let sid = session_header(reply)?
-    let session = Session(identity: rpc.Identity(name: string.from(identity.name),
-        version: string.from(identity.version)), version: take chosen, id: take sid)
-    let _ = post(n, clock, peer, session, shared(bearer), None, "notifications/initialized",
-        map.new(), list.new(), false, body_max, event_max, deadline, ignore)?
+    let session = Session(
+        identity: rpc.Identity(
+            name: string.from(identity.name),
+            version: string.from(identity.version),
+        ),
+        version: take chosen,
+        id: take sid,
+    )
+    let _ = post(
+        n,
+        clock,
+        peer,
+        session,
+        shared(bearer),
+        None,
+        "notifications/initialized",
+        map.new(),
+        list.new(),
+        false,
+        body_max,
+        event_max,
+        deadline,
+        ignore,
+    )?
     Ok(take session)
 }
 
@@ -446,11 +566,32 @@ fn initialize(n: Net, clock: Clock, peer: Endpoint, bearer: Option[Secret], iden
 /// JSON-RPC error, or a 400, 404 or 405 without one, falls back to
 /// `initialize` at the newest session version. The server may answer with
 /// an older one, and the client then sends `notifications/initialized`.
-pub fn connect(n: Net, clock: Clock, peer: Endpoint, bearer: Option[Secret], identity: rpc.Identity,
-    body_max: u64, event_max: u64, deadline: u64) -> Result[Session, Error] waits {
-    let probe = post(n, clock, peer, per_request(identity), shared(bearer),
-        Some(TextId(string.from("discover"))), "server/discover", map.new(), list.new(), false,
-        body_max, event_max, deadline, ignore)
+pub fn connect(
+    n: Net,
+    clock: Clock,
+    peer: Endpoint,
+    bearer: Option[Secret],
+    identity: rpc.Identity,
+    body_max: u64,
+    event_max: u64,
+    deadline: u64,
+) -> Result[Session, Error] waits {
+    let probe = post(
+        n,
+        clock,
+        peer,
+        per_request(identity),
+        shared(bearer),
+        Some(TextId(string.from("discover"))),
+        "server/discover",
+        map.new(),
+        list.new(),
+        false,
+        body_max,
+        event_max,
+        deadline,
+        ignore,
+    )
     let mut requested = match take probe {
         Ok(_) => return Ok(per_request(identity)),
         Error(Remote(take fault)) => {
@@ -464,10 +605,12 @@ pub fn connect(n: Net, clock: Clock, peer: Endpoint, bearer: Option[Secret], ide
                     },
                     None => {
                         let rpc.Fault(data: take listed, ..) = take fault
-                        return Error(Unsupported(match take listed {
-                            Some(take raw) => take raw,
-                            None => string.new(),
-                        }))
+                        return Error(Unsupported(
+                            match take listed {
+                                Some(take raw) => take raw,
+                                None => string.new(),
+                            },
+                        ))
                     },
                 }
             } else if fault.code == -32020 || fault.code == -32021 {
@@ -486,8 +629,17 @@ pub fn connect(n: Net, clock: Clock, peer: Endpoint, bearer: Option[Secret], ide
     }
     let mut retried = false
     loop {
-        match initialize(n, clock, peer, bearer, identity, requested, body_max, event_max,
-            deadline) {
+        match initialize(
+            n,
+            clock,
+            peer,
+            bearer,
+            identity,
+            requested,
+            body_max,
+            event_max,
+            deadline,
+        ) {
             Ok(take session) => return Ok(take session),
             Error(Remote(take fault)) => {
                 if !retried {
@@ -507,19 +659,55 @@ pub fn connect(n: Net, clock: Clock, peer: Endpoint, bearer: Option[Secret], ide
 }
 
 /// Sends a request in `session`. Returning false from on_notice closes its stream.
-pub fn call(n: Net, clock: Clock, peer: Endpoint, session: Session, take bearer: Option[Secret],
-    take id: rpc.Id, method: String, take params_fields: rpc.Fields, body_max: u64, event_max: u64,
-    deadline: u64, on_notice: scoped fn(Notice) -> bool) -> Result[Reply, Error] waits {
-    post(n, clock, peer, session, take bearer, Some(take id), method, take params_fields,
-        list.new(), false, body_max, event_max, deadline, on_notice)
+pub fn call(
+    n: Net,
+    clock: Clock,
+    peer: Endpoint,
+    session: Session,
+    take bearer: Option[Secret],
+    take id: rpc.Id,
+    method: String,
+    take params_fields: rpc.Fields,
+    body_max: u64,
+    event_max: u64,
+    deadline: u64,
+    on_notice: scoped fn(Notice) -> bool,
+) -> Result[Reply, Error] waits {
+    post(
+        n,
+        clock,
+        peer,
+        session,
+        take bearer,
+        Some(take id),
+        method,
+        take params_fields,
+        list.new(),
+        false,
+        body_max,
+        event_max,
+        deadline,
+        on_notice,
+    )
 }
 
 /// Calls a listed tool. At `rpc.REVISION` its annotated arguments also go
 /// into `Mcp-Param-*` headers.
-pub fn call_tool(n: Net, clock: Clock, peer: Endpoint, session: Session, take bearer: Option[
-    Secret], take id: rpc.Id, tool: metadata.ToolDefinition, take arguments: String,
-    take extra_meta: Option[String], body_max: u64, event_max: u64, deadline: u64,
-    on_notice: scoped fn(Notice) -> bool) -> Result[Reply, Error] waits {
+pub fn call_tool(
+    n: Net,
+    clock: Clock,
+    peer: Endpoint,
+    session: Session,
+    take bearer: Option[Secret],
+    take id: rpc.Id,
+    tool: metadata.ToolDefinition,
+    take arguments: String,
+    take extra_meta: Option[String],
+    body_max: u64,
+    event_max: u64,
+    deadline: u64,
+    on_notice: scoped fn(Notice) -> bool,
+) -> Result[Reply, Error] waits {
     if let Error(_) = rpc.object(arguments) {
         return Error(InvalidRequest)
     }
@@ -532,6 +720,20 @@ pub fn call_tool(n: Net, clock: Clock, peer: Endpoint, session: Session, take be
     if let Some(take extra) = take extra_meta {
         rpc.put(mut params, "_meta", take extra)
     }
-    post(n, clock, peer, session, take bearer, Some(take id), "tools/call", take params, mirrored,
-        false, body_max, event_max, deadline, on_notice)
+    post(
+        n,
+        clock,
+        peer,
+        session,
+        take bearer,
+        Some(take id),
+        "tools/call",
+        take params,
+        mirrored,
+        false,
+        body_max,
+        event_max,
+        deadline,
+        on_notice,
+    )
 }

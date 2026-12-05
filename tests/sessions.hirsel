@@ -2,8 +2,13 @@
 // opened last in a table of `n` sessions.
 fn inspect_steps(clock: Clock, n: u64) -> u64 {
     let (_to, from): (Sender[Request], Receiver[Request]) = channel.new(1)
-    let table = Table(requests: take from, clock, random: provide.random(17), limit: n,
-        lifetime_ms: 3600000)
+    let table = Table(
+        requests: take from,
+        clock,
+        random: provide.random(17),
+        limit: n,
+        lifetime_ms: 3600000,
+    )
     let mut rows: Rows = map.new()
     let principal: Bytes = b"principal"
     let mut last = string.new()

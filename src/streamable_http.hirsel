@@ -241,10 +241,7 @@ pub fn engine_new(
     )
 }
 
-fn validate_dns_rebinding(
-    cfg: HttpServerConfig,
-    req: HttpRequestData,
-) -> Option[HttpResponseData] {
+fn validate_dns_rebinding(cfg: HttpServerConfig, req: HttpRequestData) -> Option[HttpResponseData] {
     if !cfg.enable_dns_rebinding_protection {
         return None
     }
@@ -276,8 +273,10 @@ fn validate_dns_rebinding(
 /// Takes the session a non-initialize request names out of the engine, or the HTTP error:
 /// 400 without `Mcp-Session-Id`, 404 for an id the engine never issued or already ended.
 /// The caller puts the session back with `restore`.
-fn claim(mut eng: StreamableHttpEngine, req: HttpRequestData) -> Result[(Option[String],
-    EngineSession), HttpResponseData] {
+fn claim(
+    mut eng: StreamableHttpEngine,
+    req: HttpRequestData,
+) -> Result[(Option[String], EngineSession), HttpResponseData] {
     if !eng.config.stateful {
         let Some(take sess) = replace(mut eng.stateless, None) else {
             return Error(json_error_response(503, -32603, "MCP server unavailable", list.new()))
@@ -323,8 +322,8 @@ fn validate_protocol_version_header(
 }
 
 fn supports_empty_sse_data(sess: EngineSession, pv: String) -> bool {
-    constants.contains_version(sess.mcp_server.supported_protocol_versions, pv) && pv >=
-        "2025-11-25"
+    constants.contains_version(sess.mcp_server.supported_protocol_versions, pv)
+        && pv >= "2025-11-25"
 }
 
 /// Decodes a POST body into its JSON-RPC messages and whether it was a batch, or the HTTP error.
@@ -334,15 +333,23 @@ fn parse_messages(body: Bytes) -> Result[(List[types.JsonRpcMessage], bool), Htt
     let body_text = match string.from_utf8(take body_copy) {
         Ok(take s) => take s,
         Error(_) => {
-            return Error(json_error_response(400, constants.PARSE_ERROR,
-                "Parse error: Invalid JSON", list.new()))
+            return Error(json_error_response(
+                400,
+                constants.PARSE_ERROR,
+                "Parse error: Invalid JSON",
+                list.new(),
+            ))
         },
     }
     let raw_json = match json_value.parse(body_text) {
         Ok(take v) => take v,
         Error(_) => {
-            return Error(json_error_response(400, constants.PARSE_ERROR,
-                "Parse error: Invalid JSON", list.new()))
+            return Error(json_error_response(
+                400,
+                constants.PARSE_ERROR,
+                "Parse error: Invalid JSON",
+                list.new(),
+            ))
         },
     }
     let mut messages: List[types.JsonRpcMessage] = list.new()
@@ -446,8 +453,8 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) 
     // Must accept both application/json and text/event-stream
     let accept_ok = match view req.accept {
         Some(a) => {
-            validation.header_contains_ignore_case(a, "application/json") &&
-                validation.header_contains_ignore_case(a, "text/event-stream")
+            validation.header_contains_ignore_case(a, "application/json")
+                && validation.header_contains_ignore_case(a, "text/event-stream")
         },
         None => false,
     }
@@ -521,8 +528,10 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) 
             return Done(json_error_response(503, -32000, "Session limit reached", list.new()))
         }
         let new_sid = generate_session_id(eng.rand_cap)
-        (Some(take new_sid), EngineSession(mcp_server: (eng.factory)(),
-            event_store: event_store_new()))
+        (
+            Some(take new_sid),
+            EngineSession(mcp_server: (eng.factory)(), event_store: event_store_new()),
+        )
     } else {
         if is_init && list.len(messages) > 1 {
             return Done(json_error_response(
@@ -636,11 +645,7 @@ fn respond(
     }
     for r in responses {
         let eid: Option[String] = if eng.config.enable_resumability {
-            Some(event_store_record(
-                mut sess.event_store,
-                stream_id,
-                Some(types.clone_message(r)),
-            ))
+            Some(event_store_record(mut sess.event_store, stream_id, Some(types.clone_message(r))))
         } else {
             None
         }
@@ -649,11 +654,7 @@ fn respond(
         }
         string.push(mut sse_out, event)
     }
-    HttpResponseData(
-        status: 200,
-        headers: take headers,
-        body: string.into_bytes(take sse_out),
-    )
+    HttpResponseData(status: 200, headers: take headers, body: string.into_bytes(take sse_out))
 }
 
 fn handle_get(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpResponseData {
@@ -695,19 +696,18 @@ fn stream_replay(
                 Some((_, take events)) => {
                     for (eid, msg) in events {
                         let Some(event) = format_sse_message(msg, Some(string.from(eid))) else {
-                            return json_error_response(500, -32603, "Invalid event data",
-                                list.new())
+                            return json_error_response(
+                                500,
+                                -32603,
+                                "Invalid event data",
+                                list.new(),
+                            )
                         }
                         string.push(mut sse_out, event)
                     }
                 },
                 None => {
-                    return json_error_response(
-                        400,
-                        -32000,
-                        "Invalid event ID format",
-                        list.new(),
-                    )
+                    return json_error_response(400, -32000, "Invalid event ID format", list.new())
                 },
             }
         }
@@ -922,8 +922,10 @@ fn start_live(
         priming: take priming,
     ) = take plan
     let (events_tx, events_rx): (Sender[Bytes], Receiver[Bytes]) = channel.new(LIVE_EVENTS)
-    let (inbox_tx, inbox_rx): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) =
-        channel.new(LIVE_EVENTS)
+    let (
+        inbox_tx,
+        inbox_rx,
+    ): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) = channel.new(LIVE_EVENTS)
     if let Some(take first) = take priming {
         let _ = channel.try_send(events_tx, string.into_bytes(take first))
     }
@@ -941,8 +943,11 @@ fn start_live(
     match task.try_spawn(actor.tasks, bytes LIVE_BYTES, take job, run_live) {
         Ok(take worker) => {
             list.push(mut workers, (string.from(sid), take worker))
-            map.insert(mut actor.busy, string.from(sid),
-                Busy(inbox: Some(take inbox_tx), queued: list.new()))
+            map.insert(
+                mut actor.busy,
+                string.from(sid),
+                Busy(inbox: Some(take inbox_tx), queued: list.new()),
+            )
             let _ = channel.try_send(reply, Streamed(headers: take headers, events: take events_rx))
         },
         Error((_, take refused)) => {
@@ -991,16 +996,28 @@ fn run_live(take job: LiveJob) waits {
     ) = take job
     let EngineSession(mcp_server: take srv_init, event_store: take store) = take sess
     let mut srv = take srv_init
-    let (out_tx, out_rx): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) =
-        channel.new(LIVE_EVENTS)
-    let relay_job = RelayJob(outbound: take out_rx, events: take events, store: take store,
-        stream_id: take stream_id, resumable: resumable)
+    let (
+        out_tx,
+        out_rx,
+    ): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) = channel.new(LIVE_EVENTS)
+    let relay_job = RelayJob(
+        outbound: take out_rx,
+        events: take events,
+        store: take store,
+        stream_id: take stream_id,
+        resumable: resumable,
+    )
     let relay = match task.try_spawn(tasks, bytes RELAY_BYTES, take relay_job, run_relay) {
         Ok(take t) => take t,
         Error((_, take refused)) => {
             let RelayJob(store: take back, ..) = take refused
-            let _ = channel.send(done, Finished(sid: take sid,
-                session: EngineSession(mcp_server: take srv, event_store: take back)))
+            let _ = channel.send(
+                done,
+                Finished(
+                    sid: take sid,
+                    session: EngineSession(mcp_server: take srv, event_store: take back),
+                ),
+            )
             return
         },
     }
@@ -1019,8 +1036,13 @@ fn run_live(take job: LiveJob) waits {
         Ok(take st) => take st,
         Error(_) => event_store_new(),
     }
-    let _ = channel.send(done, Finished(sid: take sid,
-        session: EngineSession(mcp_server: take srv, event_store: take recorded)))
+    let _ = channel.send(
+        done,
+        Finished(
+            sid: take sid,
+            session: EngineSession(mcp_server: take srv, event_store: take recorded),
+        ),
+    )
 }
 
 fn run_relay(take job: RelayJob) -> InMemoryEventStore waits {
@@ -1123,8 +1145,11 @@ fn mcp_http_handler(
     }
     match take answer {
         Whole(take resp_data) => {
-            let HttpResponseData(status: status, headers: take hdrs, body: take resp_body) =
-                take resp_data
+            let HttpResponseData(
+                status: status,
+                headers: take hdrs,
+                body: take resp_body,
+            ) = take resp_data
             let mut http_resp = std.http.response(status, take resp_body, false)?
             for (hk, hv) in hdrs {
                 let _ = std.http.header(
@@ -1136,8 +1161,11 @@ fn mcp_http_handler(
             Ok(Reply(take http_resp))
         },
         Streamed(headers: take hdrs, events: take events) => {
-            let room = std.stream.Bounds(event_max: STREAM_EVENT_BYTES,
-                producer_bytes: STREAM_PRODUCER_BYTES, producer_steps: STREAM_EVENT_STEPS)
+            let room = std.stream.Bounds(
+                event_max: STREAM_EVENT_BYTES,
+                producer_bytes: STREAM_PRODUCER_BYTES,
+                producer_steps: STREAM_EVENT_STEPS,
+            )
             let mut spec = std.stream.spec_contextual(req, 200, room)?
             for (hk, hv) in hdrs {
                 std.stream.header(
@@ -1220,8 +1248,18 @@ fn run_http_server(take job: ServeJob) waits {
     let mut listeners: List[Listener] = list.with_capacity(1)
     list.push(mut listeners, take listener)
     let mut b: std.router.Builder[RouteState] = std.router.builder()
-    let _ = std.router.add(mut b, "POST", path, std.router.Route(handler: mcp_http_handler,
-        body_max: None, upgrade_bytes: None, stream_bytes: Some(STREAM_ROUTE_BYTES), steps: None))
+    let _ = std.router.add(
+        mut b,
+        "POST",
+        path,
+        std.router.Route(
+            handler: mcp_http_handler,
+            body_max: None,
+            upgrade_bytes: None,
+            stream_bytes: Some(STREAM_ROUTE_BYTES),
+            steps: None,
+        ),
+    )
     let _ = std.router.add(mut b, "GET", path, std.router.raw(mcp_http_handler))
     let _ = std.router.add(mut b, "DELETE", path, std.router.raw(mcp_http_handler))
     let _ = std.router.add(mut b, "PUT", path, std.router.raw(mcp_http_handler))
@@ -1232,19 +1270,39 @@ fn run_http_server(take job: ServeJob) waits {
     cfg.heartbeat_ms = HEARTBEAT_MS
     cfg.lease = result.unwrap(std.stream.lease(STREAM_LEASE_MS))
     let (diagnostics, _) = provide.stderr(bytes 0, None)
-    let make: scoped[view] fn() -> std.http.ConnectionPlan[RouteState, Receiver[Receiver[Bytes]]] =
-        fn() -> std.http.ConnectionPlan[RouteState, Receiver[Receiver[Bytes]]] {
+    let make: scoped[view] fn() -> std.http.ConnectionPlan[
+        RouteState,
+        Receiver[Receiver[Bytes]],
+    ] = fn() -> std.http.ConnectionPlan[RouteState, Receiver[Receiver[Bytes]]] {
         let (to, from): (Sender[Receiver[Bytes]], Receiver[Receiver[Bytes]]) = channel.new(1)
         std.http.ConnectionPlan(
             state: RouteState(tx: channel.sender(actor_tx), max_body: max_body, handoff: take to),
-            retire: Some(take from))
+            retire: Some(take from),
+        )
     }
-    let promotion: std.http.PromotionConfig[RouteState, Receiver[Bytes], Receiver[Receiver[Bytes]],
-        ()] = std.http.PromotionConfig(lifecycle: std.http.promotion_defaults(CONNECTION_BYTES),
-        make_state: make, make_stream: promote_events, drive: drive_events, retired: None,
-        make_session: None)
-    let _ = std.http.serve_with_promotion_context(take listeners, c, tasks, diagnostics, take cfg,
-        take routes, promotion, Some(take stop_rx))
+    let promotion: std.http.PromotionConfig[
+        RouteState,
+        Receiver[Bytes],
+        Receiver[Receiver[Bytes]],
+        (),
+    ] = std.http.PromotionConfig(
+        lifecycle: std.http.promotion_defaults(CONNECTION_BYTES),
+        make_state: make,
+        make_stream: promote_events,
+        drive: drive_events,
+        retired: None,
+        make_session: None,
+    )
+    let _ = std.http.serve_with_promotion_context(
+        take listeners,
+        c,
+        tasks,
+        diagnostics,
+        take cfg,
+        take routes,
+        promotion,
+        Some(take stop_rx),
+    )
 }
 
 /// The engine actor's budget, which also pays for the live POSTs it runs (`LIVE_BYTES` each):
@@ -1274,8 +1332,17 @@ pub fn start_server(
     let eng = engine_new(take factory, take config, rand_cap)
     let (actor_tx, actor_rx): (Sender[EngineCommand], Receiver[EngineCommand]) = channel.new(64)
     let actor_tx_for_srv = channel.sender(actor_tx)
-    let actor_task = task.spawn(tasks_cap, bytes ACTOR_BYTES, ActorJob(engine: take eng,
-        rx: take actor_rx, done: channel.sender(actor_tx), tasks: tasks_cap), run_engine_actor)
+    let actor_task = task.spawn(
+        tasks_cap,
+        bytes ACTOR_BYTES,
+        ActorJob(
+            engine: take eng,
+            rx: take actor_rx,
+            done: channel.sender(actor_tx),
+            tasks: tasks_cap,
+        ),
+        run_engine_actor,
+    )
     let (stop_tx, stop_rx): (Sender[u64], Receiver[u64]) = channel.new(1)
     let server_task = task.spawn(
         tasks_cap,
@@ -1436,8 +1503,10 @@ fn open_exchange(
     method: String,
     headers: List[(String, String)],
     body: Bytes,
-) -> Result[(u16, Option[String], Option[String], std.http_client.Connection),
-    errors.McpError] waits {
+) -> Result[
+    (u16, Option[String], Option[String], std.http_client.Connection),
+    errors.McpError,
+] waits {
     open_endpoint(post_target(cl, cl.timeout_ms), method, headers, body)
 }
 
@@ -1447,8 +1516,10 @@ fn open_endpoint(
     method: String,
     headers: List[(String, String)],
     body: Bytes,
-) -> Result[(u16, Option[String], Option[String], std.http_client.Connection),
-    errors.McpError] waits {
+) -> Result[
+    (u16, Option[String], Option[String], std.http_client.Connection),
+    errors.McpError,
+] waits {
     let deadline = clock.deadline_after_ms(host.mono_ns(cl.clock_cap), cl.timeout_ms)
     let mut req_headers: List[std.http_client.Header] = list.new()
     for (hk, hv) in headers {
@@ -1598,27 +1669,27 @@ fn decode_events(
     chunk: Bytes,
 ) -> Result[List[types.JsonRpcMessage], errors.McpError] {
     let mut msgs: List[types.JsonRpcMessage] = list.new()
-    let feed_res = std.sse.feed(mut dec, chunk, fn(
-        _ev_name: Bytes,
-        data: Bytes,
-        _ev_id: Bytes,
-    ) -> std.sse.FeedControl[String] {
-        if list.len(data) == 0 {
-            return Continue
-        }
-        let mut data_copy: Bytes = list.with_capacity(list.len(data))
-        list.append(mut data_copy, data)
-        let Ok(take data_str) = string.from_utf8(take data_copy) else {
-            return Fail(string.from("Non-UTF8 SSE event data"))
-        }
-        match types.decode_message(data_str) {
-            Ok(take msg) => {
-                list.push(mut msgs, take msg)
-                Continue
-            },
-            Error(_) => Fail(string.from("Invalid JSON-RPC message in SSE stream")),
-        }
-    })
+    let feed_res = std.sse.feed(
+        mut dec,
+        chunk,
+        fn(_ev_name: Bytes, data: Bytes, _ev_id: Bytes) -> std.sse.FeedControl[String] {
+            if list.len(data) == 0 {
+                return Continue
+            }
+            let mut data_copy: Bytes = list.with_capacity(list.len(data))
+            list.append(mut data_copy, data)
+            let Ok(take data_str) = string.from_utf8(take data_copy) else {
+                return Fail(string.from("Non-UTF8 SSE event data"))
+            }
+            match types.decode_message(data_str) {
+                Ok(take msg) => {
+                    list.push(mut msgs, take msg)
+                    Continue
+                },
+                Error(_) => Fail(string.from("Invalid JSON-RPC message in SSE stream")),
+            }
+        },
+    )
     if let Error(_) = feed_res {
         return Error(Sdk(errors.sdk_error(InvalidResult, "Failed to decode SSE response")))
     }
@@ -1736,10 +1807,7 @@ fn build_post_headers(cl: StreamableHttpClient, include_version: bool) -> List[(
     for (k, v) in cl.custom_headers {
         list.push(mut hdrs, (string.from(k), string.from(v)))
     }
-    list.push(
-        mut hdrs,
-        (string.from("Accept"), string.from("application/json, text/event-stream")),
-    )
+    list.push(mut hdrs, (string.from("Accept"), string.from("application/json, text/event-stream")))
     list.push(mut hdrs, (string.from("Content-Type"), string.from("application/json")))
     if let Some(sid) = view cl.session_id {
         list.push(mut hdrs, (string.from("Mcp-Session-Id"), string.from(sid)))
@@ -1883,10 +1951,14 @@ fn start_responder(mut cl: StreamableHttpClient) -> Result[(), errors.McpError] 
     }
     let mut post_headers = session_headers(cl, "application/json, text/event-stream")
     list.push(mut post_headers, (string.from("Content-Type"), string.from("application/json")))
-    let (req_tx, req_rx): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) =
-        channel.new(16)
-    let (note_tx, note_rx): (Sender[types.JsonRpcNotification], Receiver[
-        types.JsonRpcNotification]) = channel.new(64)
+    let (
+        req_tx,
+        req_rx,
+    ): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) = channel.new(16)
+    let (
+        note_tx,
+        note_rx,
+    ): (Sender[types.JsonRpcNotification], Receiver[types.JsonRpcNotification]) = channel.new(64)
     let job = ResponderJob(
         endpoint: post_target(cl, cl.timeout_ms),
         headers: take post_headers,
@@ -1902,8 +1974,12 @@ fn start_responder(mut cl: StreamableHttpClient) -> Result[(), errors.McpError] 
     let mut listener: Option[Task[()]] = None
     if cl.session_id != None {
         let get_headers = session_headers(cl, "text/event-stream")
-        let opened = open_endpoint(post_target(cl, STANDALONE_STREAM_MS), "GET", get_headers,
-            list.new())
+        let opened = open_endpoint(
+            post_target(cl, STANDALONE_STREAM_MS),
+            "GET",
+            get_headers,
+            list.new(),
+        )
         if let Ok((status, take ct, _, take conn)) = take opened {
             let is_sse = match view ct {
                 Some(c) => validation.is_event_stream_content_type(c),
@@ -1931,7 +2007,8 @@ fn start_responder(mut cl: StreamableHttpClient) -> Result[(), errors.McpError] 
             }
         }
     }
-    cl.responder = Some(Responder(
+    cl
+        .responder = Some(Responder(
         requests: take req_tx,
         task: take answering,
         listener: take listener,
@@ -2087,7 +2164,8 @@ pub fn http_client_connect(
     } else {
         string.from(constants.LATEST_PROTOCOL_VERSION)
     }
-    let params = types.initialize_params_to_json(types.InitializeRequestParams(
+    let params = types
+        .initialize_params_to_json(types.InitializeRequestParams(
         protocol_version: take req_ver,
         capabilities: types.clone_client_capabilities(cl.capabilities),
         client_info: types.clone_implementation(cl.client_info),
@@ -2140,7 +2218,8 @@ pub fn http_client_call_tool(
     name: String,
     take arguments: Option[Map[String, json_value.JsonValue]],
 ) -> Result[types.CallToolResult, errors.McpError] waits {
-    let params = types.call_tool_params_to_json(types.CallToolParams(
+    let params = types
+        .call_tool_params_to_json(types.CallToolParams(
         name: string.from(name),
         arguments: take arguments,
     ))
@@ -2223,8 +2302,9 @@ pub fn http_client_get_prompt(
     }
 }
 
-pub fn http_client_terminate_session(mut cl: StreamableHttpClient) -> Result[(),
-    errors.McpError] waits {
+pub fn http_client_terminate_session(
+    mut cl: StreamableHttpClient,
+) -> Result[(), errors.McpError] waits {
     stop_responder(mut cl)
     let mut hdrs: List[(String, String)] = list.new()
     for (k, v) in cl.custom_headers {

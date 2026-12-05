@@ -1,11 +1,13 @@
 // MCP Client implementation matching @modelcontextprotocol/client Client.
 // Supports InMemoryTransport (TransportChannel) and Stdio child process pipes (ReadHalf/WriteHalf),
 // with Streamable HTTP transport integration in streamable_http.hirsel.
-pub type SamplingHandler = own[send] fn(types.CreateMessageParams) -> Result[
-    types.CreateMessageResult, errors.ProtocolError]
+pub type SamplingHandler = own[send] fn(
+    types.CreateMessageParams,
+) -> Result[types.CreateMessageResult, errors.ProtocolError]
 
-pub type ElicitationHandler = own[send] fn(types.ElicitRequestParams) -> Result[types.ElicitResult,
-    errors.ProtocolError]
+pub type ElicitationHandler = own[send] fn(
+    types.ElicitRequestParams,
+) -> Result[types.ElicitResult, errors.ProtocolError]
 
 pub type ClientTransport: send =
     Channel(transport.TransportChannel)
@@ -109,10 +111,7 @@ pub fn drain_notifications(mut cl: Client) -> List[types.JsonRpcNotification] {
     let mut out: List[types.JsonRpcNotification] = list.new()
     for n in cl.notifications {
         let p: Option[Map[String, json_value.JsonValue]] = clone(n.params)
-        list.push(
-            mut out,
-            types.JsonRpcNotification(method: string.from(n.method), params: take p),
-        )
+        list.push(mut out, types.JsonRpcNotification(method: string.from(n.method), params: take p))
     }
     list.clear(mut cl.notifications)
     take out
@@ -213,10 +212,7 @@ fn recv_raw(mut cl: Client) -> Result[types.JsonRpcMessage, errors.McpError] wai
 }
 
 // Handles server-initiated requests arriving while waiting for a client request's response.
-fn handle_inbound_server_request(
-    cl: Client,
-    req: types.JsonRpcRequest,
-) -> types.JsonRpcMessage {
+fn handle_inbound_server_request(cl: Client, req: types.JsonRpcRequest) -> types.JsonRpcMessage {
     let req_id = types.clone_request_id(req.id)
     if req.method == "ping" {
         let empty: Map[String, json_value.JsonValue] = map.new()
@@ -402,13 +398,14 @@ fn check_server_capability(cl: Client, method: String) -> Result[(), errors.McpE
         return Error(Sdk(errors.sdk_error(NotInitialized, "Client is not initialized")))
     }
     if (method == "tools/list" || method == "tools/call") && caps.tools == None {
-        return Error(Sdk(errors.sdk_error(
-            CapabilityNotSupported,
-            "Server does not support tools",
-        )))
+        return Error(Sdk(errors.sdk_error(CapabilityNotSupported, "Server does not support tools")))
     }
-    if (method == "resources/list" || method == "resources/templates/list" || method ==
-        "resources/read") && caps.resources == None {
+    if (
+        method == "resources/list"
+            || method == "resources/templates/list"
+            || method == "resources/read"
+    )
+        && caps.resources == None {
         return Error(Sdk(errors.sdk_error(
             CapabilityNotSupported,
             "Server does not support resources",
@@ -474,8 +471,12 @@ pub fn connect_pipes(
     if cl.connected {
         return Error(Sdk(errors.sdk_error(AlreadyConnected, "Client is already connected")))
     }
-    cl.transport_end = Some(
-        Pipe(writer: take writer, reader: take reader, read_buf: stdio.read_buffer_new()))
+    cl
+        .transport_end = Some(Pipe(
+        writer: take writer,
+        reader: take reader,
+        read_buf: stdio.read_buffer_new(),
+    ))
     perform_initialize(mut cl)
 }
 
@@ -499,7 +500,8 @@ fn perform_initialize(mut cl: Client) -> Result[types.InitializeResult, errors.M
     } else {
         string.from(constants.LATEST_PROTOCOL_VERSION)
     }
-    let params = types.initialize_params_to_json(types.InitializeRequestParams(
+    let params = types
+        .initialize_params_to_json(types.InitializeRequestParams(
         protocol_version: take requested_version,
         capabilities: types.clone_client_capabilities(cl.capabilities),
         client_info: types.clone_implementation(cl.client_info),
@@ -601,7 +603,8 @@ pub fn call_tool(
     take arguments: Option[Map[String, json_value.JsonValue]],
 ) -> Result[types.CallToolResult, errors.McpError] waits {
     check_server_capability(cl, "tools/call")?
-    let params = types.call_tool_params_to_json(types.CallToolParams(
+    let params = types
+        .call_tool_params_to_json(types.CallToolParams(
         name: string.from(name),
         arguments: take arguments,
     ))
@@ -645,8 +648,10 @@ pub fn list_all_resources(mut cl: Client) -> Result[List[types.Resource], errors
             )))
         }
         let page = list_resources(mut cl, cursor)?
-        let types.ListResourcesResult(resources: take page_res, next_cursor: take next_c) =
-            take page
+        let types.ListResourcesResult(
+            resources: take page_res,
+            next_cursor: take next_c,
+        ) = take page
         for r in page_res {
             list.push(mut all, types.clone_resource(r))
         }
@@ -744,8 +749,10 @@ pub fn list_all_prompts(mut cl: Client) -> Result[List[types.Prompt], errors.Mcp
             )))
         }
         let page = list_prompts(mut cl, cursor)?
-        let types.ListPromptsResult(prompts: take page_prompts, next_cursor: take next_c) =
-            take page
+        let types.ListPromptsResult(
+            prompts: take page_prompts,
+            next_cursor: take next_c,
+        ) = take page
         for p in page_prompts {
             list.push(mut all, types.clone_prompt(p))
         }
@@ -785,8 +792,11 @@ pub fn complete(
     params: types.CompleteParams,
 ) -> Result[types.CompleteResult, errors.McpError] waits {
     check_server_capability(cl, "completion/complete")?
-    let raw = request_raw(mut cl, "completion/complete",
-        Some(types.complete_params_to_json(params)))?
+    let raw = request_raw(
+        mut cl,
+        "completion/complete",
+        Some(types.complete_params_to_json(params)),
+    )?
     match types.complete_result_from_json(raw) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid CompleteResult"))),
@@ -817,7 +827,8 @@ pub fn send_cancelled(
         Some(s) => Some(string.from(s)),
         None => None,
     }
-    let p = types.cancelled_params_to_json(types.CancelledNotificationParams(
+    let p = types
+        .cancelled_params_to_json(types.CancelledNotificationParams(
         request_id: Some(types.clone_request_id(request_id)),
         reason: take r,
     ))
