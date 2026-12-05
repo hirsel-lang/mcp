@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '50 1 * * *'
+    - cron: '40 2 * * *'
 
 permissions:
   contents: read
@@ -16,6 +16,6 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@main
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@c80739d56db14466115377517ea348059ed8fb93
     with:
       allow: '{".":"Dir,Net,Clock,Random,Stdout,Stderr,Stdin,Tasks,Secret"}'
