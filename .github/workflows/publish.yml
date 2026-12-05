@@ -6,11 +6,6 @@ permissions:
   id-token: write
   contents: read
 
-env:
-  HIRSEL_VERSION: v0.4.2-pre
-  HIRSEL_TARGET_ARCHIVE: hirsel-v0.4.2-pre-x86_64-unknown-linux-gnu.tar.gz
-  HIRSEL_TARGET_ARCHIVE_SHA256: 13c8f8901449d49c1cb628b9911444247d2eb418ab15bc5c08c4446557246272
-
 jobs:
   publish:
     runs-on: ubuntu-24.04
@@ -24,21 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install the pinned Hirsel toolchain
-        run: |
-          set -euo pipefail
-          base="https://github.com/hirsel-lang/hirsel/releases/download/$HIRSEL_VERSION"
-          prefix="$RUNNER_TEMP/hirsel"
-          cd "$RUNNER_TEMP"
-          curl --proto '=https' --tlsv1.2 -fsSLO "$base/SHA256SUMS"
-          curl --proto '=https' --tlsv1.2 -fsSLO "$base/$HIRSEL_TARGET_ARCHIVE"
-          checksum="$HIRSEL_TARGET_ARCHIVE_SHA256  $HIRSEL_TARGET_ARCHIVE"
-          grep -Fx -- "$checksum" SHA256SUMS | sha256sum --check --strict -
-          mkdir "$prefix"
-          tar -xzf "$HIRSEL_TARGET_ARCHIVE" -C "$prefix"
-          test -x "$prefix/hirsel"
-          printf 'HIRSEL=%s\n' "$prefix/hirsel" >> "$GITHUB_ENV"
-          printf '%s\n' "$prefix" "$prefix/bin" >> "$GITHUB_PATH"
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@main
       - name: Configure the preview registry
         run: |
           XDG_CONFIG_HOME="$RUNNER_TEMP/xdg-config"

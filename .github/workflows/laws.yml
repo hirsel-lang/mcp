@@ -4,28 +4,18 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '50 1 * * *'
 
 permissions:
   contents: read
 
-jobs:
-  released-toolchain:
-    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
-    with:
-      package-allow: '{".":"Dir,Net,Clock,Random,Stdout,Stderr,Stdin,Tasks,Secret"}'
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
 
+jobs:
   laws:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@b5f85c8158b2f074d7134ddf5fa97c3ff7e49af6 # v0.4.4-pre
-      - name: Check formatting, package and authority
-        run: |
-          hirsel fetch . --locked
-          hirsel fmt --check .
-          hirsel check --workspace . --frozen
-          hirsel audit . --frozen
-      - name: Run the package laws
-        run: hirsel test . --locked --rerun --test-timeout 300 -j 2
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@main
+    with:
+      allow: '{".":"Dir,Net,Clock,Random,Stdout,Stderr,Stdin,Tasks,Secret"}'
