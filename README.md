@@ -196,15 +196,16 @@ http(s) URL with no query or fragment.
   `sub`. Sessions are bound to it.
 
 Use `server.Bearer(grant: jwtbind.share_public(grant), app, admit)` as each
-connection's state, and `server.bearer` as the verifier. `admit` receives the
-token's bound `store.Caller` and builds the tool context. Route the endpoint to
+connection's state, and `server.bearer` as the verifier. Route the endpoint to
 `server.handle`, and the document to `server.protected_resource`.
 
-`jwtbind.verify_public` returns the bound caller and expiry. Applications that
-authorize against custom claims can supply their own connection verifier and
-return `server.Admitted` with that verified context. Verify the signature and
-the issuer, audience and lifetime before using claims for admission. The MCP
-bearer helper leaves claim policy with the verifier.
+`admit` has the shape `fn(jwtbind.Verified, App) -> Option[Ctx] waits`. It
+runs only after jwtbind has checked the signature, issuer, audience and
+lifetime, and receives the bound `store.Caller`, the expiry and the whole
+verified claims object; custom claims, such as a grant id, are read from
+`claims.json`. It may wait: an `App` holding `Tasks`, `Net` or a channel to a
+policy task can ask a policy service before answering. `None` refuses the
+request with the same 401 and challenge as a refused token.
 
 Build a tool with `server.tool(name, description, format, annotations, handler)`.
 Supply a `std.json.Format[A]`, such as one from `std.json.interop()`. The format

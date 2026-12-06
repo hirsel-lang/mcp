@@ -25,8 +25,8 @@ fn read_tool_catalog() -> Result[(), ()] {
 const EXAMPLE_JWKS: String =
     "{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\",\"x\":\"zOO9e7dexw44uY9AfMbce9FITUyLYdQ22UHqBFsMjyM\",\"y\":\"XgsoOVujuIb-HePG1im_eMScgw_iAHvqgMrK8-ijvLQ\"}]}"
 
-fn seat_subject(caller: store.Caller, _app: ()) -> Option[Bytes] {
-    Some(clone(caller.subject))
+fn seat_subject(verified: jwtbind.Verified, _app: ()) -> Option[Bytes] {
+    Some(clone(verified.caller.subject))
 }
 
 @test

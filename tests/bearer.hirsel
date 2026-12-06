@@ -5,7 +5,9 @@
 // iss "https://auth.example", aud "https://mcp.example/mcp", sub "alice", exp E = 1767225600,
 // except: T_BOB sub "bob"; T_EXPIRED exp E − 3600; T_OTHER_AUD aud "https://other.example/mcp";
 // T_OTHER_ISS iss "https://other-auth.example"; T_UNKNOWN_KID kid "r2", signed by a second key
-// that JWKS does not hold. JWKS holds r1's public key only.
+// that JWKS does not hold. T_GRANT_ALLOWED and T_GRANT_REVOKED have kid "r3", are signed by a
+// third key the same way, and carry sub "carol" and the custom claim grant_id "g-allowed" and
+// "g-revoked". JWKS holds the public keys of r1 and r3.
 const T_ALICE: String =
     "eyJhbGciOiJSUzI1NiIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZSIsImF1ZCI6Imh0dHBzOi8vbWNwLmV4YW1wbGUvbWNwIiwic3ViIjoiYWxpY2UiLCJleHAiOjE3NjcyMjU2MDB9.POwrs0-0EQg0zDVxwkgpgIda2z6o7-10atAt11CdGRU-O7N0Te2U9mYBgMj8fLCoNruLF3xObMBnSmnag7-vVKoLhySB7PRgauzuzsPNm17moZemj3k0LGxnBuH_-iweeqmwvuToXdjYBZiBO_HNn5_WehKPBM6cEUhFpAIkOyaFpFpJLo6KJq5PnNMMYEbCJP_CMRcF34lWx1rHJZgcVh_AHuAwPIpLqffjeU496pAu9qsWFuu9or016kCBik9gXvhRTp1QTAgrIo1ITLM3UBoj4NfoGxIWA8r8FLy56HVOrfVovsUZWkISulh45Bl_HHl1WRHoYRx3ita4VM5zOw"
 
@@ -24,8 +26,14 @@ const T_OTHER_ISS: String =
 const T_UNKNOWN_KID: String =
     "eyJhbGciOiJSUzI1NiIsImtpZCI6InIyIn0.eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZSIsImF1ZCI6Imh0dHBzOi8vbWNwLmV4YW1wbGUvbWNwIiwic3ViIjoiYWxpY2UiLCJleHAiOjE3NjcyMjU2MDB9.N0BScgKlZtTx6REG_5N0B3vawv2Hw4WGogkjvNueQhuP8zLU_fcPTNhg7-SUnOyTmslxtprBpKGatkruVG6m1Re6jHDQMnlLMaj8Q3FJb8YP-mYZCU-Y_c93O2oWj4g1GKK7ijTJTCsHOSbLJ5R0jMurj6YADdjX0Zf8oOYqBByyceQ6lJfAk6npUcSqPPOVpQSfSlcsYeByJaaCc6Gu3Sj3coOUTIPtotpvlB5cFYAfP4ekE2w4tykZWzsJc5m0M9u_t9NDDyUAGuyoZ0uSznCHd7r5f9SLiacjkG5j1yez4IIeO4mPTl3QRUKkFjsZvjMFg7Me-Y3R9c8PjPgJog"
 
+const T_GRANT_ALLOWED: String =
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6InIzIn0.eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZSIsImF1ZCI6Imh0dHBzOi8vbWNwLmV4YW1wbGUvbWNwIiwic3ViIjoiY2Fyb2wiLCJleHAiOjE3NjcyMjU2MDAsImdyYW50X2lkIjoiZy1hbGxvd2VkIn0.tBCa2Kgvj-Dxv3ZMH_IN2d89rvs-sSpxejGLly3O9WmY0Gg9ILorg5WFSFYVqQXC6PSFoT2fZMVzv2mCqftAenvsly-FbyPFD8aGYHm4DZz8PQ0l-K7af8wdyOmH_6HhcaLlehztQRoh0o14YQLc5Aaq-RgxHuFfSj8aQ1RLbwnhbdbPA_VHDoEJKIbyuRdcEZV3Vew8W1Rys_wOEaKvF_sTizAPkKLzj9NbCugOfSsYMR3vMPx3A6SM-4jT-fXzTDpLpAwXxoze7OPjy8fhCtdjCrACL9vanyvbLEeehlQTSvkopX0ayxZWSWR4ORoIz7KX5_hEHxNwal9uGApSng"
+
+const T_GRANT_REVOKED: String =
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6InIzIn0.eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZSIsImF1ZCI6Imh0dHBzOi8vbWNwLmV4YW1wbGUvbWNwIiwic3ViIjoiY2Fyb2wiLCJleHAiOjE3NjcyMjU2MDAsImdyYW50X2lkIjoiZy1yZXZva2VkIn0.EqO_c2VHfk5fH7Y4uKIGegFMqSy9WeYWKGOGE3c7mDaL-9TVRIhIdg9M-5TB9dvjPb9o521lHUiiynqHJbacDegFwhPuXlznhydz3Gf-hujALlQKio88UpdGAatBbI6Elh-pW9QMN-Ut2UhbyYj3bQ4g2hQD0ti-1xT2QsFVynSGI0LR9dtLGIrDCA8I-hyaphauyIUn0EYvcco66QOQNWLoGepLPWHeOKX3FMmKTLvcRLSDPS3p6gEhAR8yOJjWcpSTrbiC4ICzYDDqNpk067BKspiyumTM-TCIsECFZY5TOben4yEbr4TaLeEv88SrvQXB_i6ZoDwuQ4cF0tIB5g"
+
 const JWKS: String =
-    "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"r1\",\"use\":\"sig\",\"alg\":\"RS256\",\"n\":\"wkoIymU0o34LzNxQqZoakrjbaz3rau-NC27Nm4jZFz8aHpmGrNNYI93kxyDfAI_YNXnYinT7E1LAF_tgN8QzGr7iCZjplShaypA3GEr5j5UIzxx0ShM8njut47DcSiv1fTDzvvSTSSSPt7wSK2zuRQBU0jxcPyPTWADAcgNNUssOkvl4DQ_jfgAs4qYcGvHLuddoXuD_QEzYkOJrAoO5mBh42oKATopnRyu80YKKSivjGq43_i0UXW-YHA6AYMVv6CxXDxP7y75AgitUici12TK4DO3-ryDWrTYvGqA3kDNIe_6z8A-e2kwTPRddgJXJzdlKnti5NyV1mSQcn1B-Pw\",\"e\":\"AQAB\"}]}"
+    "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"r1\",\"use\":\"sig\",\"alg\":\"RS256\",\"n\":\"wkoIymU0o34LzNxQqZoakrjbaz3rau-NC27Nm4jZFz8aHpmGrNNYI93kxyDfAI_YNXnYinT7E1LAF_tgN8QzGr7iCZjplShaypA3GEr5j5UIzxx0ShM8njut47DcSiv1fTDzvvSTSSSPt7wSK2zuRQBU0jxcPyPTWADAcgNNUssOkvl4DQ_jfgAs4qYcGvHLuddoXuD_QEzYkOJrAoO5mBh42oKATopnRyu80YKKSivjGq43_i0UXW-YHA6AYMVv6CxXDxP7y75AgitUici12TK4DO3-ryDWrTYvGqA3kDNIe_6z8A-e2kwTPRddgJXJzdlKnti5NyV1mSQcn1B-Pw\",\"e\":\"AQAB\"},{\"kty\":\"RSA\",\"kid\":\"r3\",\"use\":\"sig\",\"alg\":\"RS256\",\"n\":\"tFFZw34Q_ANaAiKxpBVBYV6xLf4fKUyVMfU5EYCKLbNPNAZAZ0x0G-h3pmKeb_p6ldkCOCP2aiYSWmEo_ke6Ow0PJY_yJVZSrrrX3t7E7WHby9SITKo3zqbqdHlvnV2ks2XHDFgilVx3y7pCcdNNOJmWtzCGf98AEvs2Sbaj5K_8lexeZGAU7MT7ejpMUC699C-rWdG_YPFOwlpI033xWbKcdwD8HjbO-Sts2WPANk_w8vpc9RkpFZ8KxV_PVHlwhmF-MHI0gu-5x4fQAaWilNMxsXXdH--odKnJN9y11_ZB5-27ALz_umzFK9ZiMJg0-9gcGQzF2DvzBV6QY4UvlQ\",\"e\":\"AQAB\"}]}"
 
 const BEARER_ISS: String = "https://auth.example"
 
@@ -63,8 +71,48 @@ fn private_listed(reply: WireReply) -> bool {
     listed
 }
 
-fn seat(caller: store.Caller, _app: ()) -> Option[store.Caller] {
-    Some(clone(caller))
+// A policy service's question: a grant id and where to send whether it is still granted.
+type PolicyAsk: send {
+    grant_id: String,
+    reply: Sender[bool]
+}
+
+// The connection state of the laws' bearer endpoints: none, or a channel to the policy task.
+type Policy: send = Open | Asks(Sender[PolicyAsk])
+
+fn seat(verified: jwtbind.Verified, _app: Policy) -> Option[store.Caller] {
+    Some(clone(verified.caller))
+}
+
+// The gateway shape: read the custom claim grant_id from the verified claims, wait for the policy
+// task's answer, and seat the caller only if it allows that grant.
+fn ask_policy(verified: jwtbind.Verified, app: Policy) -> Option[store.Caller] waits {
+    let Asks(policy) = view app else {
+        return None
+    }
+    let Ok(claims) = rpc.object(verified.claims.json) else {
+        return None
+    }
+    let Some(take grant_id) = rpc.field_text(claims, "grant_id") else {
+        return None
+    }
+    let (reply, granted): (Sender[bool], Receiver[bool]) = channel.new(1)
+    if let Error(_) = channel.send(policy, PolicyAsk(grant_id: take grant_id, reply: take reply)) {
+        return None
+    }
+    match channel.receive(granted) {
+        Ok(true) => Some(clone(verified.caller)),
+        _ => None,
+    }
+}
+
+// The stub policy service: "g-allowed" is granted, every other grant is revoked. Ends when every
+// connection has dropped its sender.
+fn policy_service(take asks: Receiver[PolicyAsk]) waits {
+    while let Ok(take ask) = channel.receive(asks) {
+        let PolicyAsk(grant_id: take grant_id, reply: take reply) = take ask
+        let _ = channel.send(reply, grant_id == "g-allowed")
+    }
 }
 
 // The dispatched name and seated caller as "<tool>:<issuer byte>:<subject>".
@@ -113,8 +161,8 @@ fn whoami_tools(caller: server.Caller[store.Caller]) -> List[server.Tool[store.C
     take tools
 }
 
-fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant)) waits {
-    let (take live, take grant) = take job
+fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant, Policy)) waits {
+    let (take live, take grant, take policy) = take job
     let LiveServer(
         listener: take listener,
         clock,
@@ -135,7 +183,7 @@ fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant)) waits {
     )
     let source = server.dynamic(whoami_tools, SIM_MEMORY, SIM_MEMORY)
     let mut routes: std.router.Builder[
-        server.Endpoint[server.Bearer[(), store.Caller], store.Caller],
+        server.Endpoint[server.Bearer[Policy, store.Caller], store.Caller],
     ] = std.router.builder()
     result
         .unwrap(server.mount_bearer(
@@ -159,8 +207,17 @@ fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant)) waits {
         take source,
         take registry,
         4096,
-        fn() -> server.Bearer[(), store.Caller] {
-            server.Bearer(grant: jwtbind.share_public(grant), app: (), admit: seat)
+        fn() -> server.Bearer[Policy, store.Caller] {
+            match view policy {
+                Open => server.Bearer(grant: jwtbind.share_public(grant), app: Open, admit: seat),
+                Asks(
+                    asks,
+                ) => server.Bearer(
+                    grant: jwtbind.share_public(grant),
+                    app: Asks(channel.sender(asks)),
+                    admit: ask_policy,
+                ),
+            }
         },
         server.bearer,
         Some(take stop),
@@ -242,7 +299,7 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let running = task.spawn(
         tasks,
         bytes 16777216,
-        (take live, jwtbind.public_grant(verifier)),
+        (take live, jwtbind.public_grant(verifier), Open),
         serve_bearer,
     )
     let version = Some("2025-06-18")
@@ -318,6 +375,89 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     result.unwrap(channel.send(stop, end))
     result.unwrap(task.join(take running))
     result.unwrap(task.join(take owner))
+    let _ = take hand
+    Ok(())
+}
+
+// An admit hook that reads the custom claim grant_id and waits on a policy task: an allowed grant
+// is served, a revoked one, a token without the claim, and none at all get today's 401 and
+// challenge. Each refusal of a valid token comes from the policy's answer or the missing claim,
+// not from jwtbind.
+@test
+fn bearer_admit_waits_on_claim_policy(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+    let (seed_clock, take hand) = provide.clock(0u64, BEFORE_E_MS)
+    let issuer = jwtbind.issuer_defaults(
+        string.from(BEARER_ISS),
+        string.from(BEARER_AUD),
+        9u8,
+        std.jwt.allow(Rs256),
+    )
+    let verifier = match jwtbind.static_verifier(take issuer, JWKS, seed_clock) {
+        Ok(take v) => take v,
+        Error(_) => fail("the RS256 issuer was refused"),
+    }
+    let (asks, asked): (Sender[PolicyAsk], Receiver[PolicyAsk]) = channel.new(4)
+    let policy = task.spawn(tasks, bytes 1048576, take asked, policy_service)
+    let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
+    let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
+    let mut authority = string.from("127.0.0.1:")
+    string.push_u64(mut authority, int.widen(address.port))
+    let mut peer = WirePeer(
+        net: n,
+        clock: c,
+        address,
+        authority: take authority,
+        target: "/mcp",
+        authorization: bearer_of(T_GRANT_ALLOWED),
+        deadline: end,
+    )
+    let (
+        take registry,
+        owner,
+    ) = result.unwrap(sessions.start(tasks, c, provide.random(19), 2, 60000))
+    let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let live = LiveServer(
+        listener: take listener,
+        clock: c,
+        tasks,
+        registry: take registry,
+        stop: take stopping,
+    )
+    let running = task.spawn(
+        tasks,
+        bytes 16777216,
+        (take live, jwtbind.public_grant(verifier), Asks(take asks)),
+        serve_bearer,
+    )
+    let version = Some("2025-06-18")
+    // The allowed grant opens a session and seats carol after the policy answers.
+    let session = Some(open_weather_session(peer, LEGACY_INITIALIZE, "2025-06-18"))
+    if wire_request(peer, "POST", LEGACY_INITIALIZED, version, session, false).status != 202 {
+        fail("carol's session did not become ready")
+    }
+    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "whoami:9:carol" {
+        fail("the allowed grant did not seat carol")
+    }
+    // The same caller with a revoked grant, a valid token with no grant_id, and no token.
+    for token in [T_GRANT_REVOKED, T_ALICE] {
+        peer.authorization = bearer_of(token)
+        if !refused_with_challenge(wire_request(peer, "POST", WHOAMI, version, session, false)) {
+            fail("a token the policy refuses did not get 401 with the resource_metadata challenge")
+        }
+    }
+    peer.authorization = None
+    if !refused_with_challenge(wire_request(peer, "POST", WHOAMI, version, session, false)) {
+        fail("a missing token did not get 401 with the resource_metadata challenge")
+    }
+    // The refusal is per request: the allowed grant still reaches its session.
+    peer.authorization = bearer_of(T_GRANT_ALLOWED)
+    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "whoami:9:carol" {
+        fail("the allowed grant lost its session after a revoked request")
+    }
+    result.unwrap(channel.send(stop, end))
+    result.unwrap(task.join(take running))
+    result.unwrap(task.join(take owner))
+    result.unwrap(task.join(take policy))
     let _ = take hand
     Ok(())
 }

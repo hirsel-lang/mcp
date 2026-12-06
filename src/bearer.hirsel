@@ -3,11 +3,14 @@
 // `aud`: tokens must name it, its path is the endpoint's path, and its metadata document lists the
 // issuer's `iss` as the one authorization server.
 /// A bearer endpoint's connection state: the jwtbind grant that verifies each request, the
-/// application's own state, and `admit`, which turns the token's bound caller into tool context.
+/// application's own state, and `admit`, which turns each verified token into tool context.
+/// `admit` receives the token's bound caller, its expiry and its whole verified claims object
+/// (custom claims are in `claims.json`), and may wait: an `App` that holds `Tasks`, `Net` or a
+/// channel to a policy task can ask a policy service before it answers.
 pub type Bearer[App: send, Ctx: send]: send {
     grant: jwtbind.PublicGrant,
     app: App,
-    admit: fn(store.Caller, App) -> Option[Ctx] waits
+    admit: fn(jwtbind.Verified, App) -> Option[Ctx] waits
 }
 
 pub type BearerError: send = Resource | Route(std.router.AddError)
@@ -69,9 +72,9 @@ fn protected(grant: jwtbind.PublicGrant) -> Result[Protected, BearerError] {
     ))
 }
 
-/// The verifier of a bearer endpoint, passed to `connection` or `serve`. A token jwtbind binds
+/// The verifier of a bearer endpoint, passed to `connection` or `serve`. A token jwtbind verifies
 /// becomes the caller: its issuer byte and subject are the principal that binds sessions, and
-/// `admit` builds the tool context from it. A missing token, one jwtbind refuses (expired, another
+/// `admit` builds the tool context from the verified token. A missing token, one jwtbind refuses (expired, another
 /// `iss` or `aud`, an unknown `kid`, a bad signature) and an `admit` refusal all get the 401.
 pub fn bearer[App: send, Ctx: send](
     token: Option[String],
@@ -81,15 +84,15 @@ pub fn bearer[App: send, Ctx: send](
         return None
     }
     let Ok(
-        binding,
+        verified,
     ) = jwtbind.verify_public(site.grant, std.http.copy_bytes(string.as_bytes(raw))) else {
         return None
     }
-    let mut principal: Bytes = list.with_capacity(1u64 + list.len(binding.caller.subject))
-    list.push(mut principal, binding.caller.issuer)
-    list.append(mut principal, binding.caller.subject)
+    let mut principal: Bytes = list.with_capacity(1u64 + list.len(verified.caller.subject))
+    list.push(mut principal, verified.caller.issuer)
+    list.append(mut principal, verified.caller.subject)
     let admit = site.admit
-    let Some(take value) = admit(binding.caller, site.app) else {
+    let Some(take value) = admit(verified, site.app) else {
         return None
     }
     Some(Admitted(principal: take principal, value: take value))
