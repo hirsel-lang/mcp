@@ -518,7 +518,7 @@ fn serve_ingress[App: send, Ctx: send](
         tasks,
         err,
         take cfg,
-        std.http.FixedRoutes(take routes),
+        take routes,
         promotion,
         take stop,
     )
