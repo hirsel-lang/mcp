@@ -1,11 +1,16 @@
 pkg_v1.Workspace(
     members: ["conformance/hirsel_harness", "conformance/router_harness"],
     dependencies: Some([
-        ("json_value", Published(package: "hirsel.ai/json_value", major: 1,
-            root: "sha256:47ff3ef7d444c8eefebd24553200a7c75fba06b878ba7da5091b90dd1e3d60f0",
-            locator: Git(url: "https://github.com/hirsel-lang/formats",
-                rev: "4b0ba073709d02c7809b41dff8eca9dd2f4973cc", reference: None, dir: Some("packages/json_value")),
-            authority: [])),
+        (
+            "json_value",
+            Published(
+                package: "hirsel.ai/json_value",
+                major: 1,
+                root: "sha256:c78d5b78c132a54f1176bf470c45dbe69b2732cdd2bc4fd83d7451348dcab70c",
+                locator: Registry("https://pkg.hirsel.ai"),
+                authority: [],
+            ),
+        ),
     ]),
     root_package: Some(Package(
         name: "hirsel.ai/mcp",
@@ -33,14 +38,22 @@ pkg_v1.Workspace(
             ("src/local_auth.hirsel", "local_auth"),
             ("src/sessions.hirsel", "sessions"),
         ],
-        dependencies: [("bitpack", Published(
-    package: "hirsel.ai/bitpack",
-    major: 1,
-    root: "sha256:fd8965f3285d418d92a77a72f13fec1166fd287a48ddbdaaf9a6a02c5b851416",
-    locator: Git(url: "https://github.com/hirsel-lang/bitpack",
-        rev: "0d14540a5197a5ca7c7786be5d10043b02a8585d", reference: None, dir: None),
-    authority: [],
-)), 
+        dependencies: [
+            (
+                "bitpack",
+                Published(
+                    package: "hirsel.ai/bitpack",
+                    major: 1,
+                    root: "sha256:fd8965f3285d418d92a77a72f13fec1166fd287a48ddbdaaf9a6a02c5b851416",
+                    locator: Git(
+                        url: "https://github.com/hirsel-lang/bitpack",
+                        rev: "0d14540a5197a5ca7c7786be5d10043b02a8585d",
+                        reference: None,
+                        dir: None,
+                    ),
+                    authority: [],
+                ),
+            ),
             ("json_value", Inherit),
             ("std", Toolchain(package: "std", major: 1, authority: [])),
             ("store", Toolchain(package: "store", major: 1, authority: [])),
@@ -75,68 +88,93 @@ pkg_v1.Workspace(
                 Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
             ],
             runs: [
-                ("hirsel.ai/mcp@1/laws/place_front_binds_streamed_tools", TestRun(
-                    root_limit: Some(1342177280),
-                    grant_change: Some(ReplaceNonDir([
-                        Clock, Random, Tasks, Telemetry,
-                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
-                        Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
-                    ])),
-                )),
-            ("hirsel.ai/mcp@1/laws/tool_context_reads_fixture", TestRun(grant_change: Some(ReplaceDirs([Dir(
-                ".")])))),
-            ("hirsel.ai/mcp@1/laws/dynamic_catalog_reloads_only_on_change", TestRun(grant_change: Some(
-                ReplaceDirs([Dir(".")])))),
-            ("hirsel.ai/mcp@1/laws/fixed_catalog_builds_once", TestRun(grant_change: Some(
-                ReplaceDirs([Dir(".")])))),
-            ("hirsel.ai/mcp@1/laws/serve_https_secret_bearer_round_trip", TestRun(
-                grant_change: Some(ReplaceNonDir([
-                    Clock,
-                    Random,
-                    Tasks,
-                    Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
-                    Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
-                    Net(Tls(
-                        "mcp.test,other.test 0-65535 Roots=sha256:53906a94010232965ca60d2a9d442f91dd1e70eab302bc5099f527e0db425d85")),
-                ])),
-            )),
-            ("hirsel.ai/mcp@1/laws/serve_unix_same_host_authenticated_round_trip", TestRun(
-                grant_change: Some(ReplaceNonDir([
-                    Clock,
-                    Random,
-                    Tasks,
-                    Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
-                    Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
-                    Net(UnixRoot(label: "mcp", path: ".")),
-                    Net(UnixListen(label: "mcp", path: "mcp-local.sock")),
-                    Net(UnixConnect(label: "mcp", path: "mcp-local.sock")),
-                    Net(UnixConnect(label: "mcp", path: "other.sock")),
-                ])),
-            )),
-            ("hirsel.ai/mcp@1/laws/serve_unix_refuses_tampering_replay_skew_and_tcp_downgrade", TestRun(
-                grant_change: Some(ReplaceNonDir([
-                    Clock,
-                    Random,
-                    Tasks,
-                    Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
-                    Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
-                    Net(UnixRoot(label: "mcp", path: ".")),
-                    Net(UnixListen(label: "mcp", path: "mcp-local-adv.sock")),
-                    Net(UnixConnect(label: "mcp", path: "mcp-local-adv.sock")),
-                ])),
-            )),
-            ("hirsel.ai/mcp@1/laws/serve_unix_refuses_slow_body_replay_rollback_header_presence_and_sweep_oom", TestRun(
-                grant_change: Some(ReplaceNonDir([
-                    Clock,
-                    Random,
-                    Tasks,
-                    Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
-                    Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
-                    Net(UnixRoot(label: "mcp", path: ".")),
-                    Net(UnixListen(label: "mcp", path: "mcp-local-4548r.sock")),
-                    Net(UnixConnect(label: "mcp", path: "mcp-local-4548r.sock")),
-                ])),
-            )),
+                (
+                    "hirsel.ai/mcp@1/laws/place_front_binds_streamed_tools",
+                    TestRun(
+                        root_limit: Some(1342177280),
+                        grant_change: Some(ReplaceNonDir([
+                            Clock,
+                            Random,
+                            Tasks,
+                            Telemetry,
+                            Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                            Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
+                        ])),
+                    ),
+                ),
+                (
+                    "hirsel.ai/mcp@1/laws/tool_context_reads_fixture",
+                    TestRun(grant_change: Some(ReplaceDirs([Dir(".")]))),
+                ),
+                (
+                    "hirsel.ai/mcp@1/laws/dynamic_catalog_reloads_only_on_change",
+                    TestRun(grant_change: Some(ReplaceDirs([Dir(".")]))),
+                ),
+                (
+                    "hirsel.ai/mcp@1/laws/fixed_catalog_builds_once",
+                    TestRun(grant_change: Some(ReplaceDirs([Dir(".")]))),
+                ),
+                (
+                    "hirsel.ai/mcp@1/laws/serve_https_secret_bearer_round_trip",
+                    TestRun(
+                        grant_change: Some(ReplaceNonDir([
+                            Clock,
+                            Random,
+                            Tasks,
+                            Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                            Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
+                            Net(Tls(
+                                "mcp.test,other.test 0-65535 Roots=sha256:53906a94010232965ca60d2a9d442f91dd1e70eab302bc5099f527e0db425d85",
+                            )),
+                        ])),
+                    ),
+                ),
+                (
+                    "hirsel.ai/mcp@1/laws/serve_unix_same_host_authenticated_round_trip",
+                    TestRun(
+                        grant_change: Some(ReplaceNonDir([
+                            Clock,
+                            Random,
+                            Tasks,
+                            Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                            Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
+                            Net(UnixRoot(label: "mcp", path: ".")),
+                            Net(UnixListen(label: "mcp", path: "mcp-local.sock")),
+                            Net(UnixConnect(label: "mcp", path: "mcp-local.sock")),
+                            Net(UnixConnect(label: "mcp", path: "other.sock")),
+                        ])),
+                    ),
+                ),
+                (
+                    "hirsel.ai/mcp@1/laws/serve_unix_refuses_tampering_replay_skew_and_tcp_downgrade",
+                    TestRun(
+                        grant_change: Some(ReplaceNonDir([
+                            Clock,
+                            Random,
+                            Tasks,
+                            Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                            Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
+                            Net(UnixRoot(label: "mcp", path: ".")),
+                            Net(UnixListen(label: "mcp", path: "mcp-local-adv.sock")),
+                            Net(UnixConnect(label: "mcp", path: "mcp-local-adv.sock")),
+                        ])),
+                    ),
+                ),
+                (
+                    "hirsel.ai/mcp@1/laws/serve_unix_refuses_slow_body_replay_rollback_header_presence_and_sweep_oom",
+                    TestRun(
+                        grant_change: Some(ReplaceNonDir([
+                            Clock,
+                            Random,
+                            Tasks,
+                            Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                            Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
+                            Net(UnixRoot(label: "mcp", path: ".")),
+                            Net(UnixListen(label: "mcp", path: "mcp-local-4548r.sock")),
+                            Net(UnixConnect(label: "mcp", path: "mcp-local-4548r.sock")),
+                        ])),
+                    ),
+                ),
             ],
         )),
     )),

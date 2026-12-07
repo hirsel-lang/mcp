@@ -88,6 +88,7 @@ fn place_front_binds_streamed_tools(
         subscription_read_bytes: None,
         frame_bytes: Some(65536),
         stream_queue: Some(4),
+        services: runner.no_services(),
     )
     let mint = runner.Mint(seed: (), mint: mint_binding, mint_bytes: 8192, mint_steps: 100000)
     let config: runner.PlaceConfig[
