@@ -1,0 +1,512 @@
+// Same-host Unix domain socket request authentication for MCP (`Hirsel-Local`).
+//
+// Security properties:
+// - Transport custody: server verification requires `std.http.TransportPeer.UnixPeer`
+//   (never accepts TCP/IP peers, preventing cross-transport downgrade or replay over TCP).
+// - Zero raw credential bytes on the wire, in config, or in diagnostics: clients hold a
+//   `Secret` with `mac` policy and compute HMAC-SHA256 inside host run-owned memory; servers
+//   narrow every registered key to `verify` (least privilege) and verify in constant time.
+// - Injective request binding: domain-separated, length-prefixed framing over HTTP method,
+//   target, Host, Origin, Mcp-Session-Id, MCP-Protocol-Version, Content-Type, Mcp-Method,
+//   Mcp-Name, peer key_id, nonce, Unix wall timestamp, and SHA-256 of the exact body bytes.
+// - Replay resistance: bounded wall-clock skew window plus bounded seen-nonce table that only
+//   records entries after HMAC verification succeeds, and fails closed (`Full`) on exhaustion.
+pub const SCHEME: String = "Hirsel-Local"
+
+pub const CHALLENGE: String = "Hirsel-Local"
+
+pub const DEFAULT_MAX_SKEW_MS: u64 = 30000
+
+pub const MAX_SKEW_MS: u64 = 300000
+
+pub const MAX_ID_LEN: u64 = 64
+
+const MIN_NONCE_HEX_LEN: u64 = 16
+
+const MAX_NONCE_HEX_LEN: u64 = 64
+
+const MAC_HEX_LEN: u64 = 64
+
+const HEADER_PREFIX: FrozenBytes = b"Hirsel-Local v=1,id="
+
+const DOMAIN: FrozenBytes = b"hirsel.ai/mcp/local-auth/v1\0"
+
+pub type Error: send =
+    InvalidId
+    | DuplicateId
+    | InvalidKey
+    | EmptyKeys
+    | InvalidSkew
+    | InvalidLimit
+    | Budget(Capacity)
+
+pub type SignError: key + send = InvalidId | Denied
+
+/// One authorized same-host peer key. Always holds a `verify`-narrowed `Secret`
+/// (least privilege: cannot sign) and never exposes raw key bytes.
+pub opaque type Key: send {
+    id: String,
+    key: Secret,
+}
+
+/// Verified same-host peer identity from a Unix domain socket request.
+pub type Verified: send {
+    id: String,
+    timestamp_ms: u64,
+}
+
+pub type CanonicalFields {
+    method: Bytes,
+    target: Bytes,
+    host: Bytes,
+    origin: Bytes,
+    session_id: Bytes,
+    protocol_version: Bytes,
+    content_type: Bytes,
+    mcp_method: Bytes,
+    mcp_name: Bytes,
+    body_sha256: Inline[u8, 32],
+}
+
+pub type Parsed {
+    id: String,
+    timestamp_ms: u64,
+    nonce: String,
+    tag: Bytes,
+}
+
+pub type Prechecked {
+    parsed: Parsed,
+    key_index: u64,
+    now_ms: u64,
+}
+
+pub type VerifyOutcome: send = Admitted(Verified) | Unauthorized | Unavailable
+
+type ReplayVerdict: key + send = Fresh | Replayed | Full
+
+type ReplayRequest: send = Check(String, String, u64, u64, Sender[ReplayVerdict])
+
+type ReplayGuard: send {
+    requests: Sender[ReplayRequest],
+}
+
+type ReplayTable: send {
+    requests: Receiver[ReplayRequest],
+    limit: u64,
+}
+
+/// Shared same-host verifier holding `verify`-only `Secret` handles, clock, skew window,
+/// and a handle to its bounded replay-guard task.
+pub opaque type Verifier: send {
+    keys: List[Key],
+    clock: Clock,
+    max_skew_ms: u64,
+    replay: ReplayGuard,
+}
+
+pub fn valid_id(id: String) -> bool noalloc {
+    let raw = string.as_bytes(id)
+    let n = list.len(raw)
+    if n == 0 || n > MAX_ID_LEN {
+        return false
+    }
+    for b in raw {
+        let ok = int.is_ascii_alpha(b)
+            || int.is_ascii_digit(b)
+            || b == b'.'
+            || b == b'_'
+            || b == b'-'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn is_lower_hex(b: u8) -> bool noalloc {
+    (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f')
+}
+
+/// Registers an authorized same-host peer key, narrowing `secret_key` to `verify` only.
+pub fn key(id: String, secret_key: Secret) -> Result[Key, Error] {
+    if !valid_id(id) {
+        return Error(InvalidId)
+    }
+    let narrowed = match secret.narrow(secret_key, "verify") {
+        Ok(take k) => take k,
+        Error(Invalid) => return Error(InvalidKey),
+        Error(Capacity(c)) => return Error(Budget(c)),
+    }
+    Ok(Key(id: string.from(id), key: take narrowed))
+}
+
+pub fn share_key(k: Key) -> Key {
+    Key(id: string.from(k.id), key: secret.share(k.key))
+}
+
+pub fn key_id(k: Key) -> View[String] in k noalloc {
+    view k.id
+}
+
+fn run_replay(take table: ReplayTable) waits {
+    let mut seen: Map[String, u64] = map.new()
+    map.reserve(mut seen, table.limit)
+    while let Ok(take req) = channel.receive(table.requests) {
+        let Check(take id, take nonce, now_ms, expires_ms, take reply) = take req
+        let mut composite = string.with_capacity(
+            string.byte_len(id) + 1u64 + string.byte_len(nonce),
+        )
+        string.push(mut composite, id)
+        string.push(mut composite, "\0")
+        string.push(mut composite, nonce)
+        let existing: Option[u64] = match map.get(seen, composite) {
+            Some(exp) => Some(exp),
+            None => None,
+        }
+        if let Some(existing_exp) = existing {
+            if existing_exp >= now_ms {
+                let _ = channel.try_send(reply, Replayed)
+                continue
+            }
+            let _ = map.remove(mut seen, composite)
+        }
+        if map.len(seen) >= table.limit {
+            let mut expired: List[String] = list.new()
+            for (entry_key, entry_exp) in seen {
+                if entry_exp < now_ms {
+                    list.push(mut expired, string.from(entry_key))
+                }
+            }
+            for entry_key in expired {
+                let _ = map.remove(mut seen, entry_key)
+            }
+            if map.len(seen) >= table.limit {
+                let _ = channel.try_send(reply, Full)
+                continue
+            }
+        }
+        map.insert(mut seen, take composite, expires_ms)
+        let _ = channel.try_send(reply, Fresh)
+    }
+}
+
+fn start_replay(tasks: Tasks, limit: u16) -> Result[(ReplayGuard, Task[()]), Error] {
+    if limit == 0 {
+        return Error(InvalidLimit)
+    }
+    let rows: u64 = int.widen(limit)
+    let (to, from): (Sender[ReplayRequest], Receiver[ReplayRequest]) = channel.new(16)
+    let table = ReplayTable(requests: take from, limit: rows)
+    match task.try_spawn(tasks, bytes 65536 + 256 * rows, take table, run_replay) {
+        Ok(take owner) => Ok((ReplayGuard(requests: take to), take owner)),
+        Error((e, _)) => Error(Budget(e)),
+    }
+}
+
+fn check_replay(
+    guard: ReplayGuard,
+    id: String,
+    nonce: String,
+    now_ms: u64,
+    expires_ms: u64,
+) -> Result[ReplayVerdict, ()] waits {
+    let (to, from): (Sender[ReplayVerdict], Receiver[ReplayVerdict]) = channel.new(1)
+    if let Error(
+        _,
+    ) = channel.send(
+        guard.requests,
+        Check(string.from(id), string.from(nonce), now_ms, expires_ms, take to),
+    ) {
+        return Error(())
+    }
+    match channel.receive(from) {
+        Ok(verdict) => Ok(verdict),
+        Error(_) => Error(()),
+    }
+}
+
+/// Starts a same-host verifier and its bounded replay-guard task. Keep the returned `Task[()]`
+/// alive while serving.
+pub fn start_verifier(
+    tasks: Tasks,
+    clock: Clock,
+    take keys: List[Key],
+    max_skew_ms: u64,
+    replay_limit: u16,
+) -> Result[(Verifier, Task[()]), Error] {
+    if list.len(keys) == 0 {
+        return Error(EmptyKeys)
+    }
+    if max_skew_ms == 0 || max_skew_ms > MAX_SKEW_MS {
+        return Error(InvalidSkew)
+    }
+    let n = list.len(keys)
+    for i in 0u64 .. n {
+        for j in (i + 1u64) .. n {
+            if keys[i].id == keys[j].id {
+                return Error(DuplicateId)
+            }
+        }
+    }
+    let (take replay, take owner) = start_replay(tasks, replay_limit)?
+    Ok((Verifier(keys: take keys, clock, max_skew_ms, replay: take replay), take owner))
+}
+
+pub fn share_verifier(v: Verifier) -> Verifier {
+    let mut shared: List[Key] = list.with_capacity(list.len(v.keys))
+    for k in v.keys {
+        list.push(mut shared, share_key(k))
+    }
+    Verifier(
+        keys: take shared,
+        clock: v.clock,
+        max_skew_ms: v.max_skew_ms,
+        replay: ReplayGuard(requests: channel.sender(v.replay.requests)),
+    )
+}
+
+fn push_u64_be(mut out: Bytes, value: u64) {
+    list.push(mut out, int.narrow((value >> 56u64) & 0xffu64))
+    list.push(mut out, int.narrow((value >> 48u64) & 0xffu64))
+    list.push(mut out, int.narrow((value >> 40u64) & 0xffu64))
+    list.push(mut out, int.narrow((value >> 32u64) & 0xffu64))
+    list.push(mut out, int.narrow((value >> 24u64) & 0xffu64))
+    list.push(mut out, int.narrow((value >> 16u64) & 0xffu64))
+    list.push(mut out, int.narrow((value >> 8u64) & 0xffu64))
+    list.push(mut out, int.narrow(value & 0xffu64))
+}
+
+fn push_field(mut out: Bytes, value: Bytes) {
+    push_u64_be(mut out, list.len(value))
+    list.append(mut out, value)
+}
+
+pub fn canonical_input(
+    fields: CanonicalFields,
+    id: String,
+    timestamp_ms: u64,
+    nonce: String,
+) -> Bytes {
+    let mut out: Bytes = list.with_capacity(512)
+    list.append(mut out, bytebuf.as_bytes(DOMAIN))
+    push_field(mut out, fields.method)
+    push_field(mut out, fields.target)
+    push_field(mut out, fields.host)
+    push_field(mut out, fields.origin)
+    push_field(mut out, fields.session_id)
+    push_field(mut out, fields.protocol_version)
+    push_field(mut out, fields.content_type)
+    push_field(mut out, fields.mcp_method)
+    push_field(mut out, fields.mcp_name)
+    push_field(mut out, string.as_bytes(id))
+    push_field(mut out, string.as_bytes(nonce))
+    push_u64_be(mut out, timestamp_ms)
+    list.append(mut out, bytebuf.view_inline(fields.body_sha256, 0, 32))
+    take out
+}
+
+/// Signs an outbound same-host HTTP request using a `Secret` whose policy permits `mac`.
+/// The returned `Authorization` field value contains only public metadata and a one-time MAC.
+pub fn sign_header(
+    signing_key: Secret,
+    id: String,
+    clock: Clock,
+    random: Random,
+    fields: CanonicalFields,
+) -> Result[String, SignError] {
+    if !valid_id(id) {
+        return Error(InvalidId)
+    }
+    let mut raw_nonce: Bytes = list.with_capacity(16)
+    for _ in 0u64 .. 16u64 {
+        list.push(mut raw_nonce, 0u8)
+    }
+    host.random(random, mut raw_nonce)
+    let mut nonce = string.with_capacity(32)
+    std.hex.encode(mut nonce, raw_nonce)
+    let ts = host.wall_ms(clock)
+    let canonical = canonical_input(fields, id, ts, nonce)
+    let tag = match secret.hmac_sha256(signing_key, canonical) {
+        Ok(t) => t,
+        Error(_) => return Error(Denied),
+    }
+    let mut out = string.with_capacity(160)
+    string.push(mut out, "Hirsel-Local v=1,id=")
+    string.push(mut out, id)
+    string.push(mut out, ",ts=")
+    string.push_u64(mut out, ts)
+    string.push(mut out, ",nonce=")
+    string.push(mut out, nonce)
+    string.push(mut out, ",mac=")
+    std.hex.encode(mut out, bytebuf.view_inline(tag, 0, 32))
+    Ok(take out)
+}
+
+fn find_bytes(haystack: Bytes, start: u64, needle: Bytes) -> Option[u64] noalloc {
+    let n = list.len(haystack)
+    let m = list.len(needle)
+    if m == 0 || start > n || m > n - start {
+        return None
+    }
+    let last = n - m
+    let mut i = start
+    while i <= last {
+        if list.slice(haystack, i, i + m) == needle {
+            return Some(i)
+        }
+        i += 1u64
+    }
+    None
+}
+
+fn parse_u64_strict(raw: Bytes) -> Option[u64] noalloc {
+    let n = list.len(raw)
+    if n == 0 || n > 20 {
+        return None
+    }
+    if n > 1 && raw[0] == b'0' {
+        return None
+    }
+    let mut acc = 0u64
+    for b in raw {
+        if b < b'0' || b > b'9' {
+            return None
+        }
+        let d: u64 = int.widen(b - b'0')
+        if acc > (18446744073709551615u64 - d) / 10u64 {
+            return None
+        }
+        acc = acc * 10u64 + d
+    }
+    Some(acc)
+}
+
+pub fn parse_header(raw: Bytes) -> Option[Parsed] {
+    let prefix = bytebuf.as_bytes(HEADER_PREFIX)
+    let prefix_len = list.len(prefix)
+    if list.len(raw) < prefix_len || list.slice(raw, 0, prefix_len) != prefix {
+        return None
+    }
+    let ts_marker = b",ts="
+    let nonce_marker = b",nonce="
+    let mac_marker = b",mac="
+    let Some(ts_at) = find_bytes(raw, prefix_len, ts_marker) else {
+        return None
+    }
+    let Ok(
+        take id,
+    ) = string.from_utf8(std.http.copy_bytes(list.slice(raw, prefix_len, ts_at))) else {
+        return None
+    }
+    if !valid_id(id) {
+        return None
+    }
+    let ts_start = ts_at + list.len(ts_marker)
+    let Some(nonce_at) = find_bytes(raw, ts_start, nonce_marker) else {
+        return None
+    }
+    let Some(timestamp_ms) = parse_u64_strict(list.slice(raw, ts_start, nonce_at)) else {
+        return None
+    }
+    let nonce_start = nonce_at + list.len(nonce_marker)
+    let Some(mac_at) = find_bytes(raw, nonce_start, mac_marker) else {
+        return None
+    }
+    let nonce_bytes = list.slice(raw, nonce_start, mac_at)
+    let nonce_len = list.len(nonce_bytes)
+    if nonce_len < MIN_NONCE_HEX_LEN || nonce_len > MAX_NONCE_HEX_LEN {
+        return None
+    }
+    for b in nonce_bytes {
+        if !is_lower_hex(b) {
+            return None
+        }
+    }
+    let Ok(take nonce) = string.from_utf8(std.http.copy_bytes(nonce_bytes)) else {
+        return None
+    }
+    let mac_start = mac_at + list.len(mac_marker)
+    let mac_hex = list.slice(raw, mac_start, list.len(raw))
+    if list.len(mac_hex) != MAC_HEX_LEN {
+        return None
+    }
+    for b in mac_hex {
+        if !is_lower_hex(b) {
+            return None
+        }
+    }
+    let mut tag: Bytes = list.with_capacity(32)
+    if !std.hex.decode(mut tag, mac_hex) || list.len(tag) != 32 {
+        return None
+    }
+    Some(Parsed(id: take id, timestamp_ms, nonce: take nonce, tag: take tag))
+}
+
+fn find_key_index(keys: List[Key], id: String) -> Option[u64] noalloc {
+    for i in 0u64 .. list.len(keys) {
+        if keys[i].id == id {
+            return Some(i)
+        }
+    }
+    None
+}
+
+/// Pre-body gate: enforces Unix transport custody (`UnixPeer`), absence of query/duplicate
+/// credentials, header syntax, timestamp freshness, and known peer ID before reading any body.
+pub fn precheck_unix_request(
+    verifier: Verifier,
+    peer: std.http.TransportPeer,
+    auth_header: Option[Bytes],
+    has_duplicate_auth: bool,
+    has_query_token: bool,
+) -> Option[Prechecked] {
+    if peer != UnixPeer || has_duplicate_auth || has_query_token {
+        return None
+    }
+    let Some(raw) = auth_header else {
+        return None
+    }
+    let Some(take parsed) = parse_header(raw) else {
+        return None
+    }
+    let now_ms = host.wall_ms(verifier.clock)
+    let diff = if now_ms >= parsed.timestamp_ms {
+        now_ms - parsed.timestamp_ms
+    } else {
+        parsed.timestamp_ms - now_ms
+    }
+    if diff > verifier.max_skew_ms {
+        return None
+    }
+    let Some(key_index) = find_key_index(verifier.keys, parsed.id) else {
+        return None
+    }
+    Some(Prechecked(parsed: take parsed, key_index, now_ms))
+}
+
+/// Post-body verification: constant-time host HMAC-SHA256 verification followed by
+/// bounded replay detection (only recording nonces after the MAC passes).
+pub fn finish_unix_verify(
+    verifier: Verifier,
+    take pre: Prechecked,
+    fields: CanonicalFields,
+) -> VerifyOutcome waits {
+    let Prechecked(parsed: take parsed, key_index, now_ms) = take pre
+    let Parsed(id: take id, timestamp_ms, nonce: take nonce, tag: take tag) = take parsed
+    let canonical = canonical_input(fields, id, timestamp_ms, nonce)
+    let verified = match secret.verify_hmac_sha256(verifier.keys[key_index].key, canonical, tag) {
+        Ok(ok) => ok,
+        Error(_) => false,
+    }
+    if !verified {
+        return Unauthorized
+    }
+    let expires_ms = int.saturating_add(timestamp_ms, verifier.max_skew_ms)
+    match check_replay(verifier.replay, id, nonce, now_ms, expires_ms) {
+        Ok(Fresh) => Admitted(Verified(id: take id, timestamp_ms)),
+        Ok(Replayed) => Unauthorized,
+        Ok(Full) => Unavailable,
+        Error(()) => Unavailable,
+    }
+}

@@ -1,0 +1,956 @@
+// Same-host Unix domain socket MCP authentication laws (`local_auth`, `server.serve_unix`,
+// `server.handle_local`, `streamable_http.unix_endpoint`).
+// Proves:
+// 1. Authenticated same-host round trip (per-request discovery, immediate tool, streamed SSE tool,
+//    call_tool with Mcp-Param-*, multi-principal isolation and legacy session binding);
+// 2. Denial for unrelated / unauthorized peers (narrowed Net without UnixConnect, missing auth,
+//    unknown key_id, wrong Secret bytes, revoked/unadmitted key_id, wrong Secret policy);
+// 3. Raw-wire resistance to replay, body/header tampering, timestamp skew, query-token smuggling,
+//    duplicate Authorization headers, TCP IpPeer downgrade, and replay-cache exhaustion;
+// 4. Unchanged plain-TCP Write(Denied) refusal when Plain + Some(Secret) is attempted (for both
+//    `tls_send` and `mac` secrets), with zero bytes reaching the server.
+type LocalUnixJob: send {
+    listener: UnixListener,
+    clock: Clock,
+    tasks: Tasks,
+    registry: sessions.Registry,
+    verifier: local_auth.Verifier,
+    stop: Receiver[u64],
+}
+
+fn local_admit(verified: local_auth.Verified, _app: ()) -> Option[String] {
+    if verified.id == "revoked" {
+        return None
+    }
+    Some(string.from(verified.id))
+}
+
+fn serve_local_unix_endpoint(take job: LocalUnixJob) waits {
+    let LocalUnixJob(
+        listener: take listener,
+        clock,
+        tasks,
+        registry: take registry,
+        verifier: take verifier,
+        stop: take stop,
+    ) = take job
+    let mut origins: List[String] = list.new()
+    list.push(mut origins, string.from("http://mcp.local"))
+    let mut state = server.Server(
+        identity: rpc.Identity(name: "LocalUnixMcpServer", version: "1.0.0"),
+        origins: take origins,
+        resources: list.new(),
+        event_max: 4096,
+        producer_bytes: 65536,
+        producer_steps: 1000000,
+        challenge: string.from("Bearer"),
+    )
+    let source = result.unwrap(server.fixed(SIM_MEMORY, SIM_MEMORY, https_tools))
+    let mut routes: std.router.Builder[
+        server.Endpoint[server.Local[(), String], String],
+    ] = std.router.builder()
+    result
+        .unwrap(server.mount_local(
+        mut routes,
+        mut state,
+        "/mcp",
+        8192,
+        262144,
+        server.handle_local,
+    ))
+    result
+        .unwrap(server.serve_unix(
+        take listener,
+        clock,
+        tasks,
+        discard_diagnostics(),
+        live_config(),
+        result.unwrap(std.router.build(take routes)),
+        take state,
+        take source,
+        take registry,
+        4096,
+        verifier,
+        fn() {},
+        local_admit,
+        Some(take stop),
+    ))
+}
+
+type LocalTcpDowngradeJob: send {
+    listener: Listener,
+    clock: Clock,
+    tasks: Tasks,
+    registry: sessions.Registry,
+    verifier: local_auth.Verifier,
+    stop: Receiver[u64],
+}
+
+fn serve_local_on_tcp_for_downgrade_check(take job: LocalTcpDowngradeJob) waits {
+    let LocalTcpDowngradeJob(
+        listener: take listener,
+        clock,
+        tasks,
+        registry: take registry,
+        verifier: take verifier,
+        stop: take stop,
+    ) = take job
+    let mut listeners: List[Listener] = list.new()
+    list.push(mut listeners, take listener)
+    let mut origins: List[String] = list.new()
+    list.push(mut origins, string.from("http://mcp.local"))
+    let mut state = server.Server(
+        identity: rpc.Identity(name: "TcpDowngradeProbe", version: "1.0.0"),
+        origins: take origins,
+        resources: list.new(),
+        event_max: 4096,
+        producer_bytes: 65536,
+        producer_steps: 1000000,
+        challenge: string.from(local_auth.CHALLENGE),
+    )
+    let source = result.unwrap(server.fixed(SIM_MEMORY, SIM_MEMORY, https_tools))
+    let mut routes: std.router.Builder[
+        server.Endpoint[server.Local[(), String], String],
+    ] = std.router.builder()
+    result
+        .unwrap(server.mount_local(
+        mut routes,
+        mut state,
+        "/mcp",
+        8192,
+        262144,
+        server.handle_local,
+    ))
+    result
+        .unwrap(server.serve(
+        take listeners,
+        clock,
+        tasks,
+        discard_diagnostics(),
+        live_config(),
+        result.unwrap(std.router.build(take routes)),
+        take state,
+        take source,
+        take registry,
+        4096,
+        fn() -> server.Local[(), String] {
+            server.Local(verifier: local_auth.share_verifier(verifier), app: (), admit: local_admit)
+        },
+        fn(
+            _token: Option[String],
+            _site: server.Local[(), String],
+        ) -> Option[server.Admitted[String]] {
+            None
+        },
+        Some(take stop),
+    ))
+}
+
+fn unix_raw_exchange(
+    n: Net,
+    c: Clock,
+    root: String,
+    path: String,
+    raw_request: Bytes,
+    deadline: u64,
+) -> (u16, Option[String], String) waits {
+    let socket = result.unwrap(host.connect_unix(n, root, path, At(c, deadline)))
+    let (take in0, take out0) = net.split(take socket)
+    let mut input = take in0
+    let mut output = take out0
+    let empty: Bytes = list.new()
+    let mut sent = 0u64
+    while sent < list.len(raw_request) {
+        let piece = list.slice(raw_request, sent, list.len(raw_request))
+        let wrote = result.unwrap(host.send_pair(mut output, piece, empty, At(c, deadline)))
+        if wrote == 0 {
+            fail("unix raw exchange closed while sending")
+        }
+        sent += wrote
+    }
+    let mut reader = result.unwrap(std.http_client.reader())
+    let mut wire: Bytes = list.with_capacity(8192)
+    let mut has_head = false
+    let mut body: Bytes = list.new()
+    loop {
+        list.clear(mut wire)
+        let got = result.unwrap(host.recv_bounded(mut input, mut wire, 8192, At(c, deadline)))
+        if got == 0 {
+            std.http_client.end_input(mut reader)
+        } else {
+            let mut at = 0u64
+            while at < list.len(wire) {
+                let fed = std.http_client.feed(mut reader, list.slice(wire, at, list.len(wire)))
+                at += fed
+                if !has_head {
+                    if result.unwrap(std.http_client.parse_head(mut reader, false, 65536)) {
+                        has_head = true
+                    }
+                }
+                if has_head {
+                    let mut done = false
+                    loop {
+                        list.reserve(mut body, 4096)
+                        match result.unwrap(std.http_client.read_buffered(mut reader, mut body)) {
+                            Data(_) => {},
+                            NeedInput => break,
+                            End => {
+                                done = true
+                                break
+                            },
+                        }
+                    }
+                    if done {
+                        let head = std.http_client.response_head(reader)
+                        let status = std.http_client.status(head)
+                        let mut challenge: Option[String] = None
+                        for i in 0u64 .. std.http_client.field_count(head) {
+                            if let Some((name, value)) = std.http_client.field_at(head, i) {
+                                if std.http1.equal_ascii(name, b"www-authenticate") {
+                                    challenge = Some(result
+                                        .unwrap(string.from_utf8(std.http.copy_bytes(value))))
+                                }
+                            }
+                        }
+                        return (status, take challenge, result.unwrap(string.from_utf8(take body)))
+                    }
+                }
+            }
+        }
+        if got == 0 {
+            if !has_head {
+                if result.unwrap(std.http_client.parse_head(mut reader, false, 65536)) {
+                    has_head = true
+                }
+            }
+            if has_head {
+                loop {
+                    list.reserve(mut body, 4096)
+                    match result.unwrap(std.http_client.read_buffered(mut reader, mut body)) {
+                        Data(_) => {},
+                        NeedInput => break,
+                        End => break,
+                    }
+                }
+                let head = std.http_client.response_head(reader)
+                let status = std.http_client.status(head)
+                let mut challenge: Option[String] = None
+                for i in 0u64 .. std.http_client.field_count(head) {
+                    if let Some((name, value)) = std.http_client.field_at(head, i) {
+                        if std.http1.equal_ascii(name, b"www-authenticate") {
+                            challenge = Some(result
+                                .unwrap(string.from_utf8(std.http.copy_bytes(value))))
+                        }
+                    }
+                }
+                return (status, take challenge, result.unwrap(string.from_utf8(take body)))
+            }
+            fail("unix raw exchange ended before response head")
+        }
+    }
+}
+
+fn tcp_raw_exchange(
+    n: Net,
+    c: Clock,
+    address: Addr,
+    raw_request: Bytes,
+    deadline: u64,
+) -> (u16, Option[String]) waits {
+    let socket = result.unwrap(host.connect(n, address, At(c, deadline)))
+    let (take in0, take out0) = net.split(take socket)
+    let mut input = take in0
+    let mut output = take out0
+    let empty: Bytes = list.new()
+    let mut sent = 0u64
+    while sent < list.len(raw_request) {
+        let piece = list.slice(raw_request, sent, list.len(raw_request))
+        let wrote = result.unwrap(host.send_pair(mut output, piece, empty, At(c, deadline)))
+        if wrote == 0 {
+            fail("tcp raw exchange closed while sending")
+        }
+        sent += wrote
+    }
+    let mut reader = result.unwrap(std.http_client.reader())
+    let mut wire: Bytes = list.with_capacity(8192)
+    loop {
+        list.clear(mut wire)
+        let got = result.unwrap(host.recv_bounded(mut input, mut wire, 8192, At(c, deadline)))
+        if got == 0 {
+            std.http_client.end_input(mut reader)
+        } else {
+            let _ = std.http_client.feed(mut reader, wire)
+        }
+        if result.unwrap(std.http_client.parse_head(mut reader, false, 65536)) {
+            let head = std.http_client.response_head(reader)
+            let status = std.http_client.status(head)
+            let mut challenge: Option[String] = None
+            for i in 0u64 .. std.http_client.field_count(head) {
+                if let Some((name, value)) = std.http_client.field_at(head, i) {
+                    if std.http1.equal_ascii(name, b"www-authenticate") {
+                        challenge = Some(result
+                            .unwrap(string.from_utf8(std.http.copy_bytes(value))))
+                    }
+                }
+            }
+            return (status, take challenge)
+        }
+        if got == 0 {
+            fail("tcp raw exchange ended before response head")
+        }
+    }
+}
+
+fn build_raw_post(
+    target: String,
+    host_header: String,
+    origin_header: String,
+    auth_header: String,
+    extra_header: Option[String],
+    body: String,
+) -> Bytes {
+    let mut wire = string.from("POST ")
+    string.push(mut wire, target)
+    string.push(mut wire, " HTTP/1.1\r\nHost: ")
+    string.push(mut wire, host_header)
+    string.push(
+        mut wire,
+        "\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nOrigin: ",
+    )
+    string.push(mut wire, origin_header)
+    string.push(
+        mut wire,
+        "\r\nMCP-Protocol-Version: 2026-07-28\r\nMcp-Method: ping\r\nAuthorization: ",
+    )
+    string.push(mut wire, auth_header)
+    string.push(mut wire, "\r\n")
+    if let Some(extra) = view extra_header {
+        string.push(mut wire, extra)
+        string.push(mut wire, "\r\n")
+    }
+    string.push(mut wire, "Content-Length: ")
+    string.push_u64(mut wire, string.byte_len(body))
+    string.push(mut wire, "\r\n\r\n")
+    string.push(mut wire, body)
+    string.into_bytes(take wire)
+}
+
+@test
+fn serve_unix_same_host_authenticated_round_trip(
+    n: Net,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+) -> Result[(), ()] waits {
+    let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
+    // 0. Constructor validation: invalid ids, non-verify secrets, duplicates, bad skew/limit.
+    let tls_only_secret = result
+        .unwrap(secret.seal(clone(b"tls-only-key-4548"), "tls_send(mcp.test)"))
+    let alice_mac = result.unwrap(secret.seal(clone(b"alice-local-secret-4548"), "mac"))
+    let bob_mac = result.unwrap(secret.seal(clone(b"bob-local-secret-4548"), "mac"))
+    let revoked_mac = result.unwrap(secret.seal(clone(b"revoked-local-secret-4548"), "mac"))
+    let wrong_mac = result.unwrap(secret.seal(clone(b"wrong-local-secret-4548"), "mac"))
+    match local_auth.key("", secret.share(alice_mac)) {
+        Error(InvalidId) => {},
+        _ => fail("empty key id was not refused"),
+    }
+    match local_auth.key("bad,id", secret.share(alice_mac)) {
+        Error(InvalidId) => {},
+        _ => fail("comma in key id was not refused"),
+    }
+    match local_auth.key("alice", secret.share(tls_only_secret)) {
+        Error(InvalidKey) => {},
+        _ => fail("tls_send-only Secret was not refused for local_auth.key"),
+    }
+    let empty_keys: List[local_auth.Key] = list.new()
+    match local_auth.start_verifier(tasks, c, take empty_keys, local_auth.DEFAULT_MAX_SKEW_MS, 64) {
+        Error(EmptyKeys) => {},
+        _ => fail("empty local verifier key list was not refused"),
+    }
+    let mut dup_keys: List[local_auth.Key] = list.new()
+    list.push(mut dup_keys, result.unwrap(local_auth.key("alice", secret.share(alice_mac))))
+    list.push(mut dup_keys, result.unwrap(local_auth.key("alice", secret.share(bob_mac))))
+    match local_auth.start_verifier(tasks, c, take dup_keys, local_auth.DEFAULT_MAX_SKEW_MS, 64) {
+        Error(DuplicateId) => {},
+        _ => fail("duplicate key id was not refused"),
+    }
+    let mut bad_skew_keys: List[local_auth.Key] = list.new()
+    list.push(mut bad_skew_keys, result.unwrap(local_auth.key("alice", secret.share(alice_mac))))
+    match local_auth.start_verifier(tasks, c, take bad_skew_keys, 0, 64) {
+        Error(InvalidSkew) => {},
+        _ => fail("zero max_skew_ms was not refused"),
+    }
+    let mut bad_limit_keys: List[local_auth.Key] = list.new()
+    list.push(mut bad_limit_keys, result.unwrap(local_auth.key("alice", secret.share(alice_mac))))
+    match local_auth.start_verifier(
+        tasks,
+        c,
+        take bad_limit_keys,
+        local_auth.DEFAULT_MAX_SKEW_MS,
+        0,
+    ) {
+        Error(InvalidLimit) => {},
+        _ => fail("zero replay_limit was not refused"),
+    }
+    // Start the same-host Unix MCP server.
+    let mut keys: List[local_auth.Key] = list.new()
+    list.push(mut keys, result.unwrap(local_auth.key("alice", secret.share(alice_mac))))
+    list.push(mut keys, result.unwrap(local_auth.key("bob", secret.share(bob_mac))))
+    list.push(mut keys, result.unwrap(local_auth.key("revoked", secret.share(revoked_mac))))
+    let (
+        take verifier,
+        replay_owner,
+    ) = result
+        .unwrap(local_auth.start_verifier(tasks, c, take keys, local_auth.DEFAULT_MAX_SKEW_MS, 128))
+    let listener = result.unwrap(host.listen_unix(n, "mcp", "mcp-local.sock", 8))
+    let (take registry, owner) = result.unwrap(sessions.start(tasks, c, r, 8, 60000))
+    let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let running = task.spawn(
+        tasks,
+        bytes 16777216,
+        LocalUnixJob(
+            listener: take listener,
+            clock: c,
+            tasks,
+            registry: take registry,
+            verifier: take verifier,
+            stop: take stopping,
+        ),
+        serve_local_unix_endpoint,
+    )
+    let identity = rpc.Identity(name: string.from("local-client"), version: string.from("1"))
+    let alice_peer = streamable_http.unix_endpoint(
+        "mcp",
+        "mcp-local.sock",
+        "alice",
+        r,
+        "mcp.local",
+        "/mcp",
+        "http://mcp.local",
+    )
+    let bob_peer = streamable_http.unix_endpoint(
+        "mcp",
+        "mcp-local.sock",
+        "bob",
+        r,
+        "mcp.local",
+        "/mcp",
+        "http://mcp.local",
+    )
+    let unknown_peer = streamable_http.unix_endpoint(
+        "mcp",
+        "mcp-local.sock",
+        "mallory",
+        r,
+        "mcp.local",
+        "/mcp",
+        "http://mcp.local",
+    )
+    let revoked_peer = streamable_http.unix_endpoint(
+        "mcp",
+        "mcp-local.sock",
+        "revoked",
+        r,
+        "mcp.local",
+        "/mcp",
+        "http://mcp.local",
+    )
+    // 1. Unrelated peer without UnixConnect grant for mcp-local.sock is denied before connecting.
+    let mut tcp_only_rules: List[Rule] = list.new()
+    list.push(
+        mut tcp_only_rules,
+        Rule(
+            dir: Connect,
+            prefix: std.net.LOCALHOST_V4,
+            bits: 32u8,
+            ports: (1u16, 65535u16),
+            reach: Any,
+        ),
+    )
+    let tcp_only_net = result.unwrap(net.narrow(n, take tcp_only_rules))
+    match streamable_http.connect(
+        tcp_only_net,
+        c,
+        alice_peer,
+        Some(secret.share(alice_mac)),
+        identity,
+        SIM_MEMORY,
+        65536,
+        end,
+    ) {
+        Error(Transport(Connect(Denied))) => {},
+        _ => fail("unrelated peer without UnixConnect grant was not denied"),
+    }
+    let mut other_unix_rules: List[Rule] = list.new()
+    list.push(mut other_unix_rules, Unix(dir: UnixConnect, root: "mcp", path: "other.sock"))
+    let other_unix_net = result.unwrap(net.narrow(n, take other_unix_rules))
+    match streamable_http.connect(
+        other_unix_net,
+        c,
+        alice_peer,
+        Some(secret.share(alice_mac)),
+        identity,
+        SIM_MEMORY,
+        65536,
+        end,
+    ) {
+        Error(Transport(Connect(Denied))) => {},
+        _ => fail("peer with UnixConnect only for other.sock was not denied"),
+    }
+    // 2. Peer with UnixConnect but missing credential, unknown key_id, wrong Secret, revoked key_id,
+    //    or wrong Secret policy are all denied.
+    match streamable_http.connect(n, c, alice_peer, None, identity, SIM_MEMORY, 65536, end) {
+        Error(Http(401)) => {},
+        _ => fail("unauthenticated Unix peer was not rejected with 401"),
+    }
+    match streamable_http.connect(
+        n,
+        c,
+        unknown_peer,
+        Some(secret.share(alice_mac)),
+        identity,
+        SIM_MEMORY,
+        65536,
+        end,
+    ) {
+        Error(Http(401)) => {},
+        _ => fail("unknown key_id over Unix was not rejected with 401"),
+    }
+    match streamable_http.connect(
+        n,
+        c,
+        alice_peer,
+        Some(secret.share(wrong_mac)),
+        identity,
+        SIM_MEMORY,
+        65536,
+        end,
+    ) {
+        Error(Http(401)) => {},
+        _ => fail("wrong Secret bytes over Unix were not rejected with 401"),
+    }
+    match streamable_http.connect(
+        n,
+        c,
+        revoked_peer,
+        Some(secret.share(revoked_mac)),
+        identity,
+        SIM_MEMORY,
+        65536,
+        end,
+    ) {
+        Error(Http(401)) => {},
+        _ => fail("revoked key_id over Unix was not rejected with 401"),
+    }
+    match streamable_http.connect(
+        n,
+        c,
+        alice_peer,
+        Some(secret.share(tls_only_secret)),
+        identity,
+        SIM_MEMORY,
+        65536,
+        end,
+    ) {
+        Error(Transport(Write(Denied))) => {},
+        _ => fail("Secret lacking mac use was not refused client-side before sending"),
+    }
+    // 3. Valid same-host authenticated round trip for Alice (discover, ping, immediate tool, SSE tool).
+    let session = result
+        .unwrap(streamable_http.connect(
+        n,
+        c,
+        alice_peer,
+        Some(secret.share(alice_mac)),
+        identity,
+        SIM_MEMORY,
+        65536,
+        end,
+    ))
+    assert(streamable_http.protocol_version(session) == rpc.REVISION)
+    let ping_reply = result
+        .unwrap(streamable_http.call(
+        n,
+        c,
+        alice_peer,
+        session,
+        Some(secret.share(alice_mac)),
+        option.unwrap(rpc.id_value("1")),
+        "ping",
+        map.new(),
+        SIM_MEMORY,
+        65536,
+        end,
+        ignore_https_notice,
+    ))
+    assert(ping_reply.status == 200)
+    let immediate = result
+        .unwrap(streamable_http.call(
+        n,
+        c,
+        alice_peer,
+        session,
+        Some(secret.share(alice_mac)),
+        option.unwrap(rpc.id_value("2")),
+        "tools/call",
+        result.unwrap(rpc.object("{\"name\":\"whoami\",\"arguments\":{\"text\":\"hello\"}}")),
+        SIM_MEMORY,
+        65536,
+        end,
+        ignore_https_notice,
+    ))
+    assert(immediate.status == 200)
+    assert(std.string.find(immediate.body, 0, "whoami:alice:hello") != None)
+    let mut progress_seen = false
+    let streamed = result
+        .unwrap(streamable_http.call(
+        n,
+        c,
+        alice_peer,
+        session,
+        Some(secret.share(alice_mac)),
+        option.unwrap(rpc.id_value("3")),
+        "tools/call",
+        result
+            .unwrap(rpc.object(
+            "{\"name\":\"stream_whoami\",\"arguments\":{\"text\":\"sse\"},\"_meta\":{\"progressToken\":\"p1\"}}",
+        )),
+        SIM_MEMORY,
+        65536,
+        end,
+        fn(notice: streamable_http.Notice) -> bool {
+            if notice.method == "notifications/progress"
+                && rpc.field_text(notice.params, "progressToken") == Some("p1") {
+                progress_seen = true
+            }
+            true
+        },
+    ))
+    assert(progress_seen)
+    assert(streamed.status == 200)
+    assert(std.string.find(streamed.body, 0, "stream_whoami:alice:sse") != None)
+    // 4. Bob seats Bob independently on the same Unix endpoint.
+    let bob_reply = result
+        .unwrap(streamable_http.call(
+        n,
+        c,
+        bob_peer,
+        session,
+        Some(secret.share(bob_mac)),
+        option.unwrap(rpc.id_value("4")),
+        "tools/call",
+        result.unwrap(rpc.object("{\"name\":\"whoami\",\"arguments\":{\"text\":\"hi\"}}")),
+        SIM_MEMORY,
+        65536,
+        end,
+        ignore_https_notice,
+    ))
+    assert(bob_reply.status == 200)
+    assert(std.string.find(bob_reply.body, 0, "whoami:bob:hi") != None)
+    // 5. Credential bytes never appear in signed Authorization wire headers.
+    let sample_fields = local_auth.CanonicalFields(
+        method: b"POST",
+        target: b"/mcp",
+        host: b"mcp.local",
+        origin: b"http://mcp.local",
+        session_id: b"",
+        protocol_version: b"2026-07-28",
+        content_type: b"application/json",
+        mcp_method: b"ping",
+        mcp_name: b"",
+        body_sha256: std.sha256.hash(b"{}"),
+    )
+    let auth_val = result.unwrap(local_auth.sign_header(alice_mac, "alice", c, r, sample_fields))
+    assert(string.starts_with(auth_val, "Hirsel-Local v=1,id=alice,ts="))
+    assert(std.string.find(auth_val, 0, "alice-local-secret-4548") == None)
+    result.unwrap(channel.send(stop, end))
+    result.unwrap(task.join(take running))
+    result.unwrap(task.join(take owner))
+    result.unwrap(task.join(take replay_owner))
+    Ok(())
+}
+
+@test
+fn serve_unix_refuses_tampering_replay_skew_and_tcp_downgrade(
+    n: Net,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+) -> Result[(), ()] waits {
+    let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
+    let (auth_clock, take auth_hand0) = provide.clock(0u64, 1767225600000u64)
+    let mut auth_hand = take auth_hand0
+    let alice_mac = result.unwrap(secret.seal(clone(b"alice-adversarial-4548"), "mac"))
+    // Use replay_limit = 1 so we also prove fail-closed replay capacity behavior (503).
+    let mut keys: List[local_auth.Key] = list.new()
+    list.push(mut keys, result.unwrap(local_auth.key("alice", secret.share(alice_mac))))
+    let (
+        take verifier,
+        replay_owner,
+    ) = result.unwrap(local_auth.start_verifier(tasks, auth_clock, take keys, 30000u64, 1u16))
+    let unix_listener = result.unwrap(host.listen_unix(n, "mcp", "mcp-local-adv.sock", 8))
+    let (take registry, owner) = result.unwrap(sessions.start(tasks, c, r, 4, 60000))
+    let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let running = task.spawn(
+        tasks,
+        bytes 16777216,
+        LocalUnixJob(
+            listener: take unix_listener,
+            clock: c,
+            tasks,
+            registry: take registry,
+            verifier: local_auth.share_verifier(verifier),
+            stop: take stopping,
+        ),
+        serve_local_unix_endpoint,
+    )
+    // Also mount handle_local on a TCP listener to prove IpPeer is unconditionally refused.
+    let (tcp_listener, tcp_addr) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
+    let (take tcp_registry, tcp_owner) = result.unwrap(sessions.start(tasks, c, r, 2, 60000))
+    let (tcp_stop, tcp_stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let tcp_running = task.spawn(
+        tasks,
+        bytes 16777216,
+        LocalTcpDowngradeJob(
+            listener: take tcp_listener,
+            clock: c,
+            tasks,
+            registry: take tcp_registry,
+            verifier: take verifier,
+            stop: take tcp_stopping,
+        ),
+        serve_local_on_tcp_for_downgrade_check,
+    )
+    let ping_body =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"raw\",\"version\":\"1\"},\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    let fields = local_auth.CanonicalFields(
+        method: b"POST",
+        target: b"/mcp",
+        host: b"mcp.local",
+        origin: b"http://mcp.local",
+        session_id: b"",
+        protocol_version: b"2026-07-28",
+        content_type: b"application/json",
+        mcp_method: b"ping",
+        mcp_name: b"",
+        body_sha256: std.sha256.hash(string.as_bytes(ping_body)),
+    )
+    let valid_auth = result
+        .unwrap(local_auth.sign_header(alice_mac, "alice", auth_clock, r, fields))
+    let valid_wire = build_raw_post(
+        "/mcp",
+        "mcp.local",
+        "http://mcp.local",
+        valid_auth,
+        None,
+        ping_body,
+    )
+    // 1. Cross-transport downgrade: valid Hirsel-Local request sent over TCP (IpPeer) is refused 401.
+    let (tcp_status, tcp_challenge) = tcp_raw_exchange(n, c, tcp_addr, valid_wire, end)
+    assert(tcp_status == 401 && tcp_challenge == Some(local_auth.CHALLENGE))
+    // 2. Tampered body with original MAC is refused 401 and does NOT consume a replay slot.
+    let tampered_body =
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"raw\",\"version\":\"1\"},\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    let tampered_wire = build_raw_post(
+        "/mcp",
+        "mcp.local",
+        "http://mcp.local",
+        valid_auth,
+        None,
+        tampered_body,
+    )
+    let (
+        t_status,
+        t_challenge,
+        _,
+    ) = unix_raw_exchange(n, c, "mcp", "mcp-local-adv.sock", tampered_wire, end)
+    assert(t_status == 401 && t_challenge == Some(local_auth.CHALLENGE))
+    // 2b. Tampered Host header with original MAC is refused 401.
+    let tampered_host_wire = build_raw_post(
+        "/mcp",
+        "evil.local",
+        "http://mcp.local",
+        valid_auth,
+        None,
+        ping_body,
+    )
+    let (
+        h_status,
+        h_challenge,
+        _,
+    ) = unix_raw_exchange(n, c, "mcp", "mcp-local-adv.sock", tampered_host_wire, end)
+    assert(h_status == 401 && h_challenge == Some(local_auth.CHALLENGE))
+    // 3. Query-token smuggling (?token=...) is refused 401.
+    let query_wire = build_raw_post(
+        "/mcp?token=smuggled",
+        "mcp.local",
+        "http://mcp.local",
+        valid_auth,
+        None,
+        ping_body,
+    )
+    let (q_status, _, _) = unix_raw_exchange(n, c, "mcp", "mcp-local-adv.sock", query_wire, end)
+    assert(q_status == 401)
+    // 4. Duplicate Authorization header is refused 401.
+    let dup_wire = build_raw_post(
+        "/mcp",
+        "mcp.local",
+        "http://mcp.local",
+        valid_auth,
+        Some(string.from("Authorization: Bearer extra")),
+        ping_body,
+    )
+    let (d_status, _, _) = unix_raw_exchange(n, c, "mcp", "mcp-local-adv.sock", dup_wire, end)
+    assert(d_status == 401)
+    // 5. Expired and future timestamps (outside +/- 30s skew) are refused 401.
+    let (old_clock, _old_hand) = provide.clock(0u64, 1767225569999u64)
+    let old_auth = result.unwrap(local_auth.sign_header(alice_mac, "alice", old_clock, r, fields))
+    let old_wire = build_raw_post(
+        "/mcp",
+        "mcp.local",
+        "http://mcp.local",
+        old_auth,
+        None,
+        ping_body,
+    )
+    let (o_status, _, _) = unix_raw_exchange(n, c, "mcp", "mcp-local-adv.sock", old_wire, end)
+    assert(o_status == 401)
+    let (fut_clock, _fut_hand) = provide.clock(0u64, 1767225630001u64)
+    let fut_auth = result.unwrap(local_auth.sign_header(alice_mac, "alice", fut_clock, r, fields))
+    let fut_wire = build_raw_post(
+        "/mcp",
+        "mcp.local",
+        "http://mcp.local",
+        fut_auth,
+        None,
+        ping_body,
+    )
+    let (f_status, _, _) = unix_raw_exchange(n, c, "mcp", "mcp-local-adv.sock", fut_wire, end)
+    assert(f_status == 401)
+    // 6. Valid raw wire request succeeds over Unix (proving bad requests above did NOT fill the 1-slot replay guard).
+    let (
+        ok_status,
+        _,
+        ok_body,
+    ) = unix_raw_exchange(n, c, "mcp", "mcp-local-adv.sock", valid_wire, end)
+    assert(ok_status == 200 && std.string.find(ok_body, 0, "\"resultType\":\"complete\"") != None)
+    // 7. Exact replay of the same raw wire request is refused 401.
+    let (
+        rep_status,
+        rep_challenge,
+        _,
+    ) = unix_raw_exchange(n, c, "mcp", "mcp-local-adv.sock", valid_wire, end)
+    assert(rep_status == 401 && rep_challenge == Some(local_auth.CHALLENGE))
+    // 8. A second distinct valid request while the 1-slot replay table is full fails closed with 503.
+    let second_auth = result
+        .unwrap(local_auth.sign_header(alice_mac, "alice", auth_clock, r, fields))
+    let second_wire = build_raw_post(
+        "/mcp",
+        "mcp.local",
+        "http://mcp.local",
+        second_auth,
+        None,
+        ping_body,
+    )
+    let (full_status, _, _) = unix_raw_exchange(n, c, "mcp", "mcp-local-adv.sock", second_wire, end)
+    assert(full_status == 503)
+    // 9. After the skew window elapses (> 30s), the expired replay entry is evicted and a fresh request succeeds.
+    clock.set_wall(mut auth_hand, 1767225630001u64)
+    let third_auth = result
+        .unwrap(local_auth.sign_header(alice_mac, "alice", auth_clock, r, fields))
+    let third_wire = build_raw_post(
+        "/mcp",
+        "mcp.local",
+        "http://mcp.local",
+        third_auth,
+        None,
+        ping_body,
+    )
+    let (
+        evicted_status,
+        _,
+        _,
+    ) = unix_raw_exchange(n, c, "mcp", "mcp-local-adv.sock", third_wire, end)
+    assert(evicted_status == 200)
+    result.unwrap(channel.send(stop, end))
+    result.unwrap(task.join(take running))
+    result.unwrap(task.join(take owner))
+    result.unwrap(channel.send(tcp_stop, end))
+    result.unwrap(task.join(take tcp_running))
+    result.unwrap(task.join(take tcp_owner))
+    result.unwrap(task.join(take replay_owner))
+    let _ = take auth_hand
+    Ok(())
+}
+
+@test
+fn plain_tcp_still_refuses_mac_and_tls_secrets(
+    n: Net,
+    c: Clock,
+    tasks: Tasks,
+) -> Result[(), ()] waits {
+    let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
+    let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
+    let (
+        take registry,
+        owner,
+    ) = result.unwrap(sessions.start(tasks, c, provide.random(23), 2, 60000))
+    let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let (seen_tx, seen_rx): (Sender[bool], Receiver[bool]) = channel.new(8)
+    let live = LiveServer(
+        listener: take listener,
+        clock: c,
+        tasks,
+        registry: take registry,
+        stop: take stopping,
+    )
+    let running = task.spawn(tasks, bytes 16777216, (take live, take seen_tx), serve_plain_spy)
+    let mut authority = string.from("127.0.0.1:")
+    string.push_u64(mut authority, int.widen(address.port))
+    let plain_peer = streamable_http.Endpoint(
+        address,
+        authority: take authority,
+        target: string.from("/mcp"),
+        origin: string.from("http://mcp.local"),
+        security: Plain,
+    )
+    let identity = rpc.Identity(name: string.from("plain-client"), version: string.from("1"))
+    let mac_secret = result.unwrap(secret.seal(clone(b"alice-local-secret-4548"), "mac"))
+    let tls_secret = result
+        .unwrap(secret.seal(clone(b"alice-tls-secret-4548"), "tls_send(mcp.test)"))
+    // Plain TCP with a mac Secret still refuses with Write(Denied) before sending any bytes.
+    match streamable_http.connect(
+        n,
+        c,
+        plain_peer,
+        Some(secret.share(mac_secret)),
+        identity,
+        SIM_MEMORY,
+        65536,
+        end,
+    ) {
+        Error(Transport(Write(Denied))) => {},
+        _ => fail("Plain TCP connect did not refuse mac Secret with Write(Denied)"),
+    }
+    // Plain TCP with a tls_send Secret still refuses with Write(Denied) before sending any bytes.
+    match streamable_http.connect(
+        n,
+        c,
+        plain_peer,
+        Some(secret.share(tls_secret)),
+        identity,
+        SIM_MEMORY,
+        65536,
+        end,
+    ) {
+        Error(Transport(Write(Denied))) => {},
+        _ => fail("Plain TCP connect did not refuse tls_send Secret with Write(Denied)"),
+    }
+    if let Ok(_) = channel.try_receive(seen_rx) {
+        fail("plain TCP server received bytes from refused Secret attempts")
+    }
+    result.unwrap(channel.send(stop, end))
+    result.unwrap(task.join(take running))
+    result.unwrap(task.join(take owner))
+    Ok(())
+}

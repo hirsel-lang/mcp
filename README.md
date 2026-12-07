@@ -35,6 +35,7 @@ endpoint on their own HTTP router with per-request authorization.
 | `server` | `src/server.hirsel` | `McpServer` registry, request/notification dispatch, `serve_transport`, `serve_stdio` |
 | `client` | `src/client.hirsel` | `Client` lifecycle, typed MCP operations, auto-pagination, capability checks |
 | `streamable_http` | `src/streamable_http.hirsel` | Streamable HTTP server engine, `std.http` integration, SSE `EventStore`, HTTP client |
+| `local_auth` | `src/local_auth.hirsel` | Same-host Unix domain socket `Hirsel-Local` HMAC-SHA256 request signing, verification, and replay guard |
 | `mcp` | `src/mcp.hirsel` | Top-level convenience constructors |
 
 ## Usage
@@ -233,10 +234,22 @@ admission, `server.promote` takes the verified invocation from that receiver.
 Pass it and the admitted stream work to `server.drive`. Other routes may
 supply their own stream context and driver. HTTP owns stream admission,
 cancellation and backpressure. MCP-only listeners can pass the same routes
-and verifier to `server.serve` (plaintext HTTP) or `server.serve_https`
-(TLS 1.3 with a `std.https.Server` and `cfg.refuse_max == 0`), which install
+and verifier to `server.serve` (plaintext HTTP), `server.serve_https`
+(TLS 1.3 with a `std.https.Server` and `cfg.refuse_max == 0`), or
+`server.serve_unix` (same-host Unix domain socket via `std.http.UnixIngress`), which install
 these hooks. Use `server.serve_https` with `streamable_http` `Https` endpoints
-when authenticating with `Secret` bearer tokens end-to-end.
+when authenticating with `Secret` bearer tokens over TLS, or `server.serve_unix`
+with `server.mount_local`/`server.handle_local` and `streamable_http.unix_endpoint`
+for same-host authenticated MCP:
+
+- Server keys registered through `local_auth.key` are narrowed to `verify` only
+  and checked alongside `std.http.TransportPeer.UnixPeer`, a bounded wall-clock
+  skew window, and a bounded fail-closed replay guard (`local_auth.start_verifier`).
+- Clients pass their `mac`-capable `Secret` as `bearer` with `streamable_http.unix_endpoint`
+  under `Net(UnixRoot/UnixConnect)`. Raw credential bytes never appear on the wire,
+  in configuration, or in diagnostics.
+- Plain TCP (`Plain` with `Some(Secret)`) remains refused with `Write(Denied)` before
+  any byte is sent.
 
 Streamed handlers may yield progress steps before a final text result or tool
 error. Resource handlers return text. A fixed catalog takes a function returning

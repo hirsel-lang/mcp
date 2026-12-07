@@ -556,6 +556,103 @@ pub fn serve[App: send, Ctx: send](
     )
 }
 
+/// Connection state for a same-host Unix domain socket MCP endpoint.
+/// Enforces `UnixPeer` transport custody and `Hirsel-Local` HMAC-SHA256 verification
+/// with `verify`-narrowed `Secret` keys before invoking `admit`.
+pub type Local[App: send, Ctx: send]: send {
+    verifier: local_auth.Verifier,
+    app: App,
+    admit: fn(local_auth.Verified, App) -> Option[Ctx] waits,
+}
+
+fn unix_source(
+    _raw: Bytes,
+    _head: std.http1.Head,
+    peer: std.http.TransportPeer,
+    _prefixes: List[std.net.Prefix],
+) -> Result[Ip, u16] noalloc {
+    match peer {
+        UnixPeer => Ok(std.net.LOCALHOST_V4),
+        IpPeer(_) => Error(403),
+    }
+}
+
+fn refuse_local_bearer[App: send, Ctx: send](
+    _token: Option[String],
+    _site: Local[App, Ctx],
+) -> Option[Admitted[Ctx]] {
+    None
+}
+
+/// Mounts a same-host Unix domain socket MCP endpoint and sets the 401 challenge to
+/// `Hirsel-Local`. Use `handle_local` as `handler` and serve via `serve_unix` (or an
+/// application's `std.http.UnixIngress` router).
+pub fn mount_local[S: send](
+    mut routes: std.router.Builder[S],
+    mut state: Server,
+    path: String,
+    body_max: u64,
+    stream_bytes: u64,
+    handler: fn(
+        std.http.Request,
+        Region,
+        mut std.http.Responder,
+        S,
+    ) -> Result[std.http.Outcome, std.http.HandlerError] waits,
+) -> Result[(), std.router.AddError] {
+    mount(mut routes, path, body_max, stream_bytes, handler)?;
+    state.challenge = string.from(local_auth.CHALLENGE)
+    Ok(())
+}
+
+/// Serves an MCP endpoint over an owned same-host Unix domain socket (`std.http.UnixIngress`).
+/// Connections must arrive on `UnixPeer` and satisfy `Hirsel-Local` cryptographic proof
+/// against `verifier`. Plain-TCP listeners are never accepted here.
+pub fn serve_unix[App: send, Ctx: send](
+    take listener: UnixListener,
+    clock: Clock,
+    tasks: Tasks,
+    err: Stderr,
+    take cfg: std.http.Config,
+    take routes: std.router.Router[Endpoint[Local[App, Ctx], Ctx]],
+    take state: Server,
+    take source: Catalog[Ctx],
+    take registry: sessions.Registry,
+    connection_bytes: u64,
+    verifier: local_auth.Verifier,
+    make_app: scoped[view] fn() -> App,
+    admit: fn(local_auth.Verified, App) -> Option[Ctx] waits,
+    take stop: Option[Receiver[u64]],
+) -> Result[(), std.http.ServeError] waits {
+    let mut local_state = take state
+    if local_state.challenge == "" || local_state.challenge == "Bearer" {
+        local_state.challenge = string.from(local_auth.CHALLENGE)
+    }
+    let policy = arc
+        .new(std.http.SourcePolicy(
+        prefixes: list.new(),
+        trusted_pre_head_max: None,
+        resolve: unix_source,
+    ))
+    serve_ingress(
+        UnixIngress(take listener, take policy),
+        clock,
+        tasks,
+        err,
+        take cfg,
+        take routes,
+        take local_state,
+        take source,
+        take registry,
+        connection_bytes,
+        fn() -> Local[App, Ctx] {
+            Local(verifier: local_auth.share_verifier(verifier), app: make_app(), admit)
+        },
+        refuse_local_bearer,
+        take stop,
+    )
+}
+
 /// Serves an MCP endpoint over TLS 1.3 (`std.http.TlsListeners`). A socket over a
 /// cap is closed with no plaintext refusal, so `cfg.refuse_max` must be zero.
 pub fn serve_https[App: send, Ctx: send](
@@ -1389,6 +1486,129 @@ fn unauthorized(state: Server) -> Result[std.http.Outcome, std.http.HandlerError
     Ok(Reply(take reply))
 }
 
+fn single_header_copy(req: std.http.Request, name: Bytes) -> Result[Bytes, ()] {
+    if let Some(_) = std.http.field_at(req, name, 1) {
+        return Error(())
+    }
+    match std.http.field(req, name) {
+        Some(value) => Ok(std.http.copy_bytes(value)),
+        None => Ok(list.new()),
+    }
+}
+
+/// Route handler for a same-host Unix domain socket MCP endpoint (`serve_unix` or
+/// `std.http.UnixIngress`). Enforces `UnixPeer`, rejects query-string tokens and duplicate
+/// bound headers, verifies the `Hirsel-Local` HMAC-SHA256 proof and replay guard, and binds
+/// every opened session to `"local:" + verified.id`.
+pub fn handle_local[App: send, Ctx: send](
+    req: std.http.Request,
+    _scratch: Region,
+    mut responder: std.http.Responder,
+    site: Endpoint[Local[App, Ctx], Ctx],
+) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    if std.http.transport_peer(req) != UnixPeer {
+        return unauthorized(site.state)
+    }
+    if !ok_headers(req, site.state) {
+        return std.http.empty_reply(403, false)
+    }
+    let mut query = string.new()
+    let has_query_token = match std.http.query_param(req, mut query, "token") {
+        Ok(present) => present,
+        Error(_) => true,
+    }
+    let has_duplicate_auth = std.http.field_at(req, b"authorization", 1) != None
+    let auth_header = match std.http.field(req, b"authorization") {
+        Some(value) => Some(std.http.copy_bytes(value)),
+        None => None,
+    }
+    let Some(
+        take pre,
+    ) = local_auth.precheck_unix_request(
+        site.app.verifier,
+        std.http.transport_peer(req),
+        take auth_header,
+        has_duplicate_auth,
+        has_query_token,
+    ) else {
+        return unauthorized(site.state)
+    }
+    let Ok(take host_val) = single_header_copy(req, b"host") else {
+        return unauthorized(site.state)
+    }
+    let Ok(take origin_val) = single_header_copy(req, b"origin") else {
+        return unauthorized(site.state)
+    }
+    let Ok(take session_val) = single_header_copy(req, b"mcp-session-id") else {
+        return unauthorized(site.state)
+    }
+    let Ok(take version_val) = single_header_copy(req, b"mcp-protocol-version") else {
+        return unauthorized(site.state)
+    }
+    let Ok(take content_type_val) = single_header_copy(req, b"content-type") else {
+        return unauthorized(site.state)
+    }
+    let Ok(take mcp_method_val) = single_header_copy(req, b"mcp-method") else {
+        return unauthorized(site.state)
+    }
+    let Ok(take mcp_name_val) = single_header_copy(req, b"mcp-name") else {
+        return unauthorized(site.state)
+    }
+    let mut data: Bytes = list.new()
+    let need_read = match std.http.request_framing(req) {
+        Empty => false,
+        ContentLength(0) => false,
+        _ => true,
+    }
+    if need_read {
+        if let Error(e) = std.http.read_body(mut responder, mut data) {
+            return std.http.empty_reply(e.status, false)
+        }
+    }
+    let fields = local_auth.CanonicalFields(
+        method: std.http.copy_bytes(std.http.method(req)),
+        target: std.http.copy_bytes(std.http.target(req)),
+        host: take host_val,
+        origin: take origin_val,
+        session_id: take session_val,
+        protocol_version: take version_val,
+        content_type: take content_type_val,
+        mcp_method: take mcp_method_val,
+        mcp_name: take mcp_name_val,
+        body_sha256: std.sha256.hash(data),
+    )
+    let verified = match local_auth.finish_unix_verify(site.app.verifier, take pre, fields) {
+        Admitted(take v) => take v,
+        Unauthorized => return unauthorized(site.state),
+        Unavailable => return std.http.empty_reply(503, false),
+    }
+    let mut principal: Bytes = list.with_capacity(6u64 + string.byte_len(verified.id))
+    list.append(mut principal, b"local:")
+    list.append(mut principal, string.as_bytes(verified.id))
+    let admit = site.app.admit
+    let Some(take value) = admit(verified, site.app.app) else {
+        return unauthorized(site.state)
+    }
+    let offer: OfferInvocation[Ctx] = fn(request, room, no_store, take invocation) {
+        let mut spec = std.stream.spec_contextual(request, 200, room)?
+        invocation_headers(mut spec, no_store)?
+        if let Error(_) = channel.try_send(site.handoff, take invocation) {
+            return Error(InvalidStream)
+        }
+        Ok(take spec)
+    }
+    handle_admitted_body(
+        req,
+        mut responder,
+        site.state,
+        site.sessions,
+        site.tools,
+        Admitted(principal: take principal, value: take value),
+        Some(take data),
+        offer,
+    )
+}
+
 pub fn handle[App: send, Ctx: send](
     req: std.http.Request,
     scratch: Region,
@@ -1425,6 +1645,19 @@ fn handle_admitted[Ctx: send](
     take admitted: Admitted[Ctx],
     offer: OfferInvocation[Ctx],
 ) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    handle_admitted_body(req, mut responder, state, registry, tools, take admitted, None, offer)
+}
+
+fn handle_admitted_body[Ctx: send](
+    req: std.http.Request,
+    mut responder: std.http.Responder,
+    state: Server,
+    registry: sessions.Registry,
+    tools: Tools[Ctx],
+    take admitted: Admitted[Ctx],
+    take prefetched_body: Option[Bytes],
+    offer: OfferInvocation[Ctx],
+) -> Result[std.http.Outcome, std.http.HandlerError] waits {
     let Admitted(principal: take principal, value: take value) = take admitted
     if std.http.method(req) != b"POST" {
         return other_method(req, registry, principal)
@@ -1435,9 +1668,15 @@ fn handle_admitted[Ctx: send](
     if !media_accepted(req, "application/json") || !media_accepted(req, "text/event-stream") {
         return std.http.empty_reply(406, false)
     }
-    let mut data: Bytes = list.new()
-    if let Error(e) = std.http.read_body(mut responder, mut data) {
-        return std.http.empty_reply(e.status, false)
+    let data = match take prefetched_body {
+        Some(take pre_data) => take pre_data,
+        None => {
+            let mut body_buf: Bytes = list.new()
+            if let Error(e) = std.http.read_body(mut responder, mut body_buf) {
+                return std.http.empty_reply(e.status, false)
+            }
+            take body_buf
+        },
     }
     let Ok(take payload) = string.from_utf8(take data) else {
         return response(400, rpc.encode_fault(rpc.fault(None, -32700, "Invalid UTF-8")))

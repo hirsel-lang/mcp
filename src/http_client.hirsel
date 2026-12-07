@@ -1,4 +1,15 @@
-pub type Security = Plain | Https(String, Trust)
+/// Explicit same-host Unix domain socket endpoint with cryptographic peer authentication.
+/// Holds only public transport/identity coordinates and a `Random` source for fresh nonces —
+/// never credential bytes. The peer's `Secret` (`mac` policy) is passed per call as `bearer`
+/// and never leaves host memory.
+pub type LocalEndpoint: send {
+    root: String,
+    path: String,
+    key_id: String,
+    random: Random,
+}
+
+pub type Security = Plain | Https(String, Trust) | Unix(LocalEndpoint)
 
 pub type Endpoint {
     address: Addr,
@@ -6,6 +17,30 @@ pub type Endpoint {
     target: String,
     origin: String,
     security: Security
+}
+
+/// Builds an `Endpoint` targeting a same-host Unix domain socket under `Net(UnixRoot/UnixConnect)`.
+pub fn unix_endpoint(
+    root: String,
+    path: String,
+    key_id: String,
+    random: Random,
+    authority: String,
+    target: String,
+    origin: String,
+) -> Endpoint {
+    Endpoint(
+        address: std.net.localhost(0),
+        authority: string.from(authority),
+        target: string.from(target),
+        origin: string.from(origin),
+        security: Unix(LocalEndpoint(
+            root: string.from(root),
+            path: string.from(path),
+            key_id: string.from(key_id),
+            random,
+        )),
+    )
 }
 
 /// `SessionExpired` is a 404 on a request that carried `Mcp-Session-Id`: the
@@ -125,6 +160,18 @@ fn open(
             request,
             deadline,
         ),
+        Unix(local) => {
+            if host.mono_ns(clock) >= deadline {
+                return Error(Transport(Deadline))
+            }
+            let socket = match host.connect_unix(n, local.root, local.path, At(clock, deadline)) {
+                Ok(take s) => take s,
+                Error(TimedOut) => return Error(Transport(Deadline)),
+                Error(Aborted) => return Error(Transport(Cancelled)),
+                Error(e) => return Error(Transport(Connect(e))),
+            }
+            std.http_client.attach(take socket, target.authority, clock, request, deadline)
+        },
     }
     match take connection {
         Ok(take ready) => Ok(take ready),
@@ -313,37 +360,6 @@ fn post(
         }
         rpc.put(mut params, "_meta", rpc.encode_object(info))
     }
-    let mut headers: List[std.http_client.Header] = list.new()
-    list.push(mut headers, header("Content-Type", "application/json"))
-    list.push(mut headers, header("Accept", "application/json, text/event-stream"))
-    if !opening {
-        list.push(mut headers, header("MCP-Protocol-Version", session.version))
-    }
-    list.push(mut headers, header("Origin", peer.origin))
-    if stateless_mode {
-        list.push(mut headers, header("Mcp-Method", method))
-        if let Some(key) = metadata.named_parameter(method) {
-            let Some(take name) = rpc.field_text(params, key) else {
-                return Error(InvalidRequest)
-            }
-            list.push(mut headers, header("Mcp-Name", metadata.header_value(name)))
-        }
-        for (name, value) in mirrored {
-            list.push(mut headers, header(name, value))
-        }
-    }
-    if let Some(sid) = session.id {
-        list.push(mut headers, header("Mcp-Session-Id", sid))
-    }
-    if let Some(take token) = take bearer {
-        list.push(
-            mut headers,
-            std.http_client.Header(
-                name: string.from("Authorization"),
-                value: Protected(b"Bearer ", take token),
-            ),
-        )
-    }
     for (_, raw) in params {
         if let Error(_) = std.json.size(raw) {
             return Error(InvalidRequest)
@@ -365,6 +381,83 @@ fn post(
             rpc.encode_call(Some(take copied), method, params)
         },
         None => rpc.encode_call(None, method, params),
+    }
+    let mut headers: List[std.http_client.Header] = list.new()
+    list.push(mut headers, header("Content-Type", "application/json"))
+    list.push(mut headers, header("Accept", "application/json, text/event-stream"))
+    if !opening {
+        list.push(mut headers, header("MCP-Protocol-Version", session.version))
+    }
+    list.push(mut headers, header("Origin", peer.origin))
+    let mut mcp_name_header = string.new()
+    if stateless_mode {
+        list.push(mut headers, header("Mcp-Method", method))
+        if let Some(key) = metadata.named_parameter(method) {
+            let Some(take name) = rpc.field_text(params, key) else {
+                return Error(InvalidRequest)
+            }
+            mcp_name_header = metadata.header_value(name)
+            list.push(mut headers, header("Mcp-Name", mcp_name_header))
+        }
+        for (name, value) in mirrored {
+            list.push(mut headers, header(name, value))
+        }
+    }
+    if let Some(sid) = session.id {
+        list.push(mut headers, header("Mcp-Session-Id", sid))
+    }
+    if let Some(take token) = take bearer {
+        match view peer.security {
+            Plain | Https(_, _) => {
+                list.push(
+                    mut headers,
+                    std.http_client.Header(
+                        name: string.from("Authorization"),
+                        value: Protected(b"Bearer ", take token),
+                    ),
+                )
+            },
+            Unix(local) => {
+                let sid_bytes = match view session.id {
+                    Some(sid) => std.http.copy_bytes(string.as_bytes(sid)),
+                    None => list.new(),
+                }
+                let ver_bytes = if opening {
+                    list.new()
+                } else {
+                    std.http.copy_bytes(string.as_bytes(session.version))
+                }
+                let method_bytes = if stateless_mode {
+                    std.http.copy_bytes(string.as_bytes(method))
+                } else {
+                    list.new()
+                }
+                let canonical = local_auth.CanonicalFields(
+                    method: b"POST",
+                    target: std.http.copy_bytes(string.as_bytes(peer.target)),
+                    host: std.http.copy_bytes(string.as_bytes(peer.authority)),
+                    origin: std.http.copy_bytes(string.as_bytes(peer.origin)),
+                    session_id: take sid_bytes,
+                    protocol_version: take ver_bytes,
+                    content_type: b"application/json",
+                    mcp_method: take method_bytes,
+                    mcp_name: std.http.copy_bytes(string.as_bytes(mcp_name_header)),
+                    body_sha256: std.sha256.hash(string.as_bytes(body)),
+                )
+                let auth_value = match local_auth.sign_header(
+                    token,
+                    local.key_id,
+                    clock,
+                    local.random,
+                    canonical,
+                ) {
+                    Ok(take v) => take v,
+                    Error(InvalidId) => return Error(InvalidRequest),
+                    Error(Denied) => return Error(Transport(Write(Denied))),
+                }
+                list.push(mut headers, header("Authorization", auth_value))
+            },
+        }
     }
     let request = std.http_client.Request(
         method: string.from("POST"),
