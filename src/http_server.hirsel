@@ -600,7 +600,36 @@ pub fn mount_local[S: send](
         S,
     ) -> Result[std.http.Outcome, std.http.HandlerError] waits,
 ) -> Result[(), std.router.AddError] {
-    mount(mut routes, path, body_max, stream_bytes, handler)?;
+    let post_route: std.router.Route[
+        S,
+    ] = std.router.Route(
+        handler,
+        body_max: Some(body_max),
+        upgrade_bytes: None,
+        stream_bytes: Some(stream_bytes),
+        steps: None,
+    )
+    let get_route: std.router.Route[
+        S,
+    ] = std.router.Route(
+        handler,
+        body_max: Some(body_max),
+        upgrade_bytes: None,
+        stream_bytes: None,
+        steps: None,
+    )
+    let delete_route: std.router.Route[
+        S,
+    ] = std.router.Route(
+        handler,
+        body_max: Some(body_max),
+        upgrade_bytes: None,
+        stream_bytes: None,
+        steps: None,
+    )
+    std.router.add(mut routes, "POST", path, take post_route)?
+    std.router.add(mut routes, "GET", path, take get_route)?
+    std.router.add(mut routes, "DELETE", path, take delete_route)?
     state.challenge = string.from(local_auth.CHALLENGE)
     Ok(())
 }
@@ -1486,13 +1515,13 @@ fn unauthorized(state: Server) -> Result[std.http.Outcome, std.http.HandlerError
     Ok(Reply(take reply))
 }
 
-fn single_header_copy(req: std.http.Request, name: Bytes) -> Result[Bytes, ()] {
+fn single_header_opt(req: std.http.Request, name: Bytes) -> Result[Option[Bytes], ()] {
     if let Some(_) = std.http.field_at(req, name, 1) {
         return Error(())
     }
     match std.http.field(req, name) {
-        Some(value) => Ok(std.http.copy_bytes(value)),
-        None => Ok(list.new()),
+        Some(value) => Ok(Some(std.http.copy_bytes(value))),
+        None => Ok(None),
     }
 }
 
@@ -1533,25 +1562,25 @@ pub fn handle_local[App: send, Ctx: send](
     ) else {
         return unauthorized(site.state)
     }
-    let Ok(take host_val) = single_header_copy(req, b"host") else {
+    let Ok(take host_val) = single_header_opt(req, b"host") else {
         return unauthorized(site.state)
     }
-    let Ok(take origin_val) = single_header_copy(req, b"origin") else {
+    let Ok(take origin_val) = single_header_opt(req, b"origin") else {
         return unauthorized(site.state)
     }
-    let Ok(take session_val) = single_header_copy(req, b"mcp-session-id") else {
+    let Ok(take session_val) = single_header_opt(req, b"mcp-session-id") else {
         return unauthorized(site.state)
     }
-    let Ok(take version_val) = single_header_copy(req, b"mcp-protocol-version") else {
+    let Ok(take version_val) = single_header_opt(req, b"mcp-protocol-version") else {
         return unauthorized(site.state)
     }
-    let Ok(take content_type_val) = single_header_copy(req, b"content-type") else {
+    let Ok(take content_type_val) = single_header_opt(req, b"content-type") else {
         return unauthorized(site.state)
     }
-    let Ok(take mcp_method_val) = single_header_copy(req, b"mcp-method") else {
+    let Ok(take mcp_method_val) = single_header_opt(req, b"mcp-method") else {
         return unauthorized(site.state)
     }
-    let Ok(take mcp_name_val) = single_header_copy(req, b"mcp-name") else {
+    let Ok(take mcp_name_val) = single_header_opt(req, b"mcp-name") else {
         return unauthorized(site.state)
     }
     let mut data: Bytes = list.new()

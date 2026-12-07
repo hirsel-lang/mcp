@@ -651,13 +651,13 @@ fn serve_unix_same_host_authenticated_round_trip(
     let sample_fields = local_auth.CanonicalFields(
         method: b"POST",
         target: b"/mcp",
-        host: b"mcp.local",
-        origin: b"http://mcp.local",
-        session_id: b"",
-        protocol_version: b"2026-07-28",
-        content_type: b"application/json",
-        mcp_method: b"ping",
-        mcp_name: b"",
+        host: Some(b"mcp.local"),
+        origin: Some(b"http://mcp.local"),
+        session_id: None,
+        protocol_version: Some(b"2026-07-28"),
+        content_type: Some(b"application/json"),
+        mcp_method: Some(b"ping"),
+        mcp_name: None,
         body_sha256: std.sha256.hash(b"{}"),
     )
     let auth_val = result.unwrap(local_auth.sign_header(alice_mac, "alice", c, r, sample_fields))
@@ -726,13 +726,13 @@ fn serve_unix_refuses_tampering_replay_skew_and_tcp_downgrade(
     let fields = local_auth.CanonicalFields(
         method: b"POST",
         target: b"/mcp",
-        host: b"mcp.local",
-        origin: b"http://mcp.local",
-        session_id: b"",
-        protocol_version: b"2026-07-28",
-        content_type: b"application/json",
-        mcp_method: b"ping",
-        mcp_name: b"",
+        host: Some(b"mcp.local"),
+        origin: Some(b"http://mcp.local"),
+        session_id: None,
+        protocol_version: Some(b"2026-07-28"),
+        content_type: Some(b"application/json"),
+        mcp_method: Some(b"ping"),
+        mcp_name: None,
         body_sha256: std.sha256.hash(string.as_bytes(ping_body)),
     )
     let valid_auth = result
@@ -952,5 +952,286 @@ fn plain_tcp_still_refuses_mac_and_tls_secrets(
     result.unwrap(channel.send(stop, end))
     result.unwrap(task.join(take running))
     result.unwrap(task.join(take owner))
+    Ok(())
+}
+
+fn build_raw_post_opt_origin(
+    target: String,
+    host_header: String,
+    origin_header: Option[String],
+    auth_header: String,
+    extra_header: Option[String],
+    body: String,
+) -> Bytes {
+    let mut wire = string.from("POST ")
+    string.push(mut wire, target)
+    string.push(mut wire, " HTTP/1.1\r\nHost: ")
+    string.push(mut wire, host_header)
+    string.push(
+        mut wire,
+        "\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n",
+    )
+    if let Some(orig) = view origin_header {
+        string.push(mut wire, "Origin: ")
+        string.push(mut wire, orig)
+        string.push(mut wire, "\r\n")
+    }
+    string.push(mut wire, "MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: ping\r\nAuthorization: ")
+    string.push(mut wire, auth_header)
+    string.push(mut wire, "\r\n")
+    if let Some(extra) = view extra_header {
+        string.push(mut wire, extra)
+        string.push(mut wire, "\r\n")
+    }
+    string.push(mut wire, "Content-Length: ")
+    string.push_u64(mut wire, string.byte_len(body))
+    string.push(mut wire, "\r\n\r\n")
+    string.push(mut wire, body)
+    string.into_bytes(take wire)
+}
+
+fn send_all_unix(mut output: WriteHalf, data: Bytes, c: Clock, deadline: u64) waits {
+    let empty: Bytes = list.new()
+    let mut sent = 0u64
+    while sent < list.len(data) {
+        let piece = list.slice(data, sent, list.len(data))
+        let wrote = result.unwrap(host.send_pair(mut output, piece, empty, At(c, deadline)))
+        if wrote == 0 {
+            fail("unix socket closed while sending")
+        }
+        sent += wrote
+    }
+}
+
+fn read_status_unix(mut input: ReadHalf, c: Clock, deadline: u64) -> u16 waits {
+    let mut reader = result.unwrap(std.http_client.reader())
+    let mut wire: Bytes = list.with_capacity(8192)
+    loop {
+        list.clear(mut wire)
+        let got = result.unwrap(host.recv_bounded(mut input, mut wire, 8192, At(c, deadline)))
+        if got == 0 {
+            std.http_client.end_input(mut reader)
+        } else {
+            let _ = std.http_client.feed(mut reader, wire)
+        }
+        if result.unwrap(std.http_client.parse_head(mut reader, false, 65536)) {
+            let head = std.http_client.response_head(reader)
+            return std.http_client.status(head)
+        }
+        if got == 0 {
+            fail("unix response ended before status head")
+        }
+    }
+}
+
+@test
+fn serve_unix_refuses_slow_body_replay_rollback_header_presence_and_sweep_oom(
+    n: Net,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+) -> Result[(), ()] waits {
+    let end = std.clock.deadline_after_ms(host.mono_ns(c), 10000)
+    let (auth_clock, take auth_hand0) = provide.clock(0u64, 1767225600000u64)
+    let mut auth_hand = take auth_hand0
+    let alice_mac = result.unwrap(secret.seal(clone(b"alice-review-4548r"), "mac"))
+    // Use replay_limit = 2 so two expired entries evict together and leave 1 free slot.
+    let mut keys: List[local_auth.Key] = list.new()
+    list.push(mut keys, result.unwrap(local_auth.key("alice", secret.share(alice_mac))))
+    let (
+        take verifier,
+        replay_owner,
+    ) = result.unwrap(local_auth.start_verifier(tasks, auth_clock, take keys, 30000u64, 2u16))
+    let unix_listener = result.unwrap(host.listen_unix(n, "mcp", "mcp-local-4548r.sock", 8))
+    let (take registry, owner) = result.unwrap(sessions.start(tasks, c, r, 4, 60000))
+    let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let running = task.spawn(
+        tasks,
+        bytes 16777216,
+        LocalUnixJob(
+            listener: take unix_listener,
+            clock: c,
+            tasks,
+            registry: take registry,
+            verifier: take verifier,
+            stop: take stopping,
+        ),
+        serve_local_unix_endpoint,
+    )
+    let ping_body =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"raw\",\"version\":\"1\"},\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    let fields = local_auth.CanonicalFields(
+        method: b"POST",
+        target: b"/mcp",
+        host: Some(b"mcp.local"),
+        origin: Some(b"http://mcp.local"),
+        session_id: None,
+        protocol_version: Some(b"2026-07-28"),
+        content_type: Some(b"application/json"),
+        mcp_method: Some(b"ping"),
+        mcp_name: None,
+        body_sha256: std.sha256.hash(string.as_bytes(ping_body)),
+    )
+    // 1. Slow-body replay bypass: precheck succeeds at T, body trickles past T+max_skew_ms
+    //    after eviction of the original replay entry, then completes body.
+    let auth1 = result.unwrap(local_auth.sign_header(alice_mac, "alice", auth_clock, r, fields))
+    let wire1 = build_raw_post("/mcp", "mcp.local", "http://mcp.local", auth1, None, ping_body)
+    let auth2 = result.unwrap(local_auth.sign_header(alice_mac, "alice", auth_clock, r, fields))
+    let wire2 = build_raw_post("/mcp", "mcp.local", "http://mcp.local", auth2, None, ping_body)
+    let (s1, _, _) = unix_raw_exchange(n, c, "mcp", "mcp-local-4548r.sock", wire1, end)
+    assert(s1 == 200)
+    let (s2, _, _) = unix_raw_exchange(n, c, "mcp", "mcp-local-4548r.sock", wire2, end)
+    assert(s2 == 200)
+    // Open stalled connection carrying exact replay of wire1 minus final 1 byte.
+    let slow_sock = result.unwrap(host.connect_unix(n, "mcp", "mcp-local-4548r.sock", At(c, end)))
+    let (take slow_in0, take slow_out0) = net.split(take slow_sock)
+    let mut slow_in = take slow_in0
+    let mut slow_out = take slow_out0
+    let split_at = list.len(wire1) - 1u64
+    send_all_unix(mut slow_out, list.slice(wire1, 0, split_at), c, end)
+    // Let the server parse head and run precheck at T before advancing the wall clock.
+    host.sleep_until(c, std.clock.deadline_after_ms(host.mono_ns(c), 40))
+    // Advance auth_clock past max_skew_ms (T + 30001) and send a fresh request to evict R1 & R2.
+    clock.set_wall(mut auth_hand, 1767225630001u64)
+    let auth3 = result.unwrap(local_auth.sign_header(alice_mac, "alice", auth_clock, r, fields))
+    let wire3 = build_raw_post("/mcp", "mcp.local", "http://mcp.local", auth3, None, ping_body)
+    let (s3, _, _) = unix_raw_exchange(n, c, "mcp", "mcp-local-4548r.sock", wire3, end)
+    assert(s3 == 200)
+    // Complete stalled body of R1 replay: MUST be rejected 401 (expired/replayed), never 200.
+    send_all_unix(mut slow_out, list.slice(wire1, split_at, list.len(wire1)), c, end)
+    let slow_status = read_status_unix(mut slow_in, c, end)
+    if slow_status != 401 {
+        fail("slow-body replay after eviction was not refused with 401")
+    }
+    // 2. Wall-clock rollback replay: step clock back into R1's window after R1 was evicted.
+    clock.set_wall(mut auth_hand, 1767225620000u64)
+    let (rollback_status, _, _) = unix_raw_exchange(n, c, "mcp", "mcp-local-4548r.sock", wire1, end)
+    if rollback_status != 401 {
+        fail("wall-clock rollback replay of evicted request was not refused with 401")
+    }
+    // Restore clock forward for remaining checks.
+    clock.set_wall(mut auth_hand, 1767225660002u64)
+    // 3. Header absence vs empty ambiguity:
+    //    3a. Request signed with empty Origin: "" is 403 when Origin: "" is sent; stripping
+    //        Origin completely must fail HMAC (401), not bypass Origin enforcement (200).
+    let empty_origin_fields = local_auth.CanonicalFields(
+        method: b"POST",
+        target: b"/mcp",
+        host: Some(b"mcp.local"),
+        origin: Some(b""),
+        session_id: None,
+        protocol_version: Some(b"2026-07-28"),
+        content_type: Some(b"application/json"),
+        mcp_method: Some(b"ping"),
+        mcp_name: None,
+        body_sha256: std.sha256.hash(string.as_bytes(ping_body)),
+    )
+    let empty_origin_auth = result
+        .unwrap(local_auth.sign_header(alice_mac, "alice", auth_clock, r, empty_origin_fields))
+    let stripped_origin_wire = build_raw_post_opt_origin(
+        "/mcp",
+        "mcp.local",
+        None,
+        empty_origin_auth,
+        None,
+        ping_body,
+    )
+    let (
+        strip_status,
+        _,
+        _,
+    ) = unix_raw_exchange(n, c, "mcp", "mcp-local-4548r.sock", stripped_origin_wire, end)
+    if strip_status != 401 {
+        fail("stripping empty Origin header bypassed HMAC/Origin check")
+    }
+    //    3b. Injecting empty Mcp-Session-Id header onto a sessionless request must fail HMAC (401).
+    let fresh_auth = result
+        .unwrap(local_auth.sign_header(alice_mac, "alice", auth_clock, r, fields))
+    let injected_sid_wire = build_raw_post(
+        "/mcp",
+        "mcp.local",
+        "http://mcp.local",
+        fresh_auth,
+        Some(string.from("Mcp-Session-Id: ")),
+        ping_body,
+    )
+    let (
+        inj_status,
+        _,
+        _,
+    ) = unix_raw_exchange(n, c, "mcp", "mcp-local-4548r.sock", injected_sid_wire, end)
+    if inj_status != 401 {
+        fail("injecting empty Mcp-Session-Id header was not refused with 401")
+    }
+    //    3c. mount_local bounds body_max on DELETE (and GET), refusing oversized bodies with 413.
+    let mut big_del = string.from(
+        "DELETE /mcp HTTP/1.1\r\nHost: mcp.local\r\nConnection: close\r\nOrigin: http://mcp.local\r\nContent-Length: 9000\r\n\r\n",
+    )
+    let (
+        del_status,
+        _,
+        _,
+    ) = unix_raw_exchange(n, c, "mcp", "mcp-local-4548r.sock", string.into_bytes(take big_del), end)
+    if del_status != 413 {
+        fail("oversized DELETE body on mount_local was not refused with 413")
+    }
+    // 4. Replay-table worst-case 64-byte id + 64-byte nonce full sweep must NOT OOM the replay task.
+    let (sweep_clock, take sweep_hand0) = provide.clock(0u64, 1767225600000u64)
+    let mut sweep_hand = take sweep_hand0
+    let max_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let mut sweep_keys: List[local_auth.Key] = list.new()
+    list.push(mut sweep_keys, result.unwrap(local_auth.key(max_id, secret.share(alice_mac))))
+    let (
+        take sweep_verifier,
+        sweep_owner,
+    ) = result
+        .unwrap(local_auth.start_verifier(tasks, sweep_clock, take sweep_keys, 30000u64, 512u16))
+    for i in 0u64 .. 512u64 {
+        let mut nonce = string.from("00000000000000000000000000000000000000000000000000000000")
+        string.push_uint(mut nonce, i, 16, 8, '0')
+        let canon = local_auth.canonical_input(fields, max_id, 1767225600000u64, nonce)
+        let tag = result.unwrap(secret.hmac_sha256(alice_mac, canon))
+        let mut hdr = string.from("Hirsel-Local v=1,id=")
+        string.push(mut hdr, max_id)
+        string.push(mut hdr, ",ts=1767225600000,nonce=")
+        string.push(mut hdr, nonce)
+        string.push(mut hdr, ",mac=")
+        std.hex.encode(mut hdr, bytebuf.view_inline(tag, 0, 32))
+        let pre = option
+            .unwrap(local_auth.precheck_unix_request(
+            sweep_verifier,
+            UnixPeer,
+            Some(string.into_bytes(take hdr)),
+            false,
+            false,
+        ))
+        match local_auth.finish_unix_verify(sweep_verifier, take pre, fields) {
+            Admitted(_) => {},
+            _ => fail("failed to populate 512 worst-case replay entries"),
+        }
+    }
+    clock.set_wall(mut sweep_hand, 1767225630001u64)
+    let after_sweep_hdr = result
+        .unwrap(local_auth.sign_header(alice_mac, max_id, sweep_clock, r, fields))
+    let after_pre = option
+        .unwrap(local_auth.precheck_unix_request(
+        sweep_verifier,
+        UnixPeer,
+        Some(string.into_bytes(take after_sweep_hdr)),
+        false,
+        false,
+    ))
+    match local_auth.finish_unix_verify(sweep_verifier, take after_pre, fields) {
+        Admitted(_) => {},
+        _ => fail("replay guard failed/OOMed during full worst-case sweep"),
+    }
+    drop(take sweep_verifier)
+    result.unwrap(task.join(take sweep_owner))
+    let _ = take sweep_hand
+    result.unwrap(channel.send(stop, end))
+    result.unwrap(task.join(take running))
+    result.unwrap(task.join(take owner))
+    result.unwrap(task.join(take replay_owner))
+    let _ = take auth_hand
     Ok(())
 }

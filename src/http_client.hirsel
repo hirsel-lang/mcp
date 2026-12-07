@@ -389,15 +389,16 @@ fn post(
         list.push(mut headers, header("MCP-Protocol-Version", session.version))
     }
     list.push(mut headers, header("Origin", peer.origin))
-    let mut mcp_name_header = string.new()
+    let mut mcp_name_header: Option[String] = None
     if stateless_mode {
         list.push(mut headers, header("Mcp-Method", method))
         if let Some(key) = metadata.named_parameter(method) {
             let Some(take name) = rpc.field_text(params, key) else {
                 return Error(InvalidRequest)
             }
-            mcp_name_header = metadata.header_value(name)
-            list.push(mut headers, header("Mcp-Name", mcp_name_header))
+            let encoded_name = metadata.header_value(name)
+            list.push(mut headers, header("Mcp-Name", encoded_name))
+            mcp_name_header = Some(take encoded_name)
         }
         for (name, value) in mirrored {
             list.push(mut headers, header(name, value))
@@ -419,29 +420,33 @@ fn post(
             },
             Unix(local) => {
                 let sid_bytes = match view session.id {
-                    Some(sid) => std.http.copy_bytes(string.as_bytes(sid)),
-                    None => list.new(),
+                    Some(sid) => Some(std.http.copy_bytes(string.as_bytes(sid))),
+                    None => None,
                 }
                 let ver_bytes = if opening {
-                    list.new()
+                    None
                 } else {
-                    std.http.copy_bytes(string.as_bytes(session.version))
+                    Some(std.http.copy_bytes(string.as_bytes(session.version)))
                 }
                 let method_bytes = if stateless_mode {
-                    std.http.copy_bytes(string.as_bytes(method))
+                    Some(std.http.copy_bytes(string.as_bytes(method)))
                 } else {
-                    list.new()
+                    None
+                }
+                let name_bytes = match view mcp_name_header {
+                    Some(name) => Some(std.http.copy_bytes(string.as_bytes(name))),
+                    None => None,
                 }
                 let canonical = local_auth.CanonicalFields(
                     method: b"POST",
                     target: std.http.copy_bytes(string.as_bytes(peer.target)),
-                    host: std.http.copy_bytes(string.as_bytes(peer.authority)),
-                    origin: std.http.copy_bytes(string.as_bytes(peer.origin)),
+                    host: Some(std.http.copy_bytes(string.as_bytes(peer.authority))),
+                    origin: Some(std.http.copy_bytes(string.as_bytes(peer.origin))),
                     session_id: take sid_bytes,
                     protocol_version: take ver_bytes,
-                    content_type: b"application/json",
+                    content_type: Some(b"application/json"),
                     mcp_method: take method_bytes,
-                    mcp_name: std.http.copy_bytes(string.as_bytes(mcp_name_header)),
+                    mcp_name: take name_bytes,
                     body_sha256: std.sha256.hash(string.as_bytes(body)),
                 )
                 let auth_value = match local_auth.sign_header(

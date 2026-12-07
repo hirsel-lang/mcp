@@ -58,13 +58,13 @@ pub type Verified: send {
 pub type CanonicalFields {
     method: Bytes,
     target: Bytes,
-    host: Bytes,
-    origin: Bytes,
-    session_id: Bytes,
-    protocol_version: Bytes,
-    content_type: Bytes,
-    mcp_method: Bytes,
-    mcp_name: Bytes,
+    host: Option[Bytes],
+    origin: Option[Bytes],
+    session_id: Option[Bytes],
+    protocol_version: Option[Bytes],
+    content_type: Option[Bytes],
+    mcp_method: Option[Bytes],
+    mcp_name: Option[Bytes],
     body_sha256: Inline[u8, 32],
 }
 
@@ -78,14 +78,13 @@ pub type Parsed {
 pub type Prechecked {
     parsed: Parsed,
     key_index: u64,
-    now_ms: u64,
 }
 
 pub type VerifyOutcome: send = Admitted(Verified) | Unauthorized | Unavailable
 
-type ReplayVerdict: key + send = Fresh | Replayed | Full
+type ReplayVerdict: key + send = Fresh | Replayed | Expired | Full
 
-type ReplayRequest: send = Check(String, String, u64, u64, Sender[ReplayVerdict])
+type ReplayRequest: send = Check(String, String, u64, Sender[ReplayVerdict])
 
 type ReplayGuard: send {
     requests: Sender[ReplayRequest],
@@ -93,6 +92,8 @@ type ReplayGuard: send {
 
 type ReplayTable: send {
     requests: Receiver[ReplayRequest],
+    clock: Clock,
+    max_skew_ms: u64,
     limit: u64,
 }
 
@@ -149,11 +150,31 @@ pub fn key_id(k: Key) -> View[String] in k noalloc {
     view k.id
 }
 
+fn within_skew(now_ms: u64, timestamp_ms: u64, max_skew_ms: u64) -> bool noalloc {
+    let diff = if now_ms >= timestamp_ms {
+        now_ms - timestamp_ms
+    } else {
+        timestamp_ms - now_ms
+    }
+    diff <= max_skew_ms
+}
+
 fn run_replay(take table: ReplayTable) waits {
     let mut seen: Map[String, u64] = map.new()
     map.reserve(mut seen, table.limit)
+    let mut high_water_ms = host.wall_ms(table.clock)
+    let mut expired: List[String] = list.with_capacity(64)
     while let Ok(take req) = channel.receive(table.requests) {
-        let Check(take id, take nonce, now_ms, expires_ms, take reply) = take req
+        let Check(take id, take nonce, timestamp_ms, take reply) = take req
+        let now_ms = host.wall_ms(table.clock)
+        if now_ms > high_water_ms {
+            high_water_ms = now_ms
+        }
+        let expires_ms = int.saturating_add(timestamp_ms, table.max_skew_ms)
+        if !within_skew(now_ms, timestamp_ms, table.max_skew_ms) || expires_ms < high_water_ms {
+            let _ = channel.try_send(reply, Expired)
+            continue
+        }
         let mut composite = string.with_capacity(
             string.byte_len(id) + 1u64 + string.byte_len(nonce),
         )
@@ -165,21 +186,29 @@ fn run_replay(take table: ReplayTable) waits {
             None => None,
         }
         if let Some(existing_exp) = existing {
-            if existing_exp >= now_ms {
+            if existing_exp >= high_water_ms {
                 let _ = channel.try_send(reply, Replayed)
                 continue
             }
             let _ = map.remove(mut seen, composite)
         }
         if map.len(seen) >= table.limit {
-            let mut expired: List[String] = list.new()
-            for (entry_key, entry_exp) in seen {
-                if entry_exp < now_ms {
-                    list.push(mut expired, string.from(entry_key))
+            loop {
+                list.clear(mut expired)
+                for (entry_key, entry_exp) in seen {
+                    if entry_exp < high_water_ms {
+                        list.push(mut expired, string.from(entry_key))
+                        if list.len(expired) >= 64u64 {
+                            break
+                        }
+                    }
                 }
-            }
-            for entry_key in expired {
-                let _ = map.remove(mut seen, entry_key)
+                if list.len(expired) == 0u64 {
+                    break
+                }
+                for entry_key in expired {
+                    let _ = map.remove(mut seen, entry_key)
+                }
             }
             if map.len(seen) >= table.limit {
                 let _ = channel.try_send(reply, Full)
@@ -191,14 +220,19 @@ fn run_replay(take table: ReplayTable) waits {
     }
 }
 
-fn start_replay(tasks: Tasks, limit: u16) -> Result[(ReplayGuard, Task[()]), Error] {
+fn start_replay(
+    tasks: Tasks,
+    clock: Clock,
+    max_skew_ms: u64,
+    limit: u16,
+) -> Result[(ReplayGuard, Task[()]), Error] {
     if limit == 0 {
         return Error(InvalidLimit)
     }
     let rows: u64 = int.widen(limit)
     let (to, from): (Sender[ReplayRequest], Receiver[ReplayRequest]) = channel.new(16)
-    let table = ReplayTable(requests: take from, limit: rows)
-    match task.try_spawn(tasks, bytes 65536 + 256 * rows, take table, run_replay) {
+    let table = ReplayTable(requests: take from, clock, max_skew_ms, limit: rows)
+    match task.try_spawn(tasks, bytes 65536 + 512 * rows, take table, run_replay) {
         Ok(take owner) => Ok((ReplayGuard(requests: take to), take owner)),
         Error((e, _)) => Error(Budget(e)),
     }
@@ -208,15 +242,14 @@ fn check_replay(
     guard: ReplayGuard,
     id: String,
     nonce: String,
-    now_ms: u64,
-    expires_ms: u64,
+    timestamp_ms: u64,
 ) -> Result[ReplayVerdict, ()] waits {
     let (to, from): (Sender[ReplayVerdict], Receiver[ReplayVerdict]) = channel.new(1)
     if let Error(
         _,
     ) = channel.send(
         guard.requests,
-        Check(string.from(id), string.from(nonce), now_ms, expires_ms, take to),
+        Check(string.from(id), string.from(nonce), timestamp_ms, take to),
     ) {
         return Error(())
     }
@@ -249,7 +282,7 @@ pub fn start_verifier(
             }
         }
     }
-    let (take replay, take owner) = start_replay(tasks, replay_limit)?
+    let (take replay, take owner) = start_replay(tasks, clock, max_skew_ms, replay_limit)?
     Ok((Verifier(keys: take keys, clock, max_skew_ms, replay: take replay), take owner))
 }
 
@@ -282,6 +315,16 @@ fn push_field(mut out: Bytes, value: Bytes) {
     list.append(mut out, value)
 }
 
+fn push_opt_field(mut out: Bytes, value: Option[Bytes]) {
+    match value {
+        None => list.push(mut out, 0u8),
+        Some(raw) => {
+            list.push(mut out, 1u8)
+            push_field(mut out, raw)
+        },
+    }
+}
+
 pub fn canonical_input(
     fields: CanonicalFields,
     id: String,
@@ -292,13 +335,13 @@ pub fn canonical_input(
     list.append(mut out, bytebuf.as_bytes(DOMAIN))
     push_field(mut out, fields.method)
     push_field(mut out, fields.target)
-    push_field(mut out, fields.host)
-    push_field(mut out, fields.origin)
-    push_field(mut out, fields.session_id)
-    push_field(mut out, fields.protocol_version)
-    push_field(mut out, fields.content_type)
-    push_field(mut out, fields.mcp_method)
-    push_field(mut out, fields.mcp_name)
+    push_opt_field(mut out, fields.host)
+    push_opt_field(mut out, fields.origin)
+    push_opt_field(mut out, fields.session_id)
+    push_opt_field(mut out, fields.protocol_version)
+    push_opt_field(mut out, fields.content_type)
+    push_opt_field(mut out, fields.mcp_method)
+    push_opt_field(mut out, fields.mcp_name)
     push_field(mut out, string.as_bytes(id))
     push_field(mut out, string.as_bytes(nonce))
     push_u64_be(mut out, timestamp_ms)
@@ -394,9 +437,11 @@ pub fn parse_header(raw: Bytes) -> Option[Parsed] {
     let Some(ts_at) = find_bytes(raw, prefix_len, ts_marker) else {
         return None
     }
-    let Ok(
-        take id,
-    ) = string.from_utf8(std.http.copy_bytes(list.slice(raw, prefix_len, ts_at))) else {
+    let id_bytes = list.slice(raw, prefix_len, ts_at)
+    if list.len(id_bytes) == 0 || list.len(id_bytes) > MAX_ID_LEN {
+        return None
+    }
+    let Ok(take id) = string.from_utf8(std.http.copy_bytes(id_bytes)) else {
         return None
     }
     if !valid_id(id) {
@@ -471,29 +516,27 @@ pub fn precheck_unix_request(
         return None
     }
     let now_ms = host.wall_ms(verifier.clock)
-    let diff = if now_ms >= parsed.timestamp_ms {
-        now_ms - parsed.timestamp_ms
-    } else {
-        parsed.timestamp_ms - now_ms
-    }
-    if diff > verifier.max_skew_ms {
+    if !within_skew(now_ms, parsed.timestamp_ms, verifier.max_skew_ms) {
         return None
     }
     let Some(key_index) = find_key_index(verifier.keys, parsed.id) else {
         return None
     }
-    Some(Prechecked(parsed: take parsed, key_index, now_ms))
+    Some(Prechecked(parsed: take parsed, key_index))
 }
 
-/// Post-body verification: constant-time host HMAC-SHA256 verification followed by
-/// bounded replay detection (only recording nonces after the MAC passes).
+/// Post-body verification: fresh skew check, constant-time host HMAC-SHA256 verification,
+/// and serialized replay/skew enforcement (only recording nonces after the MAC passes).
 pub fn finish_unix_verify(
     verifier: Verifier,
     take pre: Prechecked,
     fields: CanonicalFields,
 ) -> VerifyOutcome waits {
-    let Prechecked(parsed: take parsed, key_index, now_ms) = take pre
+    let Prechecked(parsed: take parsed, key_index) = take pre
     let Parsed(id: take id, timestamp_ms, nonce: take nonce, tag: take tag) = take parsed
+    if !within_skew(host.wall_ms(verifier.clock), timestamp_ms, verifier.max_skew_ms) {
+        return Unauthorized
+    }
     let canonical = canonical_input(fields, id, timestamp_ms, nonce)
     let verified = match secret.verify_hmac_sha256(verifier.keys[key_index].key, canonical, tag) {
         Ok(ok) => ok,
@@ -502,10 +545,10 @@ pub fn finish_unix_verify(
     if !verified {
         return Unauthorized
     }
-    let expires_ms = int.saturating_add(timestamp_ms, verifier.max_skew_ms)
-    match check_replay(verifier.replay, id, nonce, now_ms, expires_ms) {
+    match check_replay(verifier.replay, id, nonce, timestamp_ms) {
         Ok(Fresh) => Admitted(Verified(id: take id, timestamp_ms)),
         Ok(Replayed) => Unauthorized,
+        Ok(Expired) => Unauthorized,
         Ok(Full) => Unavailable,
         Error(()) => Unavailable,
     }

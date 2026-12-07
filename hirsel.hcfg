@@ -9,7 +9,7 @@ pkg_v1.Workspace(
     ]),
     root_package: Some(Package(
         name: "hirsel.ai/mcp",
-        version: "1.4.0",
+        version: "1.4.1",
         min_hirsel: "0.4.4",
         description: Some("Model Context Protocol clients and servers for Hirsel."),
         charge: ChargeV1,
@@ -123,6 +123,18 @@ pkg_v1.Workspace(
                     Net(UnixRoot(label: "mcp", path: ".")),
                     Net(UnixListen(label: "mcp", path: "mcp-local-adv.sock")),
                     Net(UnixConnect(label: "mcp", path: "mcp-local-adv.sock")),
+                ])),
+            )),
+            ("hirsel.ai/mcp@1/laws/serve_unix_refuses_slow_body_replay_rollback_header_presence_and_sweep_oom", TestRun(
+                grant_change: Some(ReplaceNonDir([
+                    Clock,
+                    Random,
+                    Tasks,
+                    Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                    Net(Connect(cidr: "127.0.0.1/32", first_port: 1, last_port: 65535)),
+                    Net(UnixRoot(label: "mcp", path: ".")),
+                    Net(UnixListen(label: "mcp", path: "mcp-local-4548r.sock")),
+                    Net(UnixConnect(label: "mcp", path: "mcp-local-4548r.sock")),
                 ])),
             )),
             ],
