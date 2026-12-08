@@ -80,30 +80,37 @@ type PolicyAsk: send {
 // The connection state of the laws' bearer endpoints: none, or a channel to the policy task.
 type Policy: send = Open | Asks(Sender[PolicyAsk])
 
-fn seat(verified: jwtbind.Verified, _app: Policy) -> Option[store.Caller] {
-    Some(clone(verified.caller))
+type BearerFixture: send {
+    policy: Policy,
+    calls: Sender[String],
+}
+
+type ObservedCaller: send {
+    caller: store.Caller,
+    calls: Sender[String],
 }
 
 // The gateway shape: read the custom claim grant_id from the verified claims, wait for the policy
 // task's answer, and seat the caller only if it allows that grant.
-fn ask_policy(verified: jwtbind.Verified, app: Policy) -> Option[store.Caller] waits {
-    let Asks(policy) = view app else {
-        return None
+fn admit_bearer(verified: jwtbind.Verified, app: BearerFixture) -> Option[ObservedCaller] waits {
+    if let Asks(policy) = view app.policy {
+        let Ok(claims) = rpc.object(verified.claims.json) else {
+            return None
+        }
+        let Some(take grant_id) = rpc.field_text(claims, "grant_id") else {
+            return None
+        }
+        let (reply, granted): (Sender[bool], Receiver[bool]) = channel.new(1)
+        if let Error(
+            _,
+        ) = channel.send(policy, PolicyAsk(grant_id: take grant_id, reply: take reply)) {
+            return None
+        }
+        let Ok(true) = channel.receive(granted) else {
+            return None
+        }
     }
-    let Ok(claims) = rpc.object(verified.claims.json) else {
-        return None
-    }
-    let Some(take grant_id) = rpc.field_text(claims, "grant_id") else {
-        return None
-    }
-    let (reply, granted): (Sender[bool], Receiver[bool]) = channel.new(1)
-    if let Error(_) = channel.send(policy, PolicyAsk(grant_id: take grant_id, reply: take reply)) {
-        return None
-    }
-    match channel.receive(granted) {
-        Ok(true) => Some(clone(verified.caller)),
-        _ => None,
-    }
+    Some(ObservedCaller(caller: clone(verified.caller), calls: channel.sender(app.calls)))
 }
 
 // The stub policy service: "g-allowed" is granted, every other grant is revoked. Ends when every
@@ -119,20 +126,22 @@ fn policy_service(take asks: Receiver[PolicyAsk]) waits {
 fn whoami(
     name: String,
     _arguments: WeatherInput,
-    caller: server.Caller[store.Caller],
+    caller: server.Caller[ObservedCaller],
 ) -> server.ToolReply {
-    let seated = server.context(caller)
+    let context = server.context(caller)
+    let seated = context.caller
     let mut text = string.from(name)
     string.push(mut text, ":")
     string.push_u64(mut text, int.widen(seated.issuer))
     string.push(mut text, ":")
     string.push(mut text, result.unwrap(string.from_utf8(clone(seated.subject))))
+    result.unwrap(channel.try_send(context.calls, clone(text)))
     Value(take text)
 }
 
-fn whoami_tools(caller: server.Caller[store.Caller]) -> List[server.Tool[store.Caller]] {
+fn whoami_tools(caller: server.Caller[ObservedCaller]) -> List[server.Tool[ObservedCaller]] {
     let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
-    let mut tools: List[server.Tool[store.Caller]] = list.new()
+    let mut tools: List[server.Tool[ObservedCaller]] = list.new()
     list.push(
         mut tools,
         result
@@ -144,7 +153,7 @@ fn whoami_tools(caller: server.Caller[store.Caller]) -> List[server.Tool[store.C
             Immediate(whoami),
         )),
     )
-    if server.context(caller).subject == b"alice" {
+    if server.context(caller).caller.subject == b"alice" {
         let private_format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
         list.push(
             mut tools,
@@ -161,8 +170,8 @@ fn whoami_tools(caller: server.Caller[store.Caller]) -> List[server.Tool[store.C
     take tools
 }
 
-fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant, Policy)) waits {
-    let (take live, take grant, take policy) = take job
+fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant, BearerFixture)) waits {
+    let (take live, take grant, take fixture) = take job
     let LiveServer(
         listener: take listener,
         clock,
@@ -183,7 +192,7 @@ fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant, Policy)) waits {
     )
     let source = server.dynamic(whoami_tools, SIM_MEMORY, SIM_MEMORY)
     let mut routes: std.router.Builder[
-        server.Endpoint[server.Bearer[Policy, store.Caller], store.Caller],
+        server.Endpoint[server.Bearer[BearerFixture, ObservedCaller], ObservedCaller],
     ] = std.router.builder()
     result
         .unwrap(server.mount_bearer(
@@ -207,17 +216,16 @@ fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant, Policy)) waits {
         take source,
         take registry,
         4096,
-        fn() -> server.Bearer[Policy, store.Caller] {
-            match view policy {
-                Open => server.Bearer(grant: jwtbind.share_public(grant), app: Open, admit: seat),
-                Asks(
-                    asks,
-                ) => server.Bearer(
-                    grant: jwtbind.share_public(grant),
-                    app: Asks(channel.sender(asks)),
-                    admit: ask_policy,
-                ),
+        fn() -> server.Bearer[BearerFixture, ObservedCaller] {
+            let policy = match view fixture.policy {
+                Open => Open,
+                Asks(asks) => Asks(channel.sender(asks)),
             }
+            server.Bearer(
+                grant: jwtbind.share_public(grant),
+                app: BearerFixture(policy: take policy, calls: channel.sender(fixture.calls)),
+                admit: admit_bearer,
+            )
         },
         server.bearer,
         Some(take stop),
@@ -258,6 +266,17 @@ fn refused_with_challenge(reply: WireReply) -> bool {
     reply.status == 401 && reply.challenge == Some(CHALLENGE)
 }
 
+fn expect_bearer_call(reply: WireReply, seen: Receiver[String], expected: String) {
+    assert(tool_text(reply) == expected)
+    assert(result.unwrap(channel.try_receive(seen)) == expected)
+}
+
+fn assert_no_tool_calls(seen: Receiver[String]) {
+    let Error(Empty) = channel.try_receive(seen) else {
+        fail("unexpected tool invocation")
+    }
+}
+
 @test
 fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let (seed_clock, take hand) = provide.clock(0u64, BEFORE_E_MS)
@@ -289,6 +308,7 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
         owner,
     ) = result.unwrap(sessions.start(tasks, c, provide.random(17), 2, 60000))
     let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let (calls, seen): (Sender[String], Receiver[String]) = channel.new(8)
     let live = LiveServer(
         listener: take listener,
         clock: c,
@@ -299,7 +319,7 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let running = task.spawn(
         tasks,
         bytes 16777216,
-        (take live, jwtbind.public_grant(verifier), Open),
+        (take live, jwtbind.public_grant(verifier), BearerFixture(policy: Open, calls: take calls)),
         serve_bearer,
     )
     let version = Some("2025-06-18")
@@ -308,13 +328,16 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     if wire_request(peer, "POST", LEGACY_INITIALIZED, version, session, false).status != 202 {
         fail("alice's session did not become ready")
     }
-    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "whoami:9:alice" {
-        fail("alice's token did not seat alice")
-    }
+    expect_bearer_call(
+        wire_request(peer, "POST", WHOAMI, version, session, false),
+        seen,
+        "whoami:9:alice",
+    )
     assert(private_listed(wire_request(peer, "POST", LIST_TOOLS, version, session, false)))
-    assert(
-        tool_text(wire_request(peer, "POST", PRIVATE_TOOL, version, session, false))
-            == "private:9:alice",
+    expect_bearer_call(
+        wire_request(peer, "POST", PRIVATE_TOOL, version, session, false),
+        seen,
+        "private:9:alice",
     )
     // Each refused token, and none at all, gets 401 with the RFC 9728 challenge.
     for token in [T_EXPIRED, T_OTHER_AUD, T_OTHER_ISS, T_UNKNOWN_KID] {
@@ -323,33 +346,53 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
             fail("a refused token did not get 401 with the resource_metadata challenge")
         }
     }
-    peer.authorization = None
-    if !refused_with_challenge(wire_request(peer, "POST", WHOAMI, version, session, false)) {
-        fail("a missing token did not get 401 with the resource_metadata challenge")
+    assert_no_tool_calls(seen)
+    peer.authorization = bearer_of(T_GRANT_ALLOWED)
+    let carol_session = Some(open_weather_session(peer, LEGACY_INITIALIZE, "2025-06-18"))
+    assert(
+        wire_request(peer, "POST", LEGACY_INITIALIZED, version, carol_session, false).status == 202,
+    )
+    expect_bearer_call(
+        wire_request(peer, "POST", WHOAMI, version, carol_session, false),
+        seen,
+        "whoami:9:carol",
+    )
+    for (
+        own_session,
+        own_token,
+        other_token,
+        expected,
+    ) in [
+        (clone(session), T_ALICE, T_GRANT_ALLOWED, "whoami:9:alice"),
+        (clone(carol_session), T_GRANT_ALLOWED, T_ALICE, "whoami:9:carol"),
+    ] {
+        peer.authorization = bearer_of(other_token)
+        assert(wire_request(peer, "POST", WHOAMI, version, own_session, false).status == 404)
+        assert(wire_request(peer, "DELETE", "", version, own_session, false).status == 404)
+        assert_no_tool_calls(seen)
+        peer.authorization = None
+        assert(refused_with_challenge(wire_request(
+            peer,
+            "POST",
+            WHOAMI,
+            version,
+            own_session,
+            false,
+        )))
+        assert_no_tool_calls(seen)
+        peer.authorization = bearer_of(own_token)
+        expect_bearer_call(
+            wire_request(peer, "POST", WHOAMI, version, own_session, false),
+            seen,
+            expected,
+        )
     }
-    // Bob's valid token cannot use or end alice's session; on his own he is bob.
-    peer.authorization = bearer_of(T_BOB)
-    if wire_request(peer, "POST", WHOAMI, version, session, false).status != 404 {
-        fail("bob's token used alice's session")
-    }
-    if wire_request(peer, "DELETE", "", version, session, false).status != 404 {
-        fail("bob's token ended alice's session")
-    }
-    let bob_session = Some(open_weather_session(peer, LEGACY_INITIALIZE, "2025-06-18"))
-    if wire_request(peer, "POST", LEGACY_INITIALIZED, version, bob_session, false).status != 202 {
-        fail("bob's session did not become ready")
-    }
-    if tool_text(wire_request(peer, "POST", WHOAMI, version, bob_session, false))
-        != "whoami:9:bob" {
-        fail("bob's token did not seat bob")
-    }
-    assert(!private_listed(wire_request(peer, "POST", LIST_TOOLS, version, bob_session, false)))
-    let hidden = wire_request(peer, "POST", PRIVATE_TOOL, version, bob_session, false)
+    peer.authorization = bearer_of(T_GRANT_ALLOWED)
+    assert(!private_listed(wire_request(peer, "POST", LIST_TOOLS, version, carol_session, false)))
+    let hidden = wire_request(peer, "POST", PRIVATE_TOOL, version, carol_session, false)
     assert(hidden.status == 400 && string.find(hidden.body, 0, "Unknown tool") != None)
+    assert_no_tool_calls(seen)
     peer.authorization = bearer_of(T_ALICE)
-    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "whoami:9:alice" {
-        fail("alice lost her session to bob's requests")
-    }
     assert(private_listed(wire_request(peer, "POST", LIST_TOOLS, version, session, false)))
     // RFC 9728 §2-§3: the document at the derived well-known path, unauthenticated, names the
     // resource exactly as the tokens' aud and the issuer as its authorization server.
@@ -416,6 +459,7 @@ fn bearer_admit_waits_on_claim_policy(n: Net, c: Clock, tasks: Tasks) -> Result[
         owner,
     ) = result.unwrap(sessions.start(tasks, c, provide.random(19), 2, 60000))
     let (stop, stopping): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let (calls, seen): (Sender[String], Receiver[String]) = channel.new(8)
     let live = LiveServer(
         listener: take listener,
         clock: c,
@@ -426,7 +470,11 @@ fn bearer_admit_waits_on_claim_policy(n: Net, c: Clock, tasks: Tasks) -> Result[
     let running = task.spawn(
         tasks,
         bytes 16777216,
-        (take live, jwtbind.public_grant(verifier), Asks(take asks)),
+        (
+            take live,
+            jwtbind.public_grant(verifier),
+            BearerFixture(policy: Asks(take asks), calls: take calls),
+        ),
         serve_bearer,
     )
     let version = Some("2025-06-18")
@@ -435,25 +483,29 @@ fn bearer_admit_waits_on_claim_policy(n: Net, c: Clock, tasks: Tasks) -> Result[
     if wire_request(peer, "POST", LEGACY_INITIALIZED, version, session, false).status != 202 {
         fail("carol's session did not become ready")
     }
-    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "whoami:9:carol" {
-        fail("the allowed grant did not seat carol")
-    }
+    expect_bearer_call(
+        wire_request(peer, "POST", WHOAMI, version, session, false),
+        seen,
+        "whoami:9:carol",
+    )
     // The same caller with a revoked grant, a valid token with no grant_id, and no token.
-    for token in [T_GRANT_REVOKED, T_ALICE] {
-        peer.authorization = bearer_of(token)
+    let refused_credentials: List[
+        Option[String],
+    ] = [bearer_of(T_GRANT_REVOKED), bearer_of(T_BOB), None]
+    for credential in refused_credentials {
+        peer.authorization = clone(credential)
         if !refused_with_challenge(wire_request(peer, "POST", WHOAMI, version, session, false)) {
             fail("a token the policy refuses did not get 401 with the resource_metadata challenge")
         }
-    }
-    peer.authorization = None
-    if !refused_with_challenge(wire_request(peer, "POST", WHOAMI, version, session, false)) {
-        fail("a missing token did not get 401 with the resource_metadata challenge")
+        assert_no_tool_calls(seen)
     }
     // The refusal is per request: the allowed grant still reaches its session.
     peer.authorization = bearer_of(T_GRANT_ALLOWED)
-    if tool_text(wire_request(peer, "POST", WHOAMI, version, session, false)) != "whoami:9:carol" {
-        fail("the allowed grant lost its session after a revoked request")
-    }
+    expect_bearer_call(
+        wire_request(peer, "POST", WHOAMI, version, session, false),
+        seen,
+        "whoami:9:carol",
+    )
     result.unwrap(channel.send(stop, end))
     result.unwrap(task.join(take running))
     result.unwrap(task.join(take owner))

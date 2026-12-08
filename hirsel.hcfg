@@ -15,7 +15,7 @@ pkg_v1.Workspace(
     root_package: Some(Package(
         name: "hirsel.ai/mcp",
         version: "1.4.1",
-        min_hirsel: "0.4.4",
+        min_hirsel: "0.4.5",
         description: Some("Model Context Protocol clients and servers for Hirsel."),
         charge: ChargeV1,
         sources: [
