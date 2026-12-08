@@ -96,7 +96,7 @@ fn app_socket(
 
 fn app_tools() -> List[server.Tool[DocumentContext]] {
     let mut tools: List[server.Tool[DocumentContext]] = list.new()
-    let format: std.json.Format[ReadDocument] = result.unwrap(std.json.interop())
+    let format: std.json.Format[ReadDocument] = result.unwrap(std.json.interop(IgnoreUnknown))
     list.push(
         mut tools,
         result

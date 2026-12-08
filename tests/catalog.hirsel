@@ -22,7 +22,7 @@ fn counted_tools(directory: Dir, path: String) -> List[server.Tool[()]] waits {
     result.unwrap(std.file.read_string(directory, mut names, path))
     let mut tools: List[server.Tool[()]] = list.new()
     let handler: fn(String, NoArguments, server.Caller[()]) -> server.ToolReply waits = answer
-    let first: std.json.Format[NoArguments] = result.unwrap(std.json.interop())
+    let first: std.json.Format[NoArguments] = result.unwrap(std.json.interop(IgnoreUnknown))
     list.push(
         mut tools,
         result
@@ -35,7 +35,7 @@ fn counted_tools(directory: Dir, path: String) -> List[server.Tool[()]] waits {
         )),
     )
     if let Some(_) = std.string.find(names, 0, "second") {
-        let second: std.json.Format[NoArguments] = result.unwrap(std.json.interop())
+        let second: std.json.Format[NoArguments] = result.unwrap(std.json.interop(IgnoreUnknown))
         list.push(
             mut tools,
             result

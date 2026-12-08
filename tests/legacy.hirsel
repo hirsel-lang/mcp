@@ -480,8 +480,10 @@ fn weather_tools[Ctx: send](
         server.Caller[Ctx],
     ) -> server.Step waits,
 ) -> List[server.Tool[Ctx]] {
-    let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
-    let refusal_format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
+    let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop(IgnoreUnknown))
+    let refusal_format: std.json.Format[
+        WeatherInput,
+    ] = result.unwrap(std.json.interop(IgnoreUnknown))
     let refusal: fn(
         String,
         WeatherInput,
@@ -761,7 +763,9 @@ fn expect_tool_text(reply: WireReply, modern: bool, expected: String, progress: 
     let Some(raw) = map.get(fields, "content") else {
         fail("tools/call omitted content")
     }
-    let format: std.json.Format[List[Map[String, String]]] = result.unwrap(std.json.interop())
+    let format: std.json.Format[
+        List[Map[String, String]],
+    ] = result.unwrap(std.json.interop(IgnoreUnknown))
     let items = result
         .unwrap(std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(raw)), 4096))
     if list.len(items) != 1

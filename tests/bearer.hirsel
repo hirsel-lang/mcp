@@ -140,7 +140,7 @@ fn whoami(
 }
 
 fn whoami_tools(caller: server.Caller[ObservedCaller]) -> List[server.Tool[ObservedCaller]] {
-    let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
+    let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut tools: List[server.Tool[ObservedCaller]] = list.new()
     list.push(
         mut tools,
@@ -154,7 +154,9 @@ fn whoami_tools(caller: server.Caller[ObservedCaller]) -> List[server.Tool[Obser
         )),
     )
     if server.context(caller).caller.subject == b"alice" {
-        let private_format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop())
+        let private_format: std.json.Format[
+            WeatherInput,
+        ] = result.unwrap(std.json.interop(IgnoreUnknown))
         list.push(
             mut tools,
             result
@@ -250,7 +252,9 @@ fn tool_text(reply: WireReply) -> String {
     let Some(raw) = map.get(fields, "content") else {
         fail("tools/call omitted content")
     }
-    let format: std.json.Format[List[Map[String, String]]] = result.unwrap(std.json.interop())
+    let format: std.json.Format[
+        List[Map[String, String]],
+    ] = result.unwrap(std.json.interop(IgnoreUnknown))
     let items = result
         .unwrap(std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(raw)), 4096))
     if list.len(items) != 1 {
@@ -409,7 +413,7 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let Some(raw) = map.get(fields, "authorization_servers") else {
         fail("the metadata omitted authorization_servers")
     }
-    let format: std.json.Format[List[String]] = result.unwrap(std.json.interop())
+    let format: std.json.Format[List[String]] = result.unwrap(std.json.interop(IgnoreUnknown))
     let servers = result
         .unwrap(std.json.decode_typed(format, std.http.copy_bytes(string.as_bytes(raw)), 4096))
     if list.len(servers) != 1 || servers[0] != BEARER_ISS {

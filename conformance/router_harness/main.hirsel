@@ -52,8 +52,10 @@ fn added(
 
 fn loader(directory: Dir, marker: String) -> List[mcp.server.Tool[()]] waits {
     let mut tools: List[mcp.server.Tool[()]] = list.new()
-    let echo_format: std.json.Format[EchoInput] = result.unwrap(std.json.interop())
-    let progress_format: std.json.Format[ProgressInput] = result.unwrap(std.json.interop())
+    let echo_format: std.json.Format[EchoInput] = result.unwrap(std.json.interop(IgnoreUnknown))
+    let progress_format: std.json.Format[
+        ProgressInput,
+    ] = result.unwrap(std.json.interop(IgnoreUnknown))
     list.push(
         mut tools,
         result
@@ -78,7 +80,9 @@ fn loader(directory: Dir, marker: String) -> List[mcp.server.Tool[()]] waits {
     )
     let mut seen = string.new()
     if let Ok(()) = std.file.read_string(directory, mut seen, marker) {
-        let added_format: std.json.Format[EmptyInput] = result.unwrap(std.json.interop())
+        let added_format: std.json.Format[
+            EmptyInput,
+        ] = result.unwrap(std.json.interop(IgnoreUnknown))
         list.push(
             mut tools,
             result

@@ -52,7 +52,7 @@ fn https_stream_whoami(
 
 fn https_tools() -> List[server.Tool[String]] {
     let mut tools: List[server.Tool[String]] = list.new()
-    let fmt1: std.json.Format[HttpsEchoInput] = result.unwrap(std.json.interop())
+    let fmt1: std.json.Format[HttpsEchoInput] = result.unwrap(std.json.interop(IgnoreUnknown))
     list.push(
         mut tools,
         result
@@ -64,7 +64,7 @@ fn https_tools() -> List[server.Tool[String]] {
             Immediate(https_whoami),
         )),
     )
-    let fmt2: std.json.Format[HttpsEchoInput] = result.unwrap(std.json.interop())
+    let fmt2: std.json.Format[HttpsEchoInput] = result.unwrap(std.json.interop(IgnoreUnknown))
     list.push(
         mut tools,
         result

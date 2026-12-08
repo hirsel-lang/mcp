@@ -431,7 +431,7 @@ pub type Identity: codec + shareable + send {
 }
 
 pub fn typed_json[T: codec](value: T) -> String {
-    let format: std.json.Format[T] = result.unwrap(std.json.interop())
+    let format: std.json.Format[T] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut json_text = string.new()
     let mut scratch: Bytes = list.new()
     result.unwrap(std.json.push_typed(mut json_text, format, value, mut scratch))

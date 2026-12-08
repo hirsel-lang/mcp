@@ -1045,7 +1045,7 @@ fn record_local_call(
 }
 
 fn recorded_local_tools() -> List[server.Tool[Sender[String]]] {
-    let format: std.json.Format[HttpsEchoInput] = result.unwrap(std.json.interop())
+    let format: std.json.Format[HttpsEchoInput] = result.unwrap(std.json.interop(IgnoreUnknown))
     [
         result
             .unwrap(server.tool(

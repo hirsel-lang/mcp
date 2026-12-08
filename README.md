@@ -209,7 +209,8 @@ policy task can ask a policy service before answering. `None` refuses the
 request with the same 401 and challenge as a refused token.
 
 Build a tool with `server.tool(name, description, format, annotations, handler)`.
-Supply a `std.json.Format[A]`, such as one from `std.json.interop()`. The format
+Supply a `std.json.Format[A]`, such as one from
+`std.json.interop(IgnoreUnknown)`. The format
 produces the advertised input schema and decodes each call. An omitted
 `arguments` member is decoded as an empty object. If decoding fails, the
 server returns JSON-RPC `-32602` with the decoder's path and reason before
