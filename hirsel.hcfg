@@ -6,8 +6,13 @@ pkg_v1.Workspace(
             Published(
                 package: "hirsel.ai/json_value",
                 major: 1,
-                root: "sha256:c78d5b78c132a54f1176bf470c45dbe69b2732cdd2bc4fd83d7451348dcab70c",
-                locator: Registry("https://pkg.hirsel.ai"),
+                root: "sha256:99c3125f57cbf40c397c942a774aed7a5aa6c53b37463287cc612321ff7ca22e",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/formats",
+                    rev: "052670e6970ac5c1bb96e25808f25d01da45561f",
+                    reference: None,
+                    dir: Some("packages/json_value"),
+                ),
                 authority: [],
             ),
         ),
@@ -44,10 +49,10 @@ pkg_v1.Workspace(
                 Published(
                     package: "hirsel.ai/bitpack",
                     major: 1,
-                    root: "sha256:fd8965f3285d418d92a77a72f13fec1166fd287a48ddbdaaf9a6a02c5b851416",
+                    root: "sha256:7769b6fbfc53a268f4d10aae89e7ba9e9e9b755396f04efecba3a11bf44be662",
                     locator: Git(
                         url: "https://github.com/hirsel-lang/bitpack",
-                        rev: "0d14540a5197a5ca7c7786be5d10043b02a8585d",
+                        rev: "82bd41f6ba36ab00f6061e5ea61afc8c9b6e8b13",
                         reference: None,
                         dir: None,
                     ),

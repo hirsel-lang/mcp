@@ -212,7 +212,7 @@ fn serve_plain_spy(take job: (LiveServer, Sender[bool])) waits {
 fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let (take roots, take tls) = make_https_fixture()
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
-    // Nonzero refuse_max under TLS must be refused with Configuration (no plaintext 503).
+    // Nonzero refuse_max under TLS must be refused with TlsConfiguration (no plaintext 503).
     {
         let (closed, _) = result.unwrap(host.listen(n, std.net.localhost(0), 1))
         let mut unserved: List[Listener] = list.new()
@@ -251,8 +251,8 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
             std.https.share(tls),
             None,
         ) {
-            Error(Configuration) => {},
-            _ => fail("serve_https did not refuse nonzero refuse_max with Configuration"),
+            Error(TlsConfiguration(message)) if message == "HTTPS requires refuse_max = 0" => {},
+            _ => fail("serve_https did not refuse nonzero refuse_max with TlsConfiguration"),
         }
         let _ = task.cancel_join(take bad_owner)
     }
