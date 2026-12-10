@@ -16,6 +16,6 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@0314dff189ea0df89b3021798d265dc904c6fb68
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@cbd15b3df7f60fb5066086db27f07207b7040188
     with:
       allow: '{".":"Dir,Net,Clock,Random,Stdout,Stderr,Stdin,Tasks,Secret"}'
