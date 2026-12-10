@@ -1175,7 +1175,14 @@ pub fn serve_stdio(
 pub type Link: send =
     Detached
     | Channel(transport.TransportChannel)
+    | HttpStream(
+        outbound: Sender[HttpStreamCommand],
+        inbound: Receiver[types.JsonRpcMessage],
+        can_close: bool,
+    )
     | Stdio(input: Stdin, output: Stdout, read_buf: stdio.ReadBuffer)
+
+pub type HttpStreamCommand: send = SendMessage(types.JsonRpcMessage) | CloseStream
 
 // Request-scoped context of one tools/call, after the TS SDK's RequestHandlerExtra: the handler
 // sends notifications tied to the request, sends requests to the client and awaits their
@@ -1207,6 +1214,18 @@ pub fn client_capabilities(ctx: RequestContext) -> Option[types.ClientCapabiliti
 // on the link.
 pub fn cancelled(ctx: RequestContext) -> bool {
     ctx.cancelled
+}
+
+/// Ends a primed, resumable HTTP POST stream. The handler keeps running and its remaining
+/// events, including the response, are available by GET with Last-Event-ID.
+pub fn close_sse_stream(ctx: RequestContext) -> Result[(), errors.ProtocolError] waits {
+    let HttpStream(outbound: tx, can_close: true, ..) = view ctx.link else {
+        return Error(errors.protocol_error(InternalError, "Request has no resumable SSE stream"))
+    }
+    match channel.send(tx, CloseStream) {
+        Ok(()) => Ok(()),
+        Error(_) => Error(errors.protocol_error(InternalError, "Client link closed")),
+    }
 }
 
 // Sends a notification to the client on the request's session.
@@ -1420,6 +1439,10 @@ pub fn link_send(
             return Ok(())
         },
         Channel(ch) => transport.send(ch, take msg) == Ok(()),
+        HttpStream(outbound: tx, ..) => match channel.send(tx, SendMessage(take msg)) {
+            Ok(()) => true,
+            Error(_) => false,
+        },
         Stdio(output: out_cap, ..) => match stdio.write_stdout_message(out_cap, msg) {
             Ok(()) => true,
             Error(_) => false,
@@ -1440,6 +1463,10 @@ fn link_receive(
     match link {
         Detached => Error(errors.protocol_error(InternalError, "Request has no client link")),
         Channel(ch) => match transport.receive(ch) {
+            Ok(take m) => Ok(Some(take m)),
+            Error(_) => Ok(None),
+        },
+        HttpStream(inbound: rx, ..) => match channel.receive(rx) {
             Ok(take m) => Ok(Some(take m)),
             Error(_) => Ok(None),
         },

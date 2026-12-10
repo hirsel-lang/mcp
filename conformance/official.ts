@@ -16,10 +16,11 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const harness = path.join(here, 'hirsel_harness', 'hirsel-mcp-harness');
 const cli = path.join(here, 'node_modules', '.bin', 'conformance');
+const SPEC_VERSION = '2025-11-25';
 
-// `conformance list --server` of @modelcontextprotocol/conformance 0.1.16.
+// `conformance list --server --spec-version 2025-11-25` of conformance 0.2.0-alpha.11.
 const SERVER_SCENARIOS = [
-    'server-initialize', 'logging-set-level', 'ping', 'completion-complete', 'tools-list',
+    'server-initialize', 'server-session-lifecycle', 'logging-set-level', 'ping', 'completion-complete', 'tools-list',
     'tools-call-simple-text', 'tools-call-image', 'tools-call-audio', 'tools-call-embedded-resource',
     'tools-call-mixed-content', 'tools-call-with-logging', 'tools-call-error', 'tools-call-with-progress',
     'tools-call-sampling', 'tools-call-elicitation', 'json-schema-2020-12', 'elicitation-sep1034-defaults',
@@ -28,9 +29,11 @@ const SERVER_SCENARIOS = [
     'resources-unsubscribe', 'prompts-list', 'prompts-get-simple', 'prompts-get-with-args',
     'prompts-get-embedded-resource', 'prompts-get-with-image', 'dns-rebinding-protection'
 ];
-// The non-auth client scenarios of 0.1.16. The `auth/*` scenarios test OAuth flows, which
+// The non-auth client scenarios for this revision. The `auth/*` scenarios test OAuth flows, which
 // the conformance harness client does not run; they are out of this job's scope.
-const CLIENT_SCENARIOS = ['initialize', 'tools_call', 'sse-retry', 'elicitation-sep1034-client-defaults'];
+const CLIENT_SCENARIOS = [
+    'initialize', 'tools_call', 'sse-retry', 'elicitation-sep1034-client-defaults', 'json-schema-2020-12-preservation'
+];
 
 type Check = { id: string; status: string; errorMessage?: string };
 type Row = { side: string; scenario: string; checks: Check[] | undefined };
@@ -69,7 +72,9 @@ async function runServerSuite(outDir: string): Promise<Map<string, Check[]>> {
         proc.once('exit', code => reject(new Error(`harness exited ${code} before serving`)));
     });
     try {
-        const run = spawnSync(cli, ['server', '--url', `http://localhost:${port}/mcp`, '--suite', 'all', '-o', outDir], {
+        const run = spawnSync(cli, [
+            'server', '--url', `http://localhost:${port}/mcp`, '--suite', 'all', '--spec-version', SPEC_VERSION, '-o', outDir
+        ], {
             encoding: 'utf8',
             timeout: 600_000
         });
@@ -84,7 +89,10 @@ function runClientScenarios(outDir: string): Map<string, Check[]> {
     for (const scenario of CLIENT_SCENARIOS) {
         const run = spawnSync(
             cli,
-            ['client', '--command', `${harness} conformance-client ${scenario}`, '--scenario', scenario, '-o', outDir],
+            [
+                'client', '--command', `${harness} conformance-client ${scenario}`,
+                '--scenario', scenario, '--spec-version', SPEC_VERSION, '-o', outDir
+            ],
             { encoding: 'utf8', timeout: 120_000 }
         );
         if (run.error) throw run.error;
@@ -92,7 +100,7 @@ function runClientScenarios(outDir: string): Map<string, Check[]> {
     return readChecks(outDir);
 }
 
-function verdict(checks: Check[] | undefined): { green: boolean; s: number; f: number; w: number; red: string[] } {
+function verdict({ scenario, checks }: Row): { green: boolean; s: number; f: number; w: number; red: string[] } {
     if (!checks) return { green: false, s: 0, f: 0, w: 0, red: ['(scenario did not run)'] };
     const count = (status: string) => checks.filter(c => c.status === status).length;
     const s = count('SUCCESS');
@@ -102,7 +110,12 @@ function verdict(checks: Check[] | undefined): { green: boolean; s: number; f: n
         .filter(c => c.status === 'FAILURE' || c.status === 'WARNING')
         .map(c => `${c.id} ${c.status}${c.errorMessage ? `: ${c.errorMessage.slice(0, 160)}` : ''}`);
     if (s === 0 && red.length === 0) red.push('(no SUCCESS check)');
-    return { green: f === 0 && w === 0 && s > 0, s, f, w, red };
+    // Upstream reports INFO when the result arrives on POST without a reconnect.
+    if (scenario === 'server-sse-polling' &&
+        !checks.some(c => c.id === 'server-sse-disconnect-resume' && c.status === 'SUCCESS')) {
+        red.push('server-sse-disconnect-resume did not report SUCCESS');
+    }
+    return { green: red.length === 0, s, f, w, red };
 }
 
 const outRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-conformance-'));
@@ -121,7 +134,7 @@ const unexpected = [
 let allGreen = unexpected.length === 0;
 const tally = { server: { ran: 0, green: 0, checks: 0 }, client: { ran: 0, green: 0, checks: 0 } };
 for (const row of rows) {
-    const v = verdict(row.checks);
+    const v = verdict(row);
     const t = tally[row.side as 'server' | 'client'];
     if (row.checks) {
         t.ran += 1;

@@ -926,6 +926,7 @@ fn start_live(
         inbox_tx,
         inbox_rx,
     ): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) = channel.new(LIVE_EVENTS)
+    let can_close = option.is_some(priming)
     if let Some(take first) = take priming {
         let _ = channel.try_send(events_tx, string.into_bytes(take first))
     }
@@ -937,6 +938,7 @@ fn start_live(
         events: take events_tx,
         stream_id: take stream_id,
         resumable: resumable,
+        can_close: can_close,
         tasks: actor.tasks,
         done: channel.sender(actor.done),
     )
@@ -967,12 +969,13 @@ type LiveJob: send {
     events: Sender[Bytes],
     stream_id: String,
     resumable: bool,
+    can_close: bool,
     tasks: Tasks,
     done: Sender[EngineCommand],
 }
 
 type RelayJob: send {
-    outbound: Receiver[types.JsonRpcMessage],
+    outbound: Receiver[server.HttpStreamCommand],
     events: Sender[Bytes],
     store: InMemoryEventStore,
     stream_id: String,
@@ -980,7 +983,7 @@ type RelayJob: send {
 }
 
 /// Runs a live POST's messages against the lent session. Its handlers reach the client through a
-/// Channel link: what they send is relayed onto the POST's SSE stream (and recorded for
+/// link: what they send is relayed onto the POST's SSE stream (and recorded for
 /// resumption), and client replies arrive on the inbox the actor fills.
 fn run_live(take job: LiveJob) waits {
     let LiveJob(
@@ -991,6 +994,7 @@ fn run_live(take job: LiveJob) waits {
         events: take events,
         stream_id: take stream_id,
         resumable: resumable,
+        can_close: can_close,
         tasks: tasks,
         done: take done,
     ) = take job
@@ -999,7 +1003,10 @@ fn run_live(take job: LiveJob) waits {
     let (
         out_tx,
         out_rx,
-    ): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) = channel.new(LIVE_EVENTS)
+    ): (
+        Sender[server.HttpStreamCommand],
+        Receiver[server.HttpStreamCommand],
+    ) = channel.new(LIVE_EVENTS)
     let relay_job = RelayJob(
         outbound: take out_rx,
         events: take events,
@@ -1021,7 +1028,11 @@ fn run_live(take job: LiveJob) waits {
             return
         },
     }
-    let mut link = server.Channel(transport.TransportChannel(tx: take out_tx, rx: take inbox))
+    let mut link = server.HttpStream(
+        outbound: take out_tx,
+        inbound: take inbox,
+        can_close: can_close,
+    )
     let mut pending = take messages
     while list.len(pending) > 0 {
         let msg = list.remove(mut pending, 0)
@@ -1048,26 +1059,38 @@ fn run_live(take job: LiveJob) waits {
 fn run_relay(take job: RelayJob) -> InMemoryEventStore waits {
     let RelayJob(
         outbound: take outbound,
-        events: take events,
+        events: take events_tx,
         store: take store_init,
         stream_id: take stream_id,
         resumable: resumable,
     ) = take job
     let mut store = take store_init
-    let mut streaming = true
-    while let Ok(take msg) = channel.receive(outbound) {
+    let mut events = Some(take events_tx)
+    while let Ok(take command) = channel.receive(outbound) {
+        let server.SendMessage(take msg) = take command else {
+            events = None
+            continue
+        }
         let eid: Option[String] = if resumable {
             Some(event_store_record(mut store, stream_id, Some(types.clone_message(msg))))
         } else {
             None
         }
-        if streaming {
+        let disconnected = if let Some(tx) = view events {
             if let Some(take event) = format_sse_message(msg, eid) {
                 // A client that dropped the stream resumes it from the store with Last-Event-ID.
-                if let Error(_) = channel.send(events, string.into_bytes(take event)) {
-                    streaming = false
+                match channel.send(tx, string.into_bytes(take event)) {
+                    Ok(()) => false,
+                    Error(_) => true,
                 }
+            } else {
+                false
             }
+        } else {
+            false
+        }
+        if disconnected {
+            events = None
         }
     }
     take store

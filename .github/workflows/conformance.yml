@@ -3,6 +3,7 @@ name: MCP conformance
 # The official MCP conformance suite and the cross-SDK differential tests, through
 # conformance/run.sh. Node, pnpm and the suite's packages are pinned in conformance/.
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]

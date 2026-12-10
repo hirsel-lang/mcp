@@ -840,7 +840,7 @@ fn run_conformance_client(
     if let Error(_) = mcp.streamable_http.http_client_connect(mut cl) {
         return Error(Exit(status: 1))
     }
-    if let Error(_) = mcp.streamable_http.http_client_list_tools(mut cl, None) {
+    let Ok(take listed) = mcp.streamable_http.http_client_list_tools(mut cl, None) else {
         return Error(Exit(status: 1))
     }
     let mut call_args: Map[String, json_value.JsonValue] = map.new()
@@ -852,6 +852,17 @@ fn run_conformance_client(
         Some("test_reconnection")
     } else if scenario == "elicitation-sep1034-client-defaults" {
         Some("test_client_elicitation_defaults")
+    } else if scenario == "json-schema-2020-12-preservation" {
+        for tool in listed.tools {
+            if tool.name == "json_schema_2020_12_tool" {
+                json_value.obj_set(mut call_args, "schema", Object(clone(tool.input_schema)))
+                break
+            }
+        }
+        if !map.contains(call_args, "schema") {
+            return Error(Exit(status: 1))
+        }
+        Some("json_schema_echo")
     } else {
         None
     }
@@ -951,8 +962,6 @@ pub fn main(
 
 // Fixtures of the official conformance suite's reference server
 // (@modelcontextprotocol/conformance examples/servers/typescript/everything-server.ts).
-// The mid-call stream close tool (test_reconnection) is left out: the reference server fails
-// server-sse-polling too.
 const FIXTURE_PNG: String =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
 
@@ -1016,6 +1025,22 @@ fn elicit_report(
 }
 
 fn register_context_tools(mut srv: mcp.server.McpServer) {
+    let _ = result
+        .unwrap(mcp.server.register_tool(
+        mut srv,
+        fixture_tool(
+            "test_reconnection",
+            "Closes the POST stream so the client retrieves the result on reconnect",
+            mcp.types.empty_input_schema(),
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut ctx: mcp.server.RequestContext,
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+            mcp.server.close_sse_stream(ctx)?
+            Ok(mcp.types.call_tool_text("Reconnection test completed successfully."))
+        },
+    ))
     let _ = result
         .unwrap(mcp.server.register_tool(
         mut srv,
