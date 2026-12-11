@@ -160,3 +160,34 @@ fn test_jsonrpc_strict_schema_validation() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+fn test_mcp_schema_wire_names_and_optional_fields() -> Result[(), ()] {
+    let source = "{\"src\":\"a.svg\",\"mimeType\":\"image/svg+xml\",\"sizes\":[\"any\"]}"
+    let icon = result.unwrap(types.icon_from_json(result.unwrap(json_value.parse(source))))
+    assert(option.is_none(icon.theme))
+    assert(json_value.equal(types.icon_to_json(icon), result.unwrap(json_value.parse(source))))
+    let icon = result
+        .unwrap(types
+        .icon_from_json(result
+        .unwrap(json_value.parse(
+        "{\"src\":\"a.svg\",\"mimeType\":false,\"theme\":null,\"extra\":true}",
+    ))))
+    assert(json_value.stringify(types.icon_to_json(icon)) == "{\"src\":\"a.svg\"}")
+    assert(result
+        .is_err(types
+        .icon_from_json(result.unwrap(json_value.parse("{\"src\":\"a.svg\",\"sizes\":null}")))))
+
+    let zero = result.unwrap(json_value.parse("-0"))
+    assert(result.unwrap(types.request_id_from_json(zero)) == types.IntId(0))
+    let max = result.unwrap(json_value.parse("9223372036854775807"))
+    let token = result.unwrap(types.progress_token_from_json(max))
+    assert(json_value.stringify(types.progress_token_to_json(token)) == "9223372036854775807")
+
+    let link =
+        "{\"type\":\"resource_link\",\"uri\":\"file:///a\",\"name\":\"a\",\"annotations\":{\"audience\":[\"assistant\"]}}"
+    let value = result.unwrap(json_value.parse(link))
+    let block = result.unwrap(types.content_block_from_json(value))
+    assert(json_value.equal(types.content_block_to_json(block), value))
+    Ok(())
+}

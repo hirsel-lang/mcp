@@ -623,11 +623,7 @@ fn respond(
         let body_str = if !is_batch && list.len(responses) == 1 {
             types.encode_message(responses[0])
         } else {
-            let mut arr: List[json_value.JsonValue] = list.with_capacity(list.len(responses))
-            for r in responses {
-                list.push(mut arr, types.message_to_json(r))
-            }
-            json_value.stringify(Array(take arr))
+            types.encode_batch(responses)
         }
         return HttpResponseData(
             status: 200,
