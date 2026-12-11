@@ -1,3 +1,5 @@
+//! MCP server implementation, HTTP/stdio handlers, and OAuth bearer-JWT admission.
+
 // Bearer-JWT admission for an MCP endpoint (MCP Authorization 2025-06-18; RFC 6750, RFC 8707,
 // RFC 9728). The endpoint is an OAuth protected resource whose identifier is the jwtbind issuer's
 // `aud`: tokens must name it, its path is the endpoint's path, and its metadata document lists the

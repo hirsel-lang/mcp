@@ -1,3 +1,5 @@
+//! MCP protocol metadata field accessors and negotiation helpers.
+
 pub const VERSION_FIELD: String = constants.PROTOCOL_VERSION_META_KEY
 
 pub const CLIENT_INFO: String = constants.CLIENT_INFO_META_KEY

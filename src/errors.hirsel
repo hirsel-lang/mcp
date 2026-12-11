@@ -1,3 +1,5 @@
+//! MCP wire JSON-RPC protocol errors and local SDK error types.
+
 // ProtocolError (wire JSON-RPC errors) and SdkError (local SDK errors).
 // Mirrors @modelcontextprotocol/core-internal ProtocolError, ResourceNotFoundError,
 // UrlElicitationRequiredError, UnsupportedProtocolVersionError,

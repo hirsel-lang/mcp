@@ -1,3 +1,5 @@
+//! High-level MCP JSON-RPC dispatch and session transport helpers.
+
 pub type Transport: key = PerRequest | InitializeSession
 
 /// Supported MCP revisions, newest first. LANG-20 does not admit aggregates

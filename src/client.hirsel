@@ -1,3 +1,5 @@
+//! MCP client over in-memory channels, stdio subprocesses, and HTTP.
+
 // MCP Client implementation matching @modelcontextprotocol/client Client.
 // Supports InMemoryTransport (TransportChannel) and Stdio child process pipes (ReadHalf/WriteHalf),
 // with Streamable HTTP transport integration in streamable_http.hirsel.

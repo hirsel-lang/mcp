@@ -1,3 +1,5 @@
+//! Model Context Protocol (MCP) clients, servers, transports, and authorization for Hirsel.
+
 // Top-level convenience entry points for hirsel.ai/mcp.
 pub fn latest_protocol_version() -> String {
     string.from(constants.LATEST_PROTOCOL_VERSION)

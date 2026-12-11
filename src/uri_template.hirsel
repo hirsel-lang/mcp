@@ -1,3 +1,5 @@
+//! RFC 6570 URI template parsing, expansion, and matching for MCP resources.
+
 // RFC 6570 URI Templates implementation matching @modelcontextprotocol/core-internal UriTemplate.
 pub const MAX_TEMPLATE_LENGTH: u64 = 1000000
 

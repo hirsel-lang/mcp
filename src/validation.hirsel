@@ -1,3 +1,5 @@
+//! MCP tool name validation (SEP-986) and HTTP media type parsing.
+
 // Tool name validation (SEP-986) and HTTP media type parsing helpers.
 // Mirrors @modelcontextprotocol/core-internal toolNameValidation.ts and mediaType.ts.
 pub type ToolNameValidationResult: send {

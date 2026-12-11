@@ -1,3 +1,5 @@
+//! MCP protocol version constants, reserved metadata keys, and era helpers.
+
 // MCP protocol constants, version lists, reserved _meta keys, and protocol era helpers.
 // Matches @modelcontextprotocol/core constants.ts and protocolEras.ts.
 pub const LATEST_PROTOCOL_VERSION: String = "2025-11-25"

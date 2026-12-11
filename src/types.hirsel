@@ -1,3 +1,5 @@
+//! MCP specification types and JSON-RPC 2.0 wire codecs.
+
 // Complete MCP specification types and JSON-RPC 2.0 wire codecs.
 // Matches @modelcontextprotocol/core schemas.ts for both legacy (2024-10-07..2025-11-25)
 // and modern (2026-07-28) protocol revisions.

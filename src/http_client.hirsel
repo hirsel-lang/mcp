@@ -1,3 +1,5 @@
+//! MCP Streamable HTTP client and server transport over HTTPS and Unix sockets.
+
 /// Explicit same-host Unix domain socket endpoint with cryptographic peer authentication.
 /// Holds only public transport/identity coordinates and a `Random` source for fresh nonces —
 /// never credential bytes. The peer's `Secret` (`mac` policy) is passed per call as `bearer`

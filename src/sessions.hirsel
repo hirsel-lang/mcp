@@ -1,3 +1,5 @@
+//! Concurrent MCP session registry and lifecycle management.
+
 pub opaque type Registry: send {
     requests: Sender[Request]
 }

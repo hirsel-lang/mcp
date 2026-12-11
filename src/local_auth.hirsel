@@ -1,3 +1,5 @@
+//! Same-host Unix domain socket peer authentication (`Hirsel-Local`) for MCP.
+
 // Same-host Unix domain socket request authentication for MCP (`Hirsel-Local`).
 //
 // Security properties:

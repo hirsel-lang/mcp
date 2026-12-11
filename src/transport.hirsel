@@ -1,3 +1,5 @@
+//! Channel-based MCP transport abstraction and in-memory linked transport pair.
+
 // Channel-based MCP Transport abstraction and InMemoryTransport linked pair.
 // Mirrors @modelcontextprotocol/core-internal InMemoryTransport and Transport contract.
 pub type TransportError: key + send = Closed | Timeout

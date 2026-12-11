@@ -1,3 +1,5 @@
+//! Newline-delimited stdio framing and stream helpers for MCP transports.
+
 // Stdio framing (ReadBuffer, serialize/deserialize) and stream helpers.
 // Mirrors @modelcontextprotocol/core-internal shared/stdio.ts.
 pub type StdioError: send =
