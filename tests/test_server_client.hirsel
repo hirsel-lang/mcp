@@ -632,7 +632,7 @@ fn test_pagination_and_strict_capabilities(tasks: Tasks) -> Result[(), String] w
     let mut idx: u64 = 0
     while idx < 5 {
         let mut nm = string.from("tool_")
-        string.push_u64(mut nm, idx)
+        string.push(mut nm, "\(idx)")
         let _ = result
             .unwrap(server.register_tool(
             mut srv,

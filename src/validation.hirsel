@@ -38,9 +38,9 @@ pub fn validate_tool_name(name: String) -> ToolNameValidationResult {
         return ToolNameValidationResult(is_valid: false, warnings: take warnings)
     }
     if char_count > 128 {
-        let mut msg = string.from("Tool name exceeds maximum length of 128 characters (current: ")
-        string.push_u64(mut msg, char_count)
-        string.push(mut msg, ")")
+        let mut msg = string.from(
+            "Tool name exceeds maximum length of 128 characters (current: \(char_count))",
+        )
         list.push(mut warnings, take msg)
         return ToolNameValidationResult(is_valid: false, warnings: take warnings)
     }

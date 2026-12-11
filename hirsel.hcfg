@@ -6,10 +6,10 @@ pkg_v1.Workspace(
             Published(
                 package: "hirsel.ai/json_value",
                 major: 1,
-                root: "sha256:99c3125f57cbf40c397c942a774aed7a5aa6c53b37463287cc612321ff7ca22e",
+                root: "sha256:fdb5f2b533a8f9c0d09cff9f10046c030830fa7d2c007c472d5f407e3c52a1e3",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/formats",
-                    rev: "052670e6970ac5c1bb96e25808f25d01da45561f",
+                    rev: "f41ce063830483da82540a399a99e1c8054a1af3",
                     reference: None,
                     dir: Some("packages/json_value"),
                 ),
@@ -19,8 +19,8 @@ pkg_v1.Workspace(
     ]),
     root_package: Some(Package(
         name: "hirsel.ai/mcp",
-        version: "1.4.1",
-        min_hirsel: "0.5.0",
+        version: "1.4.2",
+        min_hirsel: "0.5.1",
         description: Some("Model Context Protocol clients and servers for Hirsel."),
         charge: ChargeV1,
         sources: [

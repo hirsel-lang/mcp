@@ -909,7 +909,7 @@ fn plain_tcp_still_refuses_mac_and_tls_secrets(
     )
     let running = task.spawn(tasks, bytes 16777216, (take live, take seen_tx), serve_plain_spy)
     let mut authority = string.from("127.0.0.1:")
-    string.push_u64(mut authority, int.widen(address.port))
+    string.push(mut authority, "\(address.port)")
     let plain_peer = streamable_http.Endpoint(
         address,
         authority: take authority,
@@ -995,7 +995,7 @@ fn build_raw_post_with_fields(
         string.push(mut wire, "\r\n")
     }
     string.push(mut wire, "Content-Length: ")
-    string.push_u64(mut wire, string.byte_len(body))
+    string.push(mut wire, "\(string.byte_len(body))")
     string.push(mut wire, "\r\n\r\n")
     string.push(mut wire, body)
     string.into_bytes(take wire)
@@ -1302,7 +1302,7 @@ fn serve_unix_refuses_slow_body_replay_rollback_header_presence_and_sweep_oom(
         string.push(mut hdr, ",ts=1767225600000,nonce=")
         string.push(mut hdr, nonce)
         string.push(mut hdr, ",mac=")
-        std.hex.encode(mut hdr, bytebuf.view_inline(tag, 0, 32))
+        string.push(mut hdr, "\(tag:x)")
         let pre = option
             .unwrap(local_auth.precheck_unix_request(
             sweep_verifier,

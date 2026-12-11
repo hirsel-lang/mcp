@@ -52,7 +52,7 @@ fn build_conformance_server() -> mcp.server.McpServer {
                 None => 0,
             }
             let mut s = string.new()
-            string.push_i64(mut s, a + b)
+            string.push(mut s, "\(a + b)")
             Ok(mcp.types.call_tool_text(s))
         },
     ))
@@ -464,7 +464,7 @@ fn run_http_server_mode(
         Error(_) => return Error(Exit(status: 2)),
     }
     let mut announce = string.from("PORT=")
-    string.push_u64(mut announce, int.widen(running.addr.port))
+    string.push(mut announce, "\(running.addr.port)")
     string.push(mut announce, "\n")
     let _ = stdout.write(out_cap, announce)
     // Keep serving until stdin reaches EOF
@@ -494,7 +494,7 @@ fn run_http_client_mode(
     }
     let addr = Addr(ip: result.unwrap(std.net.parse_ip("127.0.0.1")), port: port)
     let mut authority = string.from("127.0.0.1:")
-    string.push_u64(mut authority, int.widen(port))
+    string.push(mut authority, "\(port)")
     let mut cl = mcp.streamable_http.http_client_new(
         net_cap,
         clock_cap,

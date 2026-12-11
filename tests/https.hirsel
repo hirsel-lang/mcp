@@ -496,7 +496,7 @@ fn streamable_http_refuses_secret_bearer_over_plain_http(
     )
     let running = task.spawn(tasks, bytes 16777216, (take live, take seen_tx), serve_plain_spy)
     let mut authority = string.from("127.0.0.1:")
-    string.push_u64(mut authority, int.widen(address.port))
+    string.push(mut authority, "\(address.port)")
     let plain_peer = streamable_http.Endpoint(
         address,
         authority: take authority,

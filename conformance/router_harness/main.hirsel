@@ -185,7 +185,7 @@ fn serve(
     let mut routes: std.router.Builder[mcp.server.Endpoint[(), ()]] = std.router.builder()
     result.unwrap(mcp.server.mount(mut routes, "/mcp", MEMORY, 2 * MEMORY, mcp.server.handle))
     let mut ready = string.new()
-    string.push_u64(mut ready, int.widen(addr.port))
+    string.push(mut ready, "\(addr.port)")
     string.push(mut ready, "\n")
     result.unwrap(stdout.write(out, ready))
     result

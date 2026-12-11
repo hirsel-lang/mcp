@@ -157,7 +157,7 @@ pub fn request_id_to_string(id: RequestId) -> String {
     match id {
         IntId(n) => {
             let mut s = string.new()
-            string.push_i64(mut s, n)
+            string.push(mut s, "\(n)")
             take s
         },
         StrId(s) => string.from(s),
@@ -317,7 +317,7 @@ fn append_message(mut b: std.json.Builder, msg: JsonRpcMessage) -> Result[(), st
         std.json.begin_object(mut b)
         std.json.builder_key(mut b, "code")
         let mut code = string.new()
-        string.push_i64(mut code, err.error.code)
+        string.push(mut code, "\(err.error.code)")
         std.json.builder_raw(mut b, code)?
         if let Some(data) = err.error.data {
             std.json.builder_key(mut b, "data")

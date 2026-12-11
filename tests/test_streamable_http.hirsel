@@ -28,7 +28,7 @@ fn make_http_test_server() -> server.McpServer {
                 None => 0,
             }
             let mut s = string.new()
-            string.push_i64(mut s, a + b)
+            string.push(mut s, "\(a + b)")
             Ok(types.call_tool_text(s))
         },
     ))

@@ -551,7 +551,7 @@ fn page_bounds(total: u64, offset: u64, page_size: Option[u64]) -> (u64, u64, Op
             }
             let next_cursor = if end < total {
                 let mut cs = string.new()
-                string.push_u64(mut cs, end)
+                string.push(mut cs, "\(end)")
                 Some(take cs)
             } else {
                 None

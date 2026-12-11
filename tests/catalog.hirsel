@@ -175,7 +175,7 @@ fn start_catalog(
 ) -> (streamable_http.Endpoint, streamable_http.Session, Sender[u64], Task[()], Task[()]) waits {
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let mut authority = string.from("127.0.0.1:")
-    string.push_u64(mut authority, int.widen(address.port))
+    string.push(mut authority, "\(address.port)")
     let (
         take registry,
         owner,
@@ -239,7 +239,7 @@ fn dynamic_catalog_reloads_only_on_change(
     let unchanged = load_count(directory)
     if unchanged != 1 {
         let mut message = string.from("catalog law: an unchanged tool file was loaded times: ")
-        string.push_u64(mut message, unchanged)
+        string.push(mut message, "\(unchanged)")
         fail(take message)
     }
     let (ready, waiting): (Sender[()], Receiver[()]) = channel.new(1)

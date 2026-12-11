@@ -194,7 +194,7 @@ fn sim_exchange(
     }
     string.push(mut log, method)
     string.push(mut log, " ")
-    string.push_u64(mut log, int.widen(status))
+    string.push(mut log, "\(status)")
     let mut sent: u64 = 0
     while sent < list.len(response) {
         let Ok(
@@ -249,7 +249,7 @@ fn legacy_session_handshake(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] wa
         sim_serve,
     )
     let mut authority = string.from("127.0.0.1:")
-    string.push_u64(mut authority, int.widen(address.port))
+    string.push(mut authority, "\(address.port)")
     let peer = streamable_http.Endpoint(
         address,
         authority: take authority,
@@ -782,7 +782,7 @@ fn server_session_and_per_request(n: Net, c: Clock, tasks: Tasks) -> Result[(), 
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let mut authority = string.from("127.0.0.1:")
-    string.push_u64(mut authority, int.widen(address.port))
+    string.push(mut authority, "\(address.port)")
     let peer = WirePeer(
         net: n,
         clock: c,
@@ -887,7 +887,7 @@ fn tool_context_reads_fixture(
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let mut authority = string.from("127.0.0.1:")
-    string.push_u64(mut authority, int.widen(address.port))
+    string.push(mut authority, "\(address.port)")
     let peer = WirePeer(
         net: n,
         clock: c,

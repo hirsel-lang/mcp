@@ -212,7 +212,7 @@ fn scan(
     } else if let Ok(take items) = rpc.array(source) {
         for i in 0u64 .. list.len(items) {
             let mut index = string.new()
-            string.push_u64(mut index, i)
+            string.push(mut index, "\(i)")
             list.push(mut at, take index)
             scan(items[i], false, mut path, mut at, mut mirrors)?
             let _ = list.pop(mut at)

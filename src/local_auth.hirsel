@@ -367,7 +367,7 @@ pub fn sign_header(
     }
     host.random(random, mut raw_nonce)
     let mut nonce = string.with_capacity(32)
-    std.hex.encode(mut nonce, raw_nonce)
+    string.push(mut nonce, "\(raw_nonce:x)")
     let ts = host.wall_ms(clock)
     let canonical = canonical_input(fields, id, ts, nonce)
     let tag = match secret.hmac_sha256(signing_key, canonical) {
@@ -375,14 +375,7 @@ pub fn sign_header(
         Error(_) => return Error(Denied),
     }
     let mut out = string.with_capacity(160)
-    string.push(mut out, "Hirsel-Local v=1,id=")
-    string.push(mut out, id)
-    string.push(mut out, ",ts=")
-    string.push_u64(mut out, ts)
-    string.push(mut out, ",nonce=")
-    string.push(mut out, nonce)
-    string.push(mut out, ",mac=")
-    std.hex.encode(mut out, bytebuf.view_inline(tag, 0, 32))
+    string.push(mut out, "Hirsel-Local v=1,id=\(id),ts=\(ts),nonce=\(nonce),mac=\(tag:x)")
     Ok(take out)
 }
 

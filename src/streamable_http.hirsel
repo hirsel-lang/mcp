@@ -56,7 +56,7 @@ pub fn event_store_record(
     let seq = store.next_seq
     store.next_seq += 1
     let mut eid = string.from("evt-")
-    string.push_u64(mut eid, seq)
+    string.push(mut eid, "\(seq)")
     list.push(
         mut store.events,
         StoredEvent(
@@ -189,9 +189,7 @@ fn format_sse_priming(event_id: String, retry_ms: Option[u64]) -> String {
     string.push(mut out, event_id)
     string.push(mut out, "\n")
     if let Some(ms) = retry_ms {
-        string.push(mut out, "retry: ")
-        string.push_u64(mut out, ms)
-        string.push(mut out, "\n")
+        string.push(mut out, "retry: \(ms)\n")
     }
     string.push(mut out, "data: \n\n")
     take out
@@ -445,7 +443,7 @@ fn next_stream_id(mut eng: StreamableHttpEngine) -> String {
     let stream_seq = eng.next_stream_seq
     eng.next_stream_seq += 1
     let mut stream_id = string.from("stream-")
-    string.push_u64(mut stream_id, stream_seq)
+    string.push(mut stream_id, "\(stream_seq)")
     take stream_id
 }
 

@@ -132,7 +132,7 @@ fn whoami(
     let seated = context.caller
     let mut text = string.from(name)
     string.push(mut text, ":")
-    string.push_u64(mut text, int.widen(seated.issuer))
+    string.push(mut text, "\(seated.issuer)")
     string.push(mut text, ":")
     string.push(mut text, result.unwrap(string.from_utf8(clone(seated.subject))))
     result.unwrap(channel.try_send(context.calls, clone(text)))
@@ -297,7 +297,7 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let mut authority = string.from("127.0.0.1:")
-    string.push_u64(mut authority, int.widen(address.port))
+    string.push(mut authority, "\(address.port)")
     let mut peer = WirePeer(
         net: n,
         clock: c,
@@ -448,7 +448,7 @@ fn bearer_admit_waits_on_claim_policy(n: Net, c: Clock, tasks: Tasks) -> Result[
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let mut authority = string.from("127.0.0.1:")
-    string.push_u64(mut authority, int.widen(address.port))
+    string.push(mut authority, "\(address.port)")
     let mut peer = WirePeer(
         net: n,
         clock: c,
