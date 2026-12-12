@@ -75,10 +75,15 @@ fn place_front_binds_streamed_tools(
         runner.HttpConnection[(), (), server.PlaceEndpoint],
     ] = std.router.builder()
     result.unwrap(server.mount_place(mut routes, "/mcp", 8192, 262144))
-    let app = runner.PlaceHttp(
+    let app: runner.PlaceHttp[
+        (),
+        (),
+        server.PlaceEndpoint,
+    ] = runner.PlaceHttp(
         raw: take routes,
         app: server.place_endpoint(take site, take sessions, take tools),
         managed: list.new(),
+        fallback: None,
         http: live_config(),
         err: discard_diagnostics(),
         relay: runner.RelayConfig(http_max: 4, sends_max: 4, positions_max: 4, arg_max: 4096),

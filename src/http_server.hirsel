@@ -1854,11 +1854,11 @@ fn drive_place(take work: std.stream.Work, take state: PlaceEndpoint) waits {
     drive(take work, take invocation)
 }
 
-fn handle_place[G: send, H: shareable + inert + send](
+fn handle_place(
     req: std.http.Request,
     _scratch: Region,
     mut responder: std.http.Responder,
-    conn: runner.HttpConnection[G, H, PlaceEndpoint],
+    conn: runner.HttpConnection[(), (), PlaceEndpoint],
 ) -> Result[std.http.Outcome, std.http.HandlerError] waits {
     let app = runner.http_app(conn)
     let PlaceConnection(site) = view app else {
@@ -1898,8 +1898,8 @@ fn handle_place[G: send, H: shareable + inert + send](
 
 /// Mounts MCP alongside the Place's other routes. The Place's bind mint and
 /// binder verify each request's bearer, and its Caller is the tool context.
-pub fn mount_place[G: send, H: shareable + inert + send](
-    mut routes: std.router.Builder[runner.HttpConnection[G, H, PlaceEndpoint]],
+pub fn mount_place(
+    mut routes: std.router.Builder[runner.HttpConnection[(), (), PlaceEndpoint]],
     path: String,
     body_max: u64,
     stream_bytes: u64,
