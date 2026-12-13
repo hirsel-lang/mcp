@@ -25,19 +25,19 @@ fn read_tool_catalog() -> Result[(), ()] {
 const EXAMPLE_JWKS: String =
     "{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\",\"x\":\"zOO9e7dexw44uY9AfMbce9FITUyLYdQ22UHqBFsMjyM\",\"y\":\"XgsoOVujuIb-HePG1im_eMScgw_iAHvqgMrK8-ijvLQ\"}]}"
 
-fn seat_subject(verified: jwtbind.Verified, _app: ()) -> Option[Bytes] {
+fn seat_subject(verified: runner.jwtbind.Verified, _app: ()) -> Option[Bytes] {
     Some(clone(verified.caller.subject))
 }
 
 @test
 fn mount_a_bearer_endpoint(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
-    let issuer = jwtbind.issuer_defaults(
+    let issuer = runner.jwtbind.issuer_defaults(
         "https://auth.example",
         "https://mcp.example",
         2u8,
         std.jwt.allow(Es256),
     )
-    let Ok(verifier) = jwtbind.static_verifier(take issuer, EXAMPLE_JWKS, c) else {
+    let Ok(verifier) = runner.jwtbind.static_verifier(take issuer, EXAMPLE_JWKS, c) else {
         return Error(())
     }
     let mut state = server.Server(
@@ -52,7 +52,7 @@ fn mount_a_bearer_endpoint(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let mut routes: std.router.Builder[
         server.Endpoint[server.Bearer[(), Bytes], Bytes],
     ] = std.router.builder()
-    let grant = jwtbind.public_grant(verifier)
+    let grant = runner.jwtbind.public_grant(verifier)
     if let Error(
         _,
     ) = server.mount_bearer(
@@ -67,7 +67,11 @@ fn mount_a_bearer_endpoint(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
         return Error(())
     }
     // Each connection's state: pass it from serve's make_app, with server.bearer as verifier.
-    let _site = server.Bearer(grant: jwtbind.share_public(grant), app: (), admit: seat_subject)
+    let _site = server.Bearer(
+        grant: runner.jwtbind.share_public(grant),
+        app: (),
+        admit: seat_subject,
+    )
     if state.challenge
         != "Bearer resource_metadata=\"https://mcp.example/.well-known/oauth-protected-resource\"" {
         fail("the challenge does not name the bare well-known path")

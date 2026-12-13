@@ -1,7 +1,7 @@
 // Bearer-JWT admission laws (MCP Authorization 2025-06-18, RFC 6750 §3, RFC 8707, RFC 9728).
 // Every token below was signed once by `openssl dgst -sha256 -sign` over a fresh RSA-2048 key
 // and joined by Python (no JWT library). The expected answers come from the claims written here,
-// never from jwtbind's output. Header {"alg":"RS256","kid":"r1"}, signed by r1, and claims
+// never from runner.jwtbind's output. Header {"alg":"RS256","kid":"r1"}, signed by r1, and claims
 // iss "https://auth.example", aud "https://mcp.example/mcp", sub "alice", exp E = 1767225600,
 // except: T_BOB sub "bob"; T_EXPIRED exp E − 3600; T_OTHER_AUD aud "https://other.example/mcp";
 // T_OTHER_ISS iss "https://other-auth.example"; T_UNKNOWN_KID kid "r2", signed by a second key
@@ -45,7 +45,7 @@ const METADATA_PATH: String = "/.well-known/oauth-protected-resource/mcp"
 const CHALLENGE: String =
     "Bearer resource_metadata=\"https://mcp.example/.well-known/oauth-protected-resource/mcp\""
 
-// A second before E: T_ALICE and T_BOB are unexpired and within jwtbind's default max_life.
+// A second before E: T_ALICE and T_BOB are unexpired and within runner.jwtbind's default max_life.
 const BEFORE_E_MS: u64 = 1767225599000u64
 
 const WHOAMI: String =
@@ -92,7 +92,10 @@ type ObservedCaller: send {
 
 // The gateway shape: read the custom claim grant_id from the verified claims, wait for the policy
 // task's answer, and seat the caller only if it allows that grant.
-fn admit_bearer(verified: jwtbind.Verified, app: BearerFixture) -> Option[ObservedCaller] waits {
+fn admit_bearer(
+    verified: runner.jwtbind.Verified,
+    app: BearerFixture,
+) -> Option[ObservedCaller] waits {
     if let Asks(policy) = view app.policy {
         let Ok(claims) = rpc.object(verified.claims.json) else {
             return None
@@ -172,7 +175,7 @@ fn whoami_tools(caller: server.Caller[ObservedCaller]) -> List[server.Tool[Obser
     take tools
 }
 
-fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant, BearerFixture)) waits {
+fn serve_bearer(take job: (LiveServer, runner.jwtbind.PublicGrant, BearerFixture)) waits {
     let (take live, take grant, take fixture) = take job
     let LiveServer(
         listener: take listener,
@@ -224,7 +227,7 @@ fn serve_bearer(take job: (LiveServer, jwtbind.PublicGrant, BearerFixture)) wait
                 Asks(asks) => Asks(channel.sender(asks)),
             }
             server.Bearer(
-                grant: jwtbind.share_public(grant),
+                grant: runner.jwtbind.share_public(grant),
                 app: BearerFixture(policy: take policy, calls: channel.sender(fixture.calls)),
                 admit: admit_bearer,
             )
@@ -284,13 +287,13 @@ fn assert_no_tool_calls(seen: Receiver[String]) {
 @test
 fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let (seed_clock, take hand) = provide.clock(0u64, BEFORE_E_MS)
-    let issuer = jwtbind.issuer_defaults(
+    let issuer = runner.jwtbind.issuer_defaults(
         string.from(BEARER_ISS),
         string.from(BEARER_AUD),
         9u8,
         std.jwt.allow(Rs256),
     )
-    let verifier = match jwtbind.static_verifier(take issuer, JWKS, seed_clock) {
+    let verifier = match runner.jwtbind.static_verifier(take issuer, JWKS, seed_clock) {
         Ok(take v) => take v,
         Error(_) => fail("the RS256 issuer was refused"),
     }
@@ -323,7 +326,11 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let running = task.spawn(
         tasks,
         bytes 16777216,
-        (take live, jwtbind.public_grant(verifier), BearerFixture(policy: Open, calls: take calls)),
+        (
+            take live,
+            runner.jwtbind.public_grant(verifier),
+            BearerFixture(policy: Open, calls: take calls),
+        ),
         serve_bearer,
     )
     let version = Some("2025-06-18")
@@ -429,17 +436,17 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
 // An admit hook that reads the custom claim grant_id and waits on a policy task: an allowed grant
 // is served, a revoked one, a token without the claim, and none at all get today's 401 and
 // challenge. Each refusal of a valid token comes from the policy's answer or the missing claim,
-// not from jwtbind.
+// not from runner.jwtbind.
 @test
 fn bearer_admit_waits_on_claim_policy(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let (seed_clock, take hand) = provide.clock(0u64, BEFORE_E_MS)
-    let issuer = jwtbind.issuer_defaults(
+    let issuer = runner.jwtbind.issuer_defaults(
         string.from(BEARER_ISS),
         string.from(BEARER_AUD),
         9u8,
         std.jwt.allow(Rs256),
     )
-    let verifier = match jwtbind.static_verifier(take issuer, JWKS, seed_clock) {
+    let verifier = match runner.jwtbind.static_verifier(take issuer, JWKS, seed_clock) {
         Ok(take v) => take v,
         Error(_) => fail("the RS256 issuer was refused"),
     }
@@ -476,7 +483,7 @@ fn bearer_admit_waits_on_claim_policy(n: Net, c: Clock, tasks: Tasks) -> Result[
         bytes 16777216,
         (
             take live,
-            jwtbind.public_grant(verifier),
+            runner.jwtbind.public_grant(verifier),
             BearerFixture(policy: Asks(take asks), calls: take calls),
         ),
         serve_bearer,

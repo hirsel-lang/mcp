@@ -20,7 +20,7 @@ pkg_v1.Workspace(
     root_package: Some(Package(
         name: "hirsel.ai/mcp",
         version: "1.4.4",
-        min_hirsel: "0.5.2",
+        min_hirsel: "0.6.0",
         description: Some("Model Context Protocol clients and servers for Hirsel."),
         topics: Some(["mcp", "json-rpc", "ai", "agents", "protocol"]),
         charge: ChargeV1,
@@ -64,7 +64,6 @@ pkg_v1.Workspace(
             ("std", Toolchain(package: "std", major: 1, authority: [])),
             ("store", Toolchain(package: "store", major: 1, authority: [])),
             ("runner", Toolchain(package: "runner", major: 1, authority: [])),
-            ("jwtbind", Toolchain(package: "jwtbind", major: 1, authority: [])),
         ],
         tests: Some(Tests(
             sources: [

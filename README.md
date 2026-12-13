@@ -178,8 +178,8 @@ output.
 ### Bearer JWT admission
 
 `server.mount_bearer` makes an endpoint an OAuth protected resource
-(MCP Authorization 2025-06-18, RFC 9728) whose tokens a jwtbind verifier
-checks. The jwtbind issuer's `aud` is the resource identifier: an absolute
+(MCP Authorization 2025-06-18, RFC 9728) whose tokens a `runner.jwtbind` verifier
+checks. The `runner.jwtbind` issuer's `aud` is the resource identifier: an absolute
 http(s) URL with no query or fragment.
 
 - The endpoint is mounted at the path of `aud`. The RFC 9728 metadata
@@ -190,18 +190,18 @@ http(s) URL with no query or fragment.
   which is the issuer's `iss`.
 - Every 401 carries
   `WWW-Authenticate: Bearer resource_metadata="<document URL>"`.
-- jwtbind refuses a token whose `aud` is not this resource (RFC 8707). It
+- `runner.jwtbind` refuses a token whose `aud` is not this resource (RFC 8707). It
   also refuses another `iss`, an expired token, an unknown `kid` and a bad
   signature.
-- A token jwtbind binds becomes the principal: the issuer byte followed by
+- A token `runner.jwtbind` binds becomes the principal: the issuer byte followed by
   `sub`. Sessions are bound to it.
 
-Use `server.Bearer(grant: jwtbind.share_public(grant), app, admit)` as each
+Use `server.Bearer(grant: runner.jwtbind.share_public(grant), app, admit)` as each
 connection's state, and `server.bearer` as the verifier. Route the endpoint to
 `server.handle`, and the document to `server.protected_resource`.
 
-`admit` has the shape `fn(jwtbind.Verified, App) -> Option[Ctx] waits`. It
-runs only after jwtbind has checked the signature, issuer, audience and
+`admit` has the shape `fn(runner.jwtbind.Verified, App) -> Option[Ctx] waits`. It
+runs only after `runner.jwtbind` has checked the signature, issuer, audience and
 lifetime, and receives the bound `store.Caller`, the expiry and the whole
 verified claims object; custom claims, such as a grant id, are read from
 `claims.json`. It may wait: an `App` holding `Tasks`, `Net` or a channel to a
