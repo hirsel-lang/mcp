@@ -96,37 +96,40 @@ fn place_front_binds_streamed_tools(
         services: runner.no_services(),
     )
     let mint = runner.Mint(seed: (), mint: mint_binding, mint_bytes: 8192, mint_steps: 100000)
-    let config: runner.PlaceConfig[
+    let mut serving: runner.ServingConfig[
         (),
         (),
         (),
         server.PlaceEndpoint,
-    ] = runner.PlaceConfig(
-        startup: None,
-        backing: runner.memory_backing(),
-        sizes: store.default_settings(),
-        selection: Current(0),
-        place: code.describe(place_entries),
-        n_place: 1048576,
-        schema: code.describe(place_schema),
-        session: runner.wire_defaults(262144, std.http_origin.native_origin()),
-        max_sessions: 4,
-        proxies: list.new(),
-        publisher_bytes: Some(8388608),
-        listen: Network(std.net.localhost(0)),
-        net: n,
+    ] = result
+        .unwrap(runner.authenticated(
+        n,
+        trace,
+        runner.wire(code.describe(place_bind), 8192, 100000),
+        runner.Grants(attempt: None, call: None, claim: None, bind: Some(take mint)),
+        None,
+    ))
+    runner.serve_session(mut serving, runner.wire_defaults(262144, std.http_origin.native_origin()))
+    runner.serve_max_sessions(mut serving, 4)
+    runner.serve_stop(mut serving, runner.Stop(lag_ms: 1, grace_ms: 2000))
+    runner.serve_http(mut serving, take app)
+    let config = result
+        .unwrap(runner.serving_place_config(
+        runner.memory_backing(),
+        Current(0),
+        code.describe(place_entries),
+        code.describe(place_schema),
+        runner.StorePolicy(
+            settings: store.default_settings(),
+            triggers: runner.triggers.empty_entries(),
+            allowance: 1048576,
+        ),
+        Network(std.net.localhost(0)),
         tasks,
-        clock: c,
-        random: r,
-        telemetry: trace,
-        stop: runner.Stop(lag_ms: 1, grace_ms: 2000),
-        wire: Some(runner.wire(code.describe(place_bind), 8192, 100000)),
-        grants: Some(runner.Grants(attempt: None, call: None, claim: None, bind: Some(take mint))),
-        triggers: None,
-        idle: None,
-        http: Some(take app),
-        members: None,
-    )
+        c,
+        r,
+        take serving,
+    ))
     let place = result.unwrap(runner.fixture.start(take config, 5000))
     let address = option.unwrap(runner.fixture.status(place).addr)
     let deadline = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
