@@ -50,7 +50,7 @@ pkg_v1.Workspace(
                 Published(
                     package: "hirsel.ai/bitpack",
                     major: 1,
-                    root: "sha256:3892b8b313ed76b5baf34c376a9041c0958f5a094ad3b36b5fb267cd47a324a2",
+                    root: "sha256:b6d1d3d7d874d5b52da18e06d1849a47140833cc071ba9ae295b9b292e9f1eb5",
                     locator: Store,
                     authority: [],
                 ),
