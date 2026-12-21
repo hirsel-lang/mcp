@@ -222,14 +222,6 @@ pub fn variable_names(t: UriTemplate) -> List[String] {
     take out
 }
 
-fn hex_upper(nibble: u8) -> u8 {
-    if nibble < 10 {
-        b'0' + nibble
-    } else {
-        b'A' + (nibble - 10)
-    }
-}
-
 fn is_uri_component_unreserved(b: u8) -> bool {
     (b >= b'A' && b <= b'Z')
         || (b >= b'a' && b <= b'z')
@@ -276,8 +268,9 @@ fn percent_encode(value: String, allow_reserved: bool) -> String {
             list.push(mut out, b)
         } else {
             list.push(mut out, b'%')
-            list.push(mut out, hex_upper(b >> 4))
-            list.push(mut out, hex_upper(b & 15))
+            let (hi, lo) = std.hex.encode_byte(b, true)
+            list.push(mut out, hi)
+            list.push(mut out, lo)
         }
         i += 1
     }
