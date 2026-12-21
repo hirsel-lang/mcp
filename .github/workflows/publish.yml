@@ -25,9 +25,8 @@ jobs:
         run: |
           XDG_CONFIG_HOME="$RUNNER_TEMP/xdg-config"
           mkdir -p "$XDG_CONFIG_HOME/hirsel"
-          cat > "$XDG_CONFIG_HOME/hirsel/config.hcfg" <<'HCFG'
+          cat > "$XDG_CONFIG_HOME/hirsel/config.hdata" <<'HDATA'
           user_v1.Config(
-              contexts: [],
               routes: [
                   Route(
                       prefix: HostPrefix("hirsel.ai"),
@@ -39,7 +38,7 @@ jobs:
                   ),
               ],
           )
-          HCFG
+          HDATA
           printf 'XDG_CONFIG_HOME=%s\n' "$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
       - name: Run the package tests
         run: hirsel test . --locked --rerun --test-timeout 300 -j 2
