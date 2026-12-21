@@ -310,7 +310,7 @@ To test the Hirsel client, run `node tests/sdk-server.mjs`, then run
 
 ```sh
 hirsel check
-hirsel test
+hirsel test . --all
 hirsel pack -o /tmp/hirsel-mcp.hpkg
 ```
 
