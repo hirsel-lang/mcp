@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@0c3a5a5568b6bbeeffea14ea87043e3092234e69
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@78254a28a9a3fbb594786c99cce86e568c058128
       - name: Configure the preview registry
         run: |
           XDG_CONFIG_HOME="$RUNNER_TEMP/xdg-config"
@@ -44,7 +44,7 @@ jobs:
       - name: Run the package tests
         run: hirsel test . --locked --rerun --test-timeout 300 -j 2
       - id: oidc
-        uses: hirsel-lang/.github/.github/actions/oidc-token-command@0c3a5a5568b6bbeeffea14ea87043e3092234e69
+        uses: hirsel-lang/.github/.github/actions/oidc-token-command@78254a28a9a3fbb594786c99cce86e568c058128
         with:
           environment: release
       - name: Publish the release
