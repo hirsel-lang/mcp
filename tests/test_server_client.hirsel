@@ -469,16 +469,6 @@ fn test_max_tool_input_elements_and_logging_levels() -> Result[(), String] {
         || !server.should_send_log(srv, Emergency) {
         return Error(string.from("warning and above should pass"))
     }
-    // notifications/cancelled tracking
-    let cancel_msg = server
-        .cancelled_notification(types.CancelledNotificationParams(
-        request_id: Some(IntId(77)),
-        reason: Some(string.from("user cancelled")),
-    ))
-    let _ = server.handle_message(mut srv, cancel_msg)
-    if !server.is_request_cancelled(srv, IntId(77)) {
-        return Error(string.from("expected request 77 to be marked cancelled"))
-    }
     Ok(())
 }
 

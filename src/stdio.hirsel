@@ -7,6 +7,7 @@ pub type StdioError: send =
     | SchemaError(String)
     | ReadFailed(String)
     | WriteFailed(String)
+    | TimedOut
     | Eof
 
 pub type ReadBuffer: send {
@@ -109,15 +110,17 @@ pub fn write_stdout_message(
 pub fn read_stdin_message(
     input: Stdin,
     mut rb: ReadBuffer,
+    until: Until,
 ) -> Result[Option[types.JsonRpcMessage], StdioError] waits {
     loop {
         if let Some(take msg) = read_buffer_read_message(mut rb)? {
             return Ok(Some(take msg))
         }
         let mut chunk: Bytes = list.with_capacity(4096)
-        match stdin.read(input, mut chunk, Never) {
+        match stdin.read(input, mut chunk, until) {
             Ok(0) => return Ok(None),
             Ok(_) => read_buffer_append(mut rb, chunk)?,
+            Error(TimedOut) => return Error(TimedOut),
             Error(_) => return Error(ReadFailed(string.from("stdin read failed"))),
         }
     }
@@ -149,15 +152,17 @@ pub fn write_pipe_message(
 pub fn read_pipe_message(
     mut reader: ReadHalf,
     mut rb: ReadBuffer,
+    until: Until,
 ) -> Result[Option[types.JsonRpcMessage], StdioError] waits {
     loop {
         if let Some(take msg) = read_buffer_read_message(mut rb)? {
             return Ok(Some(take msg))
         }
         let mut chunk: Bytes = list.with_capacity(4096)
-        match host.recv_bounded(mut reader, mut chunk, 4096, Never) {
+        match host.recv_bounded(mut reader, mut chunk, 4096, until) {
             Ok(0) => return Ok(None),
             Ok(_) => read_buffer_append(mut rb, chunk)?,
+            Error(TimedOut) => return Error(TimedOut),
             Error(_) => return Error(ReadFailed(string.from("pipe read failed"))),
         }
     }

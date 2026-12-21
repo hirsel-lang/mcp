@@ -16,6 +16,8 @@ pub type HttpServerConfig: send {
     allowed_origins: List[String],
     /// Live stateful sessions the engine holds; an `initialize` past it gets HTTP 503.
     max_sessions: u64,
+    /// Bounds each request a tool handler sends to the client.
+    request_timeout_ms: u64,
 }
 
 pub fn default_server_config() -> HttpServerConfig {
@@ -30,6 +32,7 @@ pub fn default_server_config() -> HttpServerConfig {
         allowed_hosts: list.new(),
         allowed_origins: list.new(),
         max_sessions: 1024,
+        request_timeout_ms: constants.DEFAULT_REQUEST_TIMEOUT_MS,
     )
 }
 
@@ -782,12 +785,14 @@ type ActorJob: send {
     engine: StreamableHttpEngine,
     rx: Receiver[EngineCommand],
     done: Sender[EngineCommand],
+    clock: Clock,
     tasks: Tasks,
 }
 
 type Actor: send {
     engine: StreamableHttpEngine,
     done: Sender[EngineCommand],
+    clock: Clock,
     tasks: Tasks,
     busy: Map[String, Busy],
 }
@@ -799,8 +804,20 @@ const RELAY_BYTES: u64 = 1048576
 const LIVE_EVENTS: u64 = 64
 
 fn run_engine_actor(take job: ActorJob) waits {
-    let ActorJob(engine: take eng, rx: take rx, done: take done, tasks: tasks) = take job
-    let mut actor = Actor(engine: take eng, done: take done, tasks: tasks, busy: map.new())
+    let ActorJob(
+        engine: take eng,
+        rx: take rx,
+        done: take done,
+        clock: clock_cap,
+        tasks: tasks,
+    ) = take job
+    let mut actor = Actor(
+        engine: take eng,
+        done: take done,
+        clock: clock_cap,
+        tasks: tasks,
+        busy: map.new(),
+    )
     let mut workers: List[(String, Task[()])] = list.new()
     while let Ok(take cmd) = channel.receive(rx) {
         match take cmd {
@@ -933,6 +950,8 @@ fn start_live(
         stream_id: take stream_id,
         resumable: resumable,
         can_close: can_close,
+        clock: actor.clock,
+        request_timeout_ms: actor.engine.config.request_timeout_ms,
         tasks: actor.tasks,
         done: channel.sender(actor.done),
     )
@@ -964,6 +983,8 @@ type LiveJob: send {
     stream_id: String,
     resumable: bool,
     can_close: bool,
+    clock: Clock,
+    request_timeout_ms: u64,
     tasks: Tasks,
     done: Sender[EngineCommand],
 }
@@ -989,6 +1010,8 @@ fn run_live(take job: LiveJob) waits {
         stream_id: take stream_id,
         resumable: resumable,
         can_close: can_close,
+        clock: clock_cap,
+        request_timeout_ms: request_timeout_ms,
         tasks: tasks,
         done: take done,
     ) = take job
@@ -1026,6 +1049,8 @@ fn run_live(take job: LiveJob) waits {
         outbound: take out_tx,
         inbound: take inbox,
         can_close: can_close,
+        clock: clock_cap,
+        request_timeout_ms: request_timeout_ms,
     )
     let mut pending = take messages
     while list.len(pending) > 0 {
@@ -1357,6 +1382,7 @@ pub fn start_server(
             engine: take eng,
             rx: take actor_rx,
             done: channel.sender(actor_tx),
+            clock: clock_cap,
             tasks: tasks_cap,
         ),
         run_engine_actor,
@@ -1529,6 +1555,20 @@ fn open_exchange(
     open_endpoint(post_target(cl, cl.timeout_ms), method, headers, body)
 }
 
+fn exchange_error(issue: std.http_client.Error, otherwise: String) -> errors.McpError {
+    let sdk = match issue {
+        Deadline => errors.sdk_error(RequestTimeout, "Request timed out"),
+        Connect(Denied) => errors.sdk_error(SendFailed, "Network grant refuses the connection"),
+        Connect(_) => errors.sdk_error(SendFailed, "HTTP dial failed"),
+        PrematureEof
+            | MalformedHead
+            | Receive(_)
+            | Write(_) => errors.sdk_error(ConnectionClosed, "Connection closed"),
+        _ => errors.sdk_error(SendFailed, otherwise),
+    }
+    Sdk(take sdk)
+}
+
 /// Sends one request; the endpoint's timeout bounds the whole exchange, body reads included.
 fn open_endpoint(
     cl: PostTarget,
@@ -1565,19 +1605,17 @@ fn open_endpoint(
         deadline,
     ) {
         Ok(take c) => take c,
-        Error(_) => {
-            return Error(Sdk(errors.sdk_error(SendFailed, "HTTP dial failed")))
-        },
+        Error(e) => return Error(exchange_error(e, "HTTP dial failed")),
     }
     if list.len(body) > 0 {
-        if let Error(_) = std.http_client.write(mut conn, body) {
+        if let Error(e) = std.http_client.write(mut conn, body) {
             std.http_client.close(take conn)
-            return Error(Sdk(errors.sdk_error(SendFailed, "HTTP body write failed")))
+            return Error(exchange_error(e, "HTTP body write failed"))
         }
     }
-    if let Error(_) = std.http_client.finish_request(mut conn, 16777216) {
+    if let Error(e) = std.http_client.finish_request(mut conn, 16777216) {
         std.http_client.close(take conn)
-        return Error(Sdk(errors.sdk_error(SendFailed, "HTTP response head read failed")))
+        return Error(exchange_error(e, "HTTP response head read failed"))
     }
     let head = std.http_client.copy_head(conn)
     let status = std.http_client.status(head)
@@ -1596,9 +1634,9 @@ fn read_to_end(take conn: std.http_client.Connection) -> Result[Bytes, errors.Mc
         match std.http_client.read(mut c, mut chunk) {
             Ok(0) => break,
             Ok(_) => list.append(mut resp_body, chunk),
-            Error(_) => {
+            Error(e) => {
                 std.http_client.close(take c)
-                return Error(Sdk(errors.sdk_error(ConnectionClosed, "HTTP body read failed")))
+                return Error(exchange_error(e, "HTTP body read failed"))
             },
         }
     }
@@ -1734,6 +1772,7 @@ fn read_sse_reply(
         match std.http_client.read(mut conn, mut chunk) {
             Ok(0) => break,
             Ok(_) => {},
+            Error(Deadline) => return Error(exchange_error(Deadline, "SSE read failed")),
             // A dropped stream is resumable like a closed one.
             Error(_) => break,
         }
@@ -1776,7 +1815,10 @@ fn resume_sse_reply(
             },
         }
         let Some(lid) = view last_id else {
-            break
+            return Error(Sdk(errors.sdk_error(
+                ConnectionClosed,
+                "SSE stream closed before the response",
+            )))
         }
         if attempt == SSE_RESUME_ATTEMPTS {
             break
@@ -1818,7 +1860,7 @@ fn resume_sse_reply(
         std.http_client.close(take c)
         outcome = next?
     }
-    Error(Sdk(errors.sdk_error(InvalidResult, "No matching JSON-RPC response received")))
+    Error(Sdk(errors.sdk_error(ConnectionClosed, "SSE stream closed before the response")))
 }
 
 fn build_post_headers(cl: StreamableHttpClient, include_version: bool) -> List[(String, String)] {
@@ -2102,15 +2144,40 @@ pub fn http_client_send_notification(
     )))
 }
 
+/// Sends a request and waits for its result for the client's `timeout_ms`. Past it the server
+/// is told to cancel the request and the call returns `RequestTimeout`.
 pub fn http_client_request_raw(
     mut cl: StreamableHttpClient,
     method: String,
     take params: Option[Map[String, json_value.JsonValue]],
 ) -> Result[Map[String, json_value.JsonValue], errors.McpError] waits {
     drain_standalone(mut cl)
-    let id_num = cl.next_id
+    let id: types.RequestId = IntId(cl.next_id)
     cl.next_id += 1
-    let id: types.RequestId = IntId(id_num)
+    let answer = request_reply(mut cl, id, method, take params)
+    if let Error(Sdk(issue)) = answer {
+        if issue.code == RequestTimeout && method != "initialize" {
+            let cancel = types
+                .cancelled_params_to_json(types.CancelledNotificationParams(
+                request_id: Some(types.clone_request_id(id)),
+                reason: Some(string.from(issue.message)),
+            ))
+            let _ = http_client_send_notification(
+                mut cl,
+                "notifications/cancelled",
+                Some(take cancel),
+            )
+        }
+    }
+    take answer
+}
+
+fn request_reply(
+    mut cl: StreamableHttpClient,
+    id: types.RequestId,
+    method: String,
+    take params: Option[Map[String, json_value.JsonValue]],
+) -> Result[Map[String, json_value.JsonValue], errors.McpError] waits {
     let msg: types.JsonRpcMessage = Request(types.JsonRpcRequest(
         id: types.clone_request_id(id),
         method: string.from(method),

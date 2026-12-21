@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { after, before, describe, it } from 'node:test';
@@ -12,6 +14,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { JSONRPCMessageSchema } from '@modelcontextprotocol/core';
 import {
     isJsonContentType,
+    createMcpHandler,
+    fromJsonSchema,
     McpServer,
     MissingRequiredClientCapabilityError,
     ProtocolError,
@@ -31,6 +35,7 @@ import * as z from 'zod/v4';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HARNESS_BIN = path.join(__dirname, 'hirsel_harness', 'hirsel-mcp-harness');
+const ROUTER_BIN = path.join(__dirname, 'router_harness', 'router-mcp-harness');
 
 // ============================================================================
 // Persistent Hirsel Oracle Helper
@@ -71,7 +76,7 @@ class HirselOracle {
 // ============================================================================
 
 async function startHirselHttpServer(
-    mode: 'sse' | 'json' | 'stateless-json' | 'resumable' | 'everything',
+    mode: 'sse' | 'json' | 'stateless-json' | 'resumable' | 'live' | 'everything',
     fixedPort = 0
 ): Promise<{
     port: number;
@@ -196,12 +201,56 @@ function memoryEventStore(): EventStore {
     };
 }
 
+// Serves one Node request with a Fetch handler. A client that drops the connection aborts the
+// request's signal and cancels the response stream.
+async function answer(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    handle: (request: Request) => Promise<Response>
+): Promise<void> {
+    const gone = new AbortController();
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    res.on('error', () => {});
+    res.once('close', () => {
+        gone.abort();
+        void reader?.cancel().catch(() => {});
+    });
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+    }
+    const response = await handle(
+        new Request(`http://127.0.0.1${req.url ?? '/mcp'}`, {
+            method: req.method,
+            headers,
+            body: chunks.length > 0 ? Buffer.concat(chunks) : undefined,
+            signal: gone.signal
+        })
+    );
+    res.statusCode = response.status;
+    response.headers.forEach((value, key) => res.setHeader(key, value));
+    res.flushHeaders();
+    if (response.body) {
+        reader = response.body.getReader();
+        while (!gone.signal.aborted) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            res.write(Buffer.from(value));
+        }
+    }
+    res.end();
+}
+
 async function startReferenceTsHttpServer(
     enableJsonResponse: boolean,
     resumable = false,
     makeServer: () => McpServer = createReferenceTsServer
 ): Promise<{
     port: number;
+    drop: () => void;
     stop: () => Promise<void>;
 }> {
     const mcpServer = makeServer();
@@ -212,37 +261,7 @@ async function startReferenceTsHttpServer(
     });
     await mcpServer.connect(transport);
 
-    const server = http.createServer(async (req, res) => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of req) {
-            chunks.push(Buffer.from(chunk));
-        }
-        const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
-        const headers = new Headers();
-        for (const [k, v] of Object.entries(req.headers)) {
-            if (typeof v === 'string') headers.set(k, v);
-            else if (Array.isArray(v)) headers.set(k, v.join(', '));
-        }
-        const webReq = new Request(`http://127.0.0.1${req.url ?? '/mcp'}`, {
-            method: req.method,
-            headers,
-            body: req.method === 'GET' || req.method === 'HEAD' || req.method === 'DELETE' ? undefined : body
-        });
-        const webResp = await transport.handleRequest(webReq);
-        res.statusCode = webResp.status;
-        webResp.headers.forEach((value, key) => {
-            res.setHeader(key, value);
-        });
-        if (webResp.body) {
-            const reader = webResp.body.getReader();
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                res.write(Buffer.from(value));
-            }
-        }
-        res.end();
-    });
+    const server = http.createServer((req, res) => void answer(req, res, r => transport.handleRequest(r)));
 
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
     const addr = server.address();
@@ -250,8 +269,10 @@ async function startReferenceTsHttpServer(
 
     return {
         port: addr.port,
+        drop: () => server.closeAllConnections(),
         stop: async () => {
             await transport.close();
+            server.closeAllConnections();
             await new Promise<void>(resolve => server.close(() => resolve()));
         }
     };
@@ -986,4 +1007,524 @@ describe('Live Streamable HTTP Interop (Reverse): Hirsel Client <-> Official TS 
             }
         });
     }
+});
+
+// ============================================================================
+// Suite 6: Failures over the live transports
+// ============================================================================
+
+const JSON_RPC = { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' };
+const text = (value: string) => [{ type: 'text', text: value }];
+
+function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+    let timer: NodeJS.Timeout;
+    const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${what} took over ${ms} ms`)), ms);
+    });
+    return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+function run(bin: string, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    return new Promise(resolve => {
+        const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        child.stdout!.on('data', d => (stdout += d));
+        child.stderr!.on('data', d => (stderr += d));
+        child.once('close', code => resolve({ code, stdout, stderr }));
+    });
+}
+
+// Counts the connections a listener accepts.
+async function countingListener(ip: string, port = 0): Promise<{
+    port: number;
+    accepted: () => number;
+    first: Promise<void>;
+    stop: () => void;
+}> {
+    let accepted = 0;
+    const first = Promise.withResolvers<void>();
+    const server = net.createServer(socket => {
+        accepted += 1;
+        first.resolve();
+        socket.destroy();
+    });
+    await new Promise<void>(resolve => server.listen(port, ip, () => resolve()));
+    return {
+        port: (server.address() as net.AddressInfo).port,
+        accepted: () => accepted,
+        first: first.promise,
+        stop: () => void server.close()
+    };
+}
+
+// A tool error, a call that waits for its cancellation, a count of those that saw it, and one
+// that loses the connection.
+function createFailureServer(drop: () => void): McpServer {
+    let aborted = 0;
+    const server = new McpServer({ name: 'ts-failure-server', version: '1.0.0' });
+    server.registerTool('add', { inputSchema: { a: z.number(), b: z.number() } }, async ({ a, b }) => ({
+        content: [{ type: 'text', text: String(a + b) }]
+    }));
+    server.registerTool('fail_tool', {}, async () => ({ isError: true, content: [{ type: 'text', text: 'broken' }] }));
+    server.registerTool('hang', {}, async ctx => {
+        await new Promise<void>(resolve => ctx.mcpReq.signal.addEventListener('abort', () => resolve(), { once: true }));
+        aborted += 1;
+        return { content: [] };
+    });
+    server.registerTool('aborted', {}, async () => ({ content: [{ type: 'text', text: String(aborted) }] }));
+    server.registerTool('drop', {}, async () => {
+        drop();
+        return new Promise(() => {});
+    });
+    return server;
+}
+
+const CLIENT_FAILURES = {
+    fail_tool: 'error: broken',
+    hang: 'REQUEST_TIMEOUT: Request timed out',
+    aborted: '1',
+    add: '5'
+};
+
+type Session = { headers: Record<string, string>; post: (body: unknown) => Promise<Response> };
+
+async function openSession(url: URL, capabilities: Record<string, unknown>): Promise<Session> {
+    const headers: Record<string, string> = { ...JSON_RPC };
+    const post = (body: unknown) => fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+    const init = await post({
+        jsonrpc: '2.0',
+        id: 'init',
+        method: 'initialize',
+        params: { protocolVersion: '2025-11-25', capabilities, clientInfo: { name: 'probe', version: '1' } }
+    });
+    assert.equal(init.status, 200);
+    headers['Mcp-Session-Id'] = init.headers.get('mcp-session-id')!;
+    headers['MCP-Protocol-Version'] = '2025-11-25';
+    await readSse(init, ev => ev.data.includes('"id":"init"'));
+    await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    return { headers, post };
+}
+
+const ASK = { jsonrpc: '2.0', id: 'ask', method: 'tools/call', params: { name: 'test_elicitation', arguments: { message: 'Who?' } } };
+const messages = (events: Array<{ data: string }>) => events.filter(e => e.data).map(e => JSON.parse(e.data));
+
+// Reads the call's stream up to the elicitation request it sends; leaves the stream open.
+async function untilAsked(response: Response): Promise<{
+    ids: string[];
+    asked: { id: unknown; method: string };
+    reader: ReadableStreamDefaultReader<string>;
+}> {
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let seen = '';
+    for (;;) {
+        const { done, value } = await within(reader.read(), 5000, 'the elicitation request');
+        assert.equal(done, false, `stream ended before the elicitation request: ${seen}`);
+        seen += value!.replace(/\r\n?/g, '\n');
+        const at = seen.indexOf('elicitation/create');
+        if (at < 0 || seen.indexOf('\n\n', at) < 0) continue;
+        const data = seen.split('\n').find(l => l.startsWith('data:') && l.includes('elicitation/create'))!;
+        return { ids: [...seen.matchAll(/^id: ?(.*)$/gm)].map(m => m[1]!), asked: JSON.parse(data.slice(5)), reader };
+    }
+}
+
+async function add(session: Session, id: string): Promise<unknown> {
+    const reply = await session.post({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name: 'test_tool_with_progress', arguments: {} }
+    });
+    const body = messages(await readSse(reply, ev => ev.data.includes(`"id":"${id}"`)));
+    return [reply.status, body.at(-1)?.result?.content];
+}
+
+// What a server does with a call its client cancels, and with one whose stream drops before the
+// answer: responses to the call, and whether the session still serves.
+async function failureTranscript(url: URL): Promise<Record<string, unknown>> {
+    const out: Record<string, unknown> = {};
+    const session = await openSession(url, { elicitation: { form: {} } });
+    const cancelled = await untilAsked(await session.post(ASK));
+    out.cancel = (await session.post({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'ask', reason: 'stop' } })).status;
+    let rest = '';
+    const timer = setTimeout(() => void cancelled.reader.cancel(), 1000);
+    for (;;) {
+        const { done, value } = await cancelled.reader.read();
+        if (done) break;
+        rest += value;
+    }
+    clearTimeout(timer);
+    out.answeredAfterCancel = rest.includes('"id":"ask"');
+    out.afterCancel = await within(add(session, 'next'), 5000, 'a call after the cancelled one');
+
+    const dropped = await untilAsked(await session.post(ASK));
+    await dropped.reader.cancel();
+    out.answer = (
+        await session.post({
+            jsonrpc: '2.0',
+            id: dropped.asked.id,
+            result: { action: 'accept', content: { email: 'ada@example.com', username: 'ada' } }
+        })
+    ).status;
+    const resumed = await fetch(url, {
+        headers: { ...session.headers, Accept: 'text/event-stream', 'Last-Event-ID': dropped.ids.at(-1)! }
+    });
+    out.resumed = messages(await readSse(resumed, ev => ev.data.includes('"id":"ask"')));
+    return out;
+}
+
+describe('Failures over live transports: official TS peers <-> Hirsel session server', () => {
+    it('cancels a stdio call without answering it and keeps the connection', async () => {
+        const client = new Client({ name: 'ts-cancelling-client', version: '1.0.0' }, { capabilities: { elicitation: { form: {} } } });
+        const errors: Error[] = [];
+        client.onerror = e => errors.push(e);
+        const asked = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        client.setRequestHandler('elicitation/create', async () => {
+            asked.resolve();
+            await release.promise;
+            return { action: 'decline' };
+        });
+        await client.connect(new StdioClientTransport({ command: HARNESS_BIN, args: ['stdio-server-live'] }));
+        try {
+            const abort = new AbortController();
+            const call = client.callTool({ name: 'test_elicitation', arguments: { message: 'Who?' } }, { signal: abort.signal });
+            const refused = assert.rejects(call);
+            await within(asked.promise, 5000, 'the elicitation request');
+            abort.abort();
+            await refused;
+            const next = client.callTool({ name: 'add', arguments: { a: 2, b: 3 } });
+            assert.deepEqual((await within(next, 5000, 'a call after the cancelled one')).content, text('5'));
+            // The SDK reports a response to a request it no longer tracks here.
+            assert.deepEqual(errors, []);
+        } finally {
+            release.resolve();
+            await client.close();
+        }
+    });
+
+    it('ends when a stdio client goes away while a tool waits for it', async () => {
+        const child = spawn(HARNESS_BIN, ['stdio-server-live'], { stdio: ['pipe', 'pipe', 'inherit'] });
+        const lines = readline.createInterface({ input: child.stdout! });
+        const asked = new Promise<void>(resolve => lines.on('line', l => l.includes('elicitation/create') && resolve()));
+        const exit = new Promise<number | null>(resolve => child.once('exit', resolve));
+        try {
+            const params = { protocolVersion: '2025-11-25', capabilities: { elicitation: { form: {} } }, clientInfo: { name: 'probe', version: '1' } };
+            child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params })}\n${JSON.stringify(ASK)}\n`);
+            await within(asked, 5000, 'the elicitation request');
+            child.stdin!.end();
+            assert.equal(await within(exit, 5000, 'the server exit'), 0);
+        } finally {
+            child.kill();
+        }
+    });
+
+    it('refuses a tool the elicitation its client did not grant, and asks nothing', async () => {
+        const srv = await startHirselHttpServer('live');
+        try {
+            const transports = () => [
+                new StdioClientTransport({ command: HARNESS_BIN, args: ['stdio-server-live'] }),
+                new StreamableHTTPClientTransport(srv.url)
+            ];
+            for (const granted of [false, true]) {
+                for (const transport of transports()) {
+                    let asked = 0;
+                    const client = new Client({ name: 'ts-client', version: '1.0.0' }, { capabilities: granted ? { elicitation: { form: {} } } : {} });
+                    if (granted) client.setRequestHandler('elicitation/create', async () => ({ action: 'decline' }));
+                    await client.connect(transport);
+                    const deliver = transport.onmessage!;
+                    transport.onmessage = (message: JSONRPCMessage, ...extra: []) => {
+                        if ('method' in message && message.method === 'elicitation/create') asked += 1;
+                        deliver(message, ...extra);
+                    };
+                    const reply = await client.callTool({ name: 'test_elicitation', arguments: { message: 'Who?' } });
+                    assert.deepEqual(
+                        [reply.isError ?? false, reply.content, asked],
+                        granted
+                            ? [false, text('User response: action=decline, content={}'), 1]
+                            : [true, text('Client does not support elicitation'), 0]
+                    );
+                    await client.close();
+                }
+            }
+        } finally {
+            await srv.stop();
+        }
+    });
+
+    it('cancels and resumes calls over HTTP as the official transport does', async () => {
+        const hirselSrv = await startHirselHttpServer('everything', await freePort());
+        const tsSrv = await startReferenceTsHttpServer(false, true, createReferenceContextServer);
+        try {
+            const ts = await failureTranscript(new URL(`http://127.0.0.1:${tsSrv.port}/mcp`));
+            assert.equal(ts.answeredAfterCancel, false);
+            assert.equal((ts.resumed as unknown[]).length, 1);
+            assert.deepEqual(await failureTranscript(hirselSrv.url), ts);
+        } finally {
+            await hirselSrv.stop();
+            await tsSrv.stop();
+        }
+    });
+
+    it('returns a tool error over HTTP, and calls abandoned by dropped clients do not exhaust the server', async () => {
+        const srv = await startHirselHttpServer('live');
+        try {
+            // Three streamed calls fill the engine's budget.
+            for (let i = 0; i < 6; i += 1) {
+                const session = await openSession(srv.url, { elicitation: { form: {} } });
+                const response = await session.post(ASK);
+                if (response.status === 503) break;
+                await (await untilAsked(response)).reader.cancel();
+            }
+            await new Promise(resolve => setTimeout(resolve, 1500));
+            const client = new Client({ name: 'ts-client', version: '1.0.0' });
+            await client.connect(new StreamableHTTPClientTransport(srv.url));
+            const failed = await client.callTool({ name: 'fail_tool', arguments: {} });
+            assert.deepEqual([failed.isError, failed.content], [true, text('something went wrong')]);
+            const added = await client.callTool({ name: 'add', arguments: { a: 2, b: 3 } });
+            assert.deepEqual(added.content, text('5'));
+            await client.close();
+        } finally {
+            await srv.stop();
+        }
+    });
+});
+
+describe('Failures over live transports: Hirsel clients <-> official TS server', () => {
+    it('reports a tool error, a cancelled call and a dropped server over stdio', async () => {
+        const child = spawn(HARNESS_BIN, ['stdio-client-failures'], { stdio: ['pipe', 'pipe', 'pipe'] });
+        let stderr = '';
+        child.stderr!.on('data', d => (stderr += d));
+        const exit = new Promise<number | null>(resolve => child.once('close', resolve));
+        const server = createFailureServer(() => child.stdin!.end());
+        await server.connect(new StdioServerTransport(child.stdout!, child.stdin!));
+        try {
+            assert.equal(await within(exit, 10_000, 'the client'), 0, stderr);
+            const { fail, ...rest } = JSON.parse(stderr.slice(stderr.indexOf('REPORT:') + 7));
+            assert.deepEqual(
+                { fail_tool: fail, ...rest },
+                { ...CLIENT_FAILURES, drop: 'CONNECTION_CLOSED: Server closed stdin stream' }
+            );
+        } finally {
+            child.kill();
+            await server.close();
+        }
+    });
+
+    for (const json of [false, true]) {
+        it(`reports the same over HTTP (${json ? 'JSON' : 'SSE'} mode), and a dial outside its grant reaches nobody`, async () => {
+            let drop = () => {};
+            const srv = await startReferenceTsHttpServer(json, false, () => createFailureServer(() => drop()));
+            drop = srv.drop;
+            const outside = await countingListener('127.0.0.2', srv.port);
+            try {
+                const { code, stdout, stderr } = await run(HARNESS_BIN, ['http-client-failures', String(srv.port)]);
+                assert.equal(code, 0, stderr);
+                const { drop: dropped, ...rest } = JSON.parse(stdout);
+                assert.match(dropped, /^CONNECTION_CLOSED: /);
+                assert.deepEqual(rest, {
+                    ...CLIENT_FAILURES,
+                    refused: 'SEND_FAILED: Network grant refuses the connection',
+                    after: '5'
+                });
+                assert.equal(outside.accepted(), 0);
+            } finally {
+                outside.stop();
+                await srv.stop();
+            }
+        });
+    }
+});
+
+// ============================================================================
+// Suite 7: Router endpoint (per-request revision) <-> official TS peers
+// ============================================================================
+
+describe('Router endpoint <-> official TS SDK, revision 2026-07-28', () => {
+    const origin = 'http://mcp.local';
+    const revision = '2026-07-28';
+
+    it('serves the official client: calls, tool errors, refused grants, cancellation, drops and subscriptions', async () => {
+        const directory = await mkdtemp(path.join(os.tmpdir(), 'mcp-router-'));
+        const child = spawn(ROUTER_BIN, ['serve'], { cwd: directory, stdio: ['ignore', 'pipe', 'inherit'] });
+        const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+        const inside = await countingListener('127.0.0.1');
+        const outside = await countingListener('127.0.0.2', inside.port);
+        const connect = async (token: string) => {
+            const client = new Client({ name: 'sdk-client', version: '1' }, { versionNegotiation: { mode: { pin: revision } } });
+            await client.connect(
+                new StreamableHTTPClientTransport(url, { requestInit: { headers: { Origin: origin, Authorization: `Bearer ${token}` } } })
+            );
+            return client;
+        };
+        let url!: URL;
+        let client: Client | undefined;
+        try {
+            const port = await within(
+                new Promise<string>(resolve => readline.createInterface({ input: child.stdout! }).once('line', resolve)),
+                10_000,
+                'the router port'
+            );
+            url = new URL(`http://127.0.0.1:${port}/mcp`);
+            const metadata = { 'io.modelcontextprotocol/protocolVersion': revision, 'io.modelcontextprotocol/clientCapabilities': {} };
+            const post = (method: string, params: Record<string, unknown> = {}, extra: Record<string, string> = {}, signal?: AbortSignal) =>
+                fetch(url, {
+                    method: 'POST',
+                    signal,
+                    headers: {
+                        ...JSON_RPC,
+                        Origin: origin,
+                        Authorization: 'Bearer conformance',
+                        'MCP-Protocol-Version': revision,
+                        'Mcp-Method': method,
+                        ...(typeof params.name === 'string' ? { 'Mcp-Name': params.name } : {}),
+                        ...extra
+                    },
+                    body: JSON.stringify({ jsonrpc: '2.0', id: 'raw', method, params: { ...params, _meta: metadata } })
+                });
+
+            const dialInside = { name: 'dial', arguments: { ip: '127.0.0.1', port: inside.port } };
+            const refused = await post('tools/call', dialInside, { Authorization: 'Bearer other' });
+            assert.deepEqual([refused.status, refused.headers.get('www-authenticate')], [401, 'Bearer']);
+            await assert.rejects(connect('other'));
+            assert.equal(inside.accepted(), 0);
+
+            client = await connect('conformance');
+            assert.equal(client.getServerVersion()!.name, 'hirsel-mcp');
+            assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['echo', 'progress', 'dial']);
+            assert.deepEqual((await client.callTool({ name: 'echo', arguments: { text: 'from the SDK' } })).content, text('from the SDK'));
+            assert.equal((await client.callTool({ name: 'echo' })).isError, true);
+            assert.equal((await client.listResources()).resources[0]!.uri, 'fixture://notes/readme');
+            assert.equal(((await client.readResource({ uri: 'fixture://notes/readme' })).contents[0] as { text: string }).text, 'fixture note');
+
+            const denied = await client.callTool({ name: 'dial', arguments: { ip: '127.0.0.2', port: outside.port } });
+            assert.deepEqual([denied.isError, denied.content], [true, text('denied')]);
+            assert.deepEqual((await client.callTool(dialInside)).content, text('connected'));
+            await within(inside.first, 5000, 'the dialled connection');
+            assert.equal(outside.accepted(), 0);
+
+            const abort = new AbortController();
+            const steps: number[] = [];
+            await assert.rejects(
+                client.callTool(
+                    { name: 'progress', arguments: { cancel: true } },
+                    {
+                        signal: abort.signal,
+                        onprogress: p => {
+                            steps.push(p.progress);
+                            abort.abort();
+                        }
+                    }
+                )
+            );
+            assert.deepEqual(steps, [1]);
+            // The server runs at most eight connections and these calls last ten seconds, so
+            // dropped calls must give their connections back early.
+            const early = Date.now() + 4000;
+            for (let served = 0; served < 10; ) {
+                assert.ok(Date.now() < early, `${served} dropped calls exhausted the server`);
+                const drop = new AbortController();
+                const response = await post('tools/call', { name: 'progress', arguments: { cancel: true } }, {}, drop.signal);
+                drop.abort();
+                if (response.status === 200) served += 1;
+                else await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            while ((await post('server/discover')).status !== 200) {
+                assert.ok(Date.now() < early, 'dropped calls exhausted the server');
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            // Every dropped call is noticed within a few of the server's 150 ms heartbeats.
+            await new Promise(resolve => setTimeout(resolve, 600));
+            steps.length = 0;
+            const done = await client.callTool({ name: 'progress' }, { onprogress: p => steps.push(p.progress) });
+            assert.deepEqual([steps, done.content], [[1], text('complete')]);
+
+            const changed = Promise.withResolvers<void>();
+            client.setNotificationHandler('notifications/tools/list_changed', () => changed.resolve());
+            const subscription = await client.listen({ toolsListChanged: true });
+            assert.deepEqual(subscription.honoredFilter, { toolsListChanged: true });
+            await writeFile(path.join(directory, 'catalog.changed'), 'changed');
+            await within(changed.promise, 5000, 'the tools-list change');
+            assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['echo', 'progress', 'dial', 'added']);
+            await subscription.close();
+            assert.equal(await subscription.closed, 'local');
+
+            assert.equal((await post('server/discover', {}, { Origin: 'https://other.example' })).status, 403);
+            const mismatch = await post('server/discover', {}, { 'Mcp-Method': 'tools/list' });
+            assert.equal(mismatch.status, 400);
+            assert.equal(((await mismatch.json()) as { error: { code: number } }).error.code, -32020);
+            assert.equal((await fetch(url, { headers: { Origin: origin, Authorization: 'Bearer conformance' } })).status, 405);
+        } finally {
+            await client?.close();
+            inside.stop();
+            outside.stop();
+            child.kill();
+            await exited;
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('calls the official server: tool errors, cancellation, a dropped call and a refused grant', async () => {
+        const cancelled = Promise.withResolvers<void>();
+        let drop = () => {};
+        const handler = createMcpHandler(
+            () => {
+                const server = new McpServer({ name: 'sdk-server', version: '1' });
+                server.registerTool(
+                    'echo',
+                    {
+                        description: 'Echo text',
+                        inputSchema: fromJsonSchema<{ text: string }>({
+                            type: 'object',
+                            properties: { text: { type: 'string', 'x-mcp-header': 'Text' } },
+                            required: ['text']
+                        })
+                    },
+                    async args => ({ content: [{ type: 'text', text: args.text }] })
+                );
+                server.registerTool('failure', {}, async () => ({ isError: true, content: [{ type: 'text', text: 'tool failed' }] }));
+                server.registerTool('slow', {}, async ctx => {
+                    await ctx.mcpReq.notify({ method: 'notifications/progress', params: { progressToken: 'cancel-1', progress: 1 } });
+                    await new Promise<void>(resolve => {
+                        if (ctx.mcpReq.signal.aborted) resolve();
+                        else ctx.mcpReq.signal.addEventListener('abort', () => resolve(), { once: true });
+                    });
+                    cancelled.resolve();
+                    return { content: [] };
+                });
+                server.registerTool('drop', {}, async () => {
+                    drop();
+                    return new Promise(() => {});
+                });
+                server.registerResource('Readme', 'fixture://notes/readme', { mimeType: 'text/plain' }, async uri => ({
+                    contents: [{ uri: uri.href, mimeType: 'text/plain', text: 'fixture note' }]
+                }));
+                return server;
+            },
+            { legacy: 'reject' }
+        );
+        const server = http.createServer(
+            (req, res) =>
+                void answer(req, res, async request => {
+                    const response = await handler.fetch(request);
+                    if (response.ok && request.headers.get('Mcp-Method') === 'subscriptions/listen') handler.notify.toolsChanged();
+                    return response;
+                })
+        );
+        drop = () => server.closeAllConnections();
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
+        const port = (server.address() as net.AddressInfo).port;
+        const outside = await countingListener('127.0.0.2', port);
+        try {
+            const { code, stderr } = await within(run(ROUTER_BIN, ['client', String(port)]), 20_000, 'the router client');
+            assert.equal(code, 0, stderr);
+            await within(cancelled.promise, 5000, 'the cancellation');
+            assert.equal(outside.accepted(), 0);
+        } finally {
+            outside.stop();
+            await handler.close();
+            server.closeAllConnections();
+            server.close();
+        }
+    });
 });

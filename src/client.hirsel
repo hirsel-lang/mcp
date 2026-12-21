@@ -160,17 +160,18 @@ fn send_raw(mut cl: Client, take msg: types.JsonRpcMessage) -> Result[(), errors
     }
 }
 
-fn recv_raw(mut cl: Client) -> Result[types.JsonRpcMessage, errors.McpError] waits {
+fn recv_raw(mut cl: Client, until: Until) -> Result[types.JsonRpcMessage, errors.McpError] waits {
     let Some(take tr) = replace(mut cl.transport_end, None) else {
         return Error(Sdk(errors.sdk_error(NotConnected, "Client transport is not connected")))
     }
     match take tr {
         Channel(take ch) => {
-            let res = transport.receive(ch)
+            let res = transport.receive_until(ch, until)
             cl.transport_end = Some(Channel(take ch))
             match take res {
                 Ok(take msg) => Ok(take msg),
-                Error(_) => {
+                Error(Timeout) => Error(Sdk(errors.sdk_error(RequestTimeout, "Request timed out"))),
+                Error(Closed) => {
                     Error(Sdk(errors.sdk_error(ConnectionClosed, "Transport connection closed")))
                 },
             }
@@ -178,7 +179,7 @@ fn recv_raw(mut cl: Client) -> Result[types.JsonRpcMessage, errors.McpError] wai
         Pipe(writer: take w, reader: take r, read_buf: take rb) => {
             let mut rd = take r
             let mut buf = take rb
-            let res = stdio.read_pipe_message(mut rd, mut buf)
+            let res = stdio.read_pipe_message(mut rd, mut buf, until)
             cl.transport_end = Some(Pipe(writer: take w, reader: take rd, read_buf: take buf))
             match take res {
                 Ok(Some(take msg)) => Ok(take msg),
@@ -188,6 +189,9 @@ fn recv_raw(mut cl: Client) -> Result[types.JsonRpcMessage, errors.McpError] wai
                 Error(SchemaError(take reason)) => {
                     Error(Sdk(errors.sdk_error(InvalidResult, reason)))
                 },
+                Error(
+                    TimedOut,
+                ) => Error(Sdk(errors.sdk_error(RequestTimeout, "Request timed out"))),
                 Error(_) => {
                     Error(Sdk(errors.sdk_error(ConnectionClosed, "Failed to read from pipe")))
                 },
@@ -195,7 +199,7 @@ fn recv_raw(mut cl: Client) -> Result[types.JsonRpcMessage, errors.McpError] wai
         },
         Stdio(input: in_cap, output: out_cap, read_buf: take rb) => {
             let mut buf = take rb
-            let res = stdio.read_stdin_message(in_cap, mut buf)
+            let res = stdio.read_stdin_message(in_cap, mut buf, until)
             cl.transport_end = Some(Stdio(input: in_cap, output: out_cap, read_buf: take buf))
             match take res {
                 Ok(Some(take msg)) => Ok(take msg),
@@ -205,6 +209,9 @@ fn recv_raw(mut cl: Client) -> Result[types.JsonRpcMessage, errors.McpError] wai
                 Error(SchemaError(take reason)) => {
                     Error(Sdk(errors.sdk_error(InvalidResult, reason)))
                 },
+                Error(
+                    TimedOut,
+                ) => Error(Sdk(errors.sdk_error(RequestTimeout, "Request timed out"))),
                 Error(_) => {
                     Error(Sdk(errors.sdk_error(ConnectionClosed, "Failed to read from stdin")))
                 },
@@ -337,6 +344,17 @@ pub fn request_raw(
     method: String,
     take params: Option[Map[String, json_value.JsonValue]],
 ) -> Result[Map[String, json_value.JsonValue], errors.McpError] waits {
+    request_until(mut cl, method, take params, Never)
+}
+
+/// Sends a request and waits for its result until `until`. Past it the server is told to
+/// cancel the request, the call returns `RequestTimeout`, and the connection stays usable.
+pub fn request_until(
+    mut cl: Client,
+    method: String,
+    take params: Option[Map[String, json_value.JsonValue]],
+    until: Until,
+) -> Result[Map[String, json_value.JsonValue], errors.McpError] waits {
     let id = next_request_id(mut cl)
     let req_msg: types.JsonRpcMessage = Request(types.JsonRpcRequest(
         id: types.clone_request_id(id),
@@ -345,7 +363,17 @@ pub fn request_raw(
     ))
     send_raw(mut cl, take req_msg)?
     loop {
-        let msg = recv_raw(mut cl)?
+        let msg = match recv_raw(mut cl, until) {
+            Ok(take received) => take received,
+            Error(take issue) => {
+                if let Sdk(sdk) = issue {
+                    if sdk.code == RequestTimeout {
+                        send_cancelled(mut cl, id, Some(string.from("Request timed out")))?
+                    }
+                }
+                return Error(take issue)
+            },
+        }
         match take msg {
             ResultResponse(take res) => {
                 let types.JsonRpcResultResponse(id: res_id, result: take res_obj) = take res
@@ -604,13 +632,23 @@ pub fn call_tool(
     name: String,
     take arguments: Option[Map[String, json_value.JsonValue]],
 ) -> Result[types.CallToolResult, errors.McpError] waits {
+    call_tool_until(mut cl, name, take arguments, Never)
+}
+
+/// `call_tool`, cancelled at `until` as in `request_until`.
+pub fn call_tool_until(
+    mut cl: Client,
+    name: String,
+    take arguments: Option[Map[String, json_value.JsonValue]],
+    until: Until,
+) -> Result[types.CallToolResult, errors.McpError] waits {
     check_server_capability(cl, "tools/call")?
     let params = types
         .call_tool_params_to_json(types.CallToolParams(
         name: string.from(name),
         arguments: take arguments,
     ))
-    let raw = request_raw(mut cl, "tools/call", Some(take params))?
+    let raw = request_until(mut cl, "tools/call", Some(take params), until)?
     match types.call_tool_result_from_json(raw) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid CallToolResult"))),

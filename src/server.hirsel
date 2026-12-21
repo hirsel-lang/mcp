@@ -100,9 +100,8 @@ pub type McpServer: send {
     // Completions
     prompt_completers: Map[String, CompletionHandler],
     resource_completers: Map[String, CompletionHandler],
-    // Subscriptions & cancellations
+    // Subscriptions
     subscribed_uris: Map[String, bool],
-    cancelled_requests: Map[types.RequestId, Option[String]],
     // Id of the next server-to-client request sent from a RequestContext
     next_outbound_id: i64,
     // Custom low-level handlers
@@ -145,7 +144,6 @@ pub fn with_options(take info: types.Implementation, take opts: ServerOptions) -
         prompt_completers: map.new(),
         resource_completers: map.new(),
         subscribed_uris: map.new(),
-        cancelled_requests: map.new(),
         next_outbound_id: 0,
         custom_requests: map.new(),
         custom_notifications: map.new(),
@@ -455,10 +453,6 @@ pub fn is_subscribed(srv: McpServer, uri: String) -> bool {
     map.contains(srv.subscribed_uris, uri)
 }
 
-pub fn is_request_cancelled(srv: McpServer, id: types.RequestId) -> bool {
-    map.contains(srv.cancelled_requests, id)
-}
-
 pub fn tool_list_changed_notification() -> types.JsonRpcMessage {
     Notification(types.JsonRpcNotification(
         method: string.from("notifications/tools/list_changed"),
@@ -650,6 +644,7 @@ fn handle_call_tool(
     req: types.JsonRpcRequest,
     mut link: Link,
     mut deferred: List[types.JsonRpcMessage],
+    mut cancelled: bool,
 ) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] waits {
     if srv.capabilities.tools == None {
         return Error(errors.protocol_error(MethodNotFound, "Method not found"))
@@ -701,8 +696,15 @@ fn handle_call_tool(
         deferred: list.new(),
     )
     let res = (entry.handler)(args, mut ctx)
-    let RequestContext(link: take back, next_id: next_id, deferred: take held, ..) = take ctx
+    let RequestContext(
+        link: take back,
+        next_id: next_id,
+        cancelled: ended,
+        deferred: take held,
+        ..,
+    ) = take ctx
     link = take back
+    cancelled = ended
     srv.next_outbound_id = next_id
     for take m in take held {
         list.push(mut deferred, take m)
@@ -1063,18 +1065,6 @@ fn dispatch_request(
 fn dispatch_notification(mut srv: McpServer, notif: types.JsonRpcNotification) {
     if notif.method == "notifications/initialized" {
         srv.initialized = true
-    } else if notif.method == "notifications/cancelled" {
-        if let Some(p) = view notif.params {
-            if let Ok(take cp) = types.cancelled_params_from_json(p) {
-                let types.CancelledNotificationParams(
-                    request_id: take opt_rid,
-                    reason: take opt_reason,
-                ) = take cp
-                if let Some(take rid) = take opt_rid {
-                    map.insert(mut srv.cancelled_requests, take rid, take opt_reason)
-                }
-            }
-        }
     }
     if let Some(handler) = map.get(srv.custom_notifications, notif.method) {
         (handler)(notif.params)
@@ -1095,7 +1085,8 @@ pub fn handle_message(
 
 // Handles a single incoming JSON-RPC message. A tools/call handler talks to the client through
 // `link` while it runs; messages it reads from the link that are not replies to its own requests
-// are appended to `deferred`, in arrival order, for the caller to handle next.
+// are appended to `deferred`, in arrival order, for the caller to handle next. A request the
+// client cancelled gets no response.
 pub fn handle_message_with(
     mut srv: McpServer,
     msg: types.JsonRpcMessage,
@@ -1105,10 +1096,14 @@ pub fn handle_message_with(
     match msg {
         Request(r) => {
             let req_id = types.clone_request_id(r.id)
+            let mut cancelled = false
             let outcome = if r.method == "tools/call" {
-                handle_call_tool(mut srv, r, mut link, mut deferred)
+                handle_call_tool(mut srv, r, mut link, mut deferred, mut cancelled)
             } else {
                 dispatch_request(mut srv, r)
+            }
+            if cancelled {
+                return None
             }
             match take outcome {
                 Ok(take res) => {
@@ -1137,7 +1132,7 @@ fn serve_link(mut srv: McpServer, mut link: Link) -> Result[(), errors.ProtocolE
         let msg = if list.len(pending) > 0 {
             list.remove(mut pending, 0)
         } else {
-            match link_receive(mut link)? {
+            match link_receive(mut link, Never)? {
                 Some(take m) => take m,
                 None => return Ok(()),
             }
@@ -1179,6 +1174,9 @@ pub type Link: send =
         outbound: Sender[HttpStreamCommand],
         inbound: Receiver[types.JsonRpcMessage],
         can_close: bool,
+        clock: Clock,
+        /// Bounds each request a handler sends to the client.
+        request_timeout_ms: u64,
     )
     | Stdio(input: Stdin, output: Stdout, read_buf: stdio.ReadBuffer)
 
@@ -1290,7 +1288,9 @@ pub fn report_progress(
 }
 
 // Sends a request to the client and waits for its result. Other messages read meanwhile are
-// deferred to the serving loop; a cancellation of this tools/call ends the wait.
+// deferred to the serving loop; a cancellation of this tools/call ends the wait. Over HTTP a
+// client that never answers, such as one that dropped its connection, ends it at the server's
+// request timeout.
 pub fn send_request(
     mut ctx: RequestContext,
     method: String,
@@ -1306,8 +1306,27 @@ pub fn send_request(
             params: Some(take params),
         )),
     )?
+    let until: Until = match ctx.link {
+        HttpStream(clock: c, request_timeout_ms: ms, ..) => {
+            At(c, std.clock.deadline_after_ms(host.mono_ns(c), ms))
+        },
+        _ => Never,
+    }
     loop {
-        let Some(take msg) = link_receive(mut ctx.link)? else {
+        let received = match link_receive(mut ctx.link, until) {
+            Ok(take r) => take r,
+            Error(take e) => {
+                let _ = link_send(
+                    mut ctx.link,
+                    cancelled_notification(types.CancelledNotificationParams(
+                        request_id: Some(IntId(id)),
+                        reason: Some(string.from(e.message)),
+                    )),
+                )
+                return Error(take e)
+            },
+        }
+        let Some(take msg) = take received else {
             return Error(errors.protocol_error(InternalError, "Client link closed"))
         }
         match take msg {
@@ -1331,7 +1350,11 @@ pub fn send_request(
                 list.push(mut ctx.deferred, ErrorResponse(take e))
             },
             Notification(take n) => {
-                let ends_wait = n.method == "notifications/cancelled" && cancels(n, ctx.request_id)
+                let is_cancel = n.method == "notifications/cancelled"
+                let ends_wait = is_cancel && cancels(n, ctx.request_id)
+                if is_cancel {
+                    drop_cancelled(mut ctx.deferred, n)
+                }
                 list.push(mut ctx.deferred, Notification(take n))
                 if ends_wait {
                     ctx.cancelled = true
@@ -1401,6 +1424,20 @@ fn missing_capability(name: String, message: String) -> errors.ProtocolError {
     errors.missing_required_client_capability(Object(take required), message)
 }
 
+// Removes the deferred request `n` cancels, which has not started.
+fn drop_cancelled(mut deferred: List[types.JsonRpcMessage], n: types.JsonRpcNotification) {
+    for i in 0u64 .. list.len(deferred) {
+        let named = match deferred[i] {
+            Request(r) => cancels(n, r.id),
+            _ => false,
+        }
+        if named {
+            let _ = list.remove(mut deferred, i)
+            return
+        }
+    }
+}
+
 fn cancels(n: types.JsonRpcNotification, id: types.RequestId) -> bool {
     let Some(p) = view n.params else {
         return false
@@ -1459,19 +1496,22 @@ pub fn link_send(
 // are answered with an InvalidRequest error and skipped.
 fn link_receive(
     mut link: Link,
+    until: Until,
 ) -> Result[Option[types.JsonRpcMessage], errors.ProtocolError] waits {
     match link {
         Detached => Error(errors.protocol_error(InternalError, "Request has no client link")),
-        Channel(ch) => match transport.receive(ch) {
+        Channel(ch) => match transport.receive_until(ch, until) {
             Ok(take m) => Ok(Some(take m)),
-            Error(_) => Ok(None),
+            Error(Timeout) => Error(errors.protocol_error(InternalError, "Request timed out")),
+            Error(Closed) => Ok(None),
         },
-        HttpStream(inbound: rx, ..) => match channel.receive(rx) {
+        HttpStream(inbound: rx, ..) => match channel.receive_until(rx, until) {
             Ok(take m) => Ok(Some(take m)),
-            Error(_) => Ok(None),
+            Error(Empty) => Error(errors.protocol_error(InternalError, "Request timed out")),
+            Error(Closed) => Ok(None),
         },
         Stdio(input: in_cap, output: out_cap, read_buf: mut rb) => loop {
-            match stdio.read_stdin_message(in_cap, mut rb) {
+            match stdio.read_stdin_message(in_cap, mut rb, until) {
                 Ok(take m) => return Ok(take m),
                 Error(SchemaError(take reason)) => {
                     let err_resp = types.make_error_response(

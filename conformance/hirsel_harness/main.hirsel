@@ -1,9 +1,12 @@
 // Conformance & differential test harness consuming hirsel.ai/mcp as a package.
 // Modes:
 //   stdio-server              Runs a full-featured Hirsel MCP server on stdin/stdout
+//   stdio-server-live         The same server plus the context tools
+//   stdio-client-failures     Runs a tool error, a timed-out call and a dropped server; reports to stderr
 //   stdio-client              Runs a Hirsel MCP client on stdin/stdout, writes JSON report to stderr
-//   http-server <port> <mode> Runs a live Streamable HTTP server (mode: sse|json|stateless-json|resumable|everything);
+//   http-server <port> <mode> Runs a live Streamable HTTP server (mode: sse|json|stateless-json|resumable|live|everything);
 //                             everything serves the official suite's fixtures and needs a fixed port
+//   http-client-failures <port>  As stdio-client-failures over HTTP, plus a dial outside the grant
 //   http-client <port> <path> Connects Hirsel StreamableHttpClient to an MCP HTTP server, prints JSON report
 //   conformance-client <scenario> <url>  Runs the Hirsel HTTP client for an official client scenario
 //   oracle                    Reads newline-delimited JSON oracle queries on stdin, prints JSON verdicts
@@ -286,6 +289,160 @@ fn build_conformance_server() -> mcp.server.McpServer {
     take srv
 }
 
+fn build_live_server() -> mcp.server.McpServer {
+    let mut srv = build_conformance_server()
+    register_context_tools(mut srv)
+    take srv
+}
+
+// A call's text, prefixed with "error: " for a tool error, or its SDK error code and message.
+fn outcome(answer: Result[mcp.types.CallToolResult, mcp.errors.McpError]) -> String {
+    let mut out = string.new()
+    match answer {
+        Ok(reply) => {
+            if reply.is_error == Some(true) {
+                string.push(mut out, "error: ")
+            }
+            for part in reply.content {
+                if let TextContent(text: t, ..) = part {
+                    string.push(mut out, t)
+                }
+            }
+        },
+        Error(Sdk(issue)) => {
+            string.push(mut out, mcp.errors.sdk_error_code_str(issue.code))
+            string.push(mut out, ": ")
+            string.push(mut out, issue.message)
+        },
+        Error(Protocol(issue)) => {
+            string.push(mut out, "PROTOCOL: ")
+            string.push(mut out, issue.message)
+        },
+    }
+    take out
+}
+
+fn add_arguments() -> Option[Map[String, json_value.JsonValue]] {
+    let mut fields: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_i64(mut fields, "a", 2)
+    json_value.obj_set_i64(mut fields, "b", 3)
+    Some(take fields)
+}
+
+const CANCEL_AFTER_MS: u64 = 500
+
+fn run_stdio_client_failures(
+    in_cap: Stdin,
+    out_cap: Stdout,
+    err_cap: Stderr,
+    clock_cap: Clock,
+) -> Result[(), Exit] waits {
+    let mut cl = mcp.client.new(
+        mcp.types.implementation("hirsel-failure-client", "0.1.0"),
+        mcp.client.default_options(),
+    )
+    if let Error(_) = mcp.client.connect_stdio(mut cl, in_cap, out_cap) {
+        return Error(Exit(status: 1))
+    }
+    let mut report: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set_str(
+        mut report,
+        "fail",
+        outcome(mcp.client.call_tool(mut cl, "fail_tool", None)),
+    )
+    let until = At(clock_cap, std.clock.deadline_after_ms(host.mono_ns(clock_cap), CANCEL_AFTER_MS))
+    json_value.obj_set_str(
+        mut report,
+        "hang",
+        outcome(mcp.client.call_tool_until(mut cl, "hang", None, until)),
+    )
+    json_value.obj_set_str(
+        mut report,
+        "aborted",
+        outcome(mcp.client.call_tool(mut cl, "aborted", None)),
+    )
+    json_value.obj_set_str(
+        mut report,
+        "add",
+        outcome(mcp.client.call_tool(mut cl, "add", add_arguments())),
+    )
+    json_value.obj_set_str(mut report, "drop", outcome(mcp.client.call_tool(mut cl, "drop", None)))
+    let mut line = string.from("REPORT:")
+    string.push(mut line, json_value.stringify_object(report))
+    string.push(mut line, "\n")
+    let _ = stderr.write(err_cap, line)
+    Ok(())
+}
+
+fn failure_client(
+    ip: String,
+    port: u16,
+    net_cap: Net,
+    clock_cap: Clock,
+) -> mcp.streamable_http.StreamableHttpClient {
+    let mut authority = string.from(ip)
+    string.push(mut authority, ":\(port)")
+    mcp.streamable_http.http_client_new(
+        net_cap,
+        clock_cap,
+        Addr(ip: result.unwrap(std.net.parse_ip(ip)), port: port),
+        authority,
+        "/mcp",
+        mcp.types.implementation("hirsel-failure-client", "0.1.0"),
+        mcp.types.empty_client_capabilities(),
+    )
+}
+
+fn run_http_client_failures(
+    port_str: String,
+    out_cap: Stdout,
+    net_cap: Net,
+    clock_cap: Clock,
+) -> Result[(), Exit] waits {
+    let parsed_port: Result[u16, ParseError] = int.parse(port_str)
+    let Ok(port) = parsed_port else {
+        return Error(Exit(status: 2))
+    }
+    let mut report: Map[String, json_value.JsonValue] = map.new()
+    let mut outside = failure_client("127.0.0.2", port, net_cap, clock_cap)
+    let refused = match mcp.streamable_http.http_client_connect(mut outside) {
+        Ok(_) => string.from("connected"),
+        Error(take issue) => outcome(Error(take issue)),
+    }
+    json_value.obj_set_str(mut report, "refused", refused)
+    let mut cl = failure_client("127.0.0.1", port, net_cap, clock_cap)
+    if let Error(_) = mcp.streamable_http.http_client_connect(mut cl) {
+        return Error(Exit(status: 1))
+    }
+    for step in ["fail_tool", "hang", "aborted", "add", "drop", "add"] {
+        let limit = cl.timeout_ms
+        if step == "hang" {
+            cl.timeout_ms = CANCEL_AFTER_MS
+        }
+        let arguments = if step == "add" {
+            add_arguments()
+        } else {
+            None
+        }
+        let answer = outcome(mcp.streamable_http.http_client_call_tool(
+            mut cl,
+            step,
+            take arguments,
+        ))
+        cl.timeout_ms = limit
+        let key = if step == "add" && map.contains(report, "drop") {
+            "after"
+        } else {
+            step
+        }
+        json_value.obj_set_str(mut report, key, answer)
+    }
+    let mut line = json_value.stringify_object(report)
+    string.push(mut line, "\n")
+    let _ = stdout.write(out_cap, line)
+    Ok(())
+}
+
 fn run_stdio_client(in_cap: Stdin, out_cap: Stdout, err_cap: Stderr) -> Result[(), Exit] waits {
     let mut cl = mcp.client.new(
         mcp.types.implementation("hirsel-conformance-client", "0.1.0"),
@@ -443,6 +600,8 @@ fn run_http_server_mode(
         cfg.enable_json_response = false
         cfg.enable_resumability = true
         cfg.retry_interval_ms = Some(1000)
+    } else if mode == "live" {
+        cfg.request_timeout_ms = 1000
     } else {
         cfg.stateful = true
         cfg.enable_json_response = false
@@ -457,6 +616,8 @@ fn run_http_server_mode(
         rand_cap,
         if mode == "everything" {
             build_everything_server
+        } else if mode == "live" {
+            build_live_server
         } else {
             build_conformance_server
         },
@@ -909,6 +1070,20 @@ pub fn main(
         let mut srv = build_conformance_server()
         let _ = mcp.server.serve_stdio(mut srv, in_cap, out_cap)
         return Ok(())
+    }
+    if cmd == "stdio-server-live" {
+        let mut srv = build_live_server()
+        let _ = mcp.server.serve_stdio(mut srv, in_cap, out_cap)
+        return Ok(())
+    }
+    if cmd == "stdio-client-failures" {
+        return run_stdio_client_failures(in_cap, out_cap, err_cap, clock_cap)
+    }
+    if cmd == "http-client-failures" {
+        let Some(port_str) = args.get(argv, 1) else {
+            return Error(Exit(status: 2))
+        }
+        return run_http_client_failures(port_str, out_cap, net_cap, clock_cap)
     }
     if cmd == "stdio-client" {
         return run_stdio_client(in_cap, out_cap, err_cap)

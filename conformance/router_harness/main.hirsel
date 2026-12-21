@@ -8,6 +8,11 @@ type ProgressInput: codec + send {
     cancel: Option[bool]
 }
 
+type DialInput: codec + send {
+    ip: String,
+    port: u16
+}
+
 type EmptyInput: codec + send {}
 
 fn echo(
@@ -15,7 +20,7 @@ fn echo(
     arguments: EchoInput,
     mut call: mcp.server.Call,
     clock: Clock,
-    _caller: mcp.server.Caller[()],
+    _caller: mcp.server.Caller[Net],
 ) -> mcp.server.Step {
     match arguments.text {
         Some(value) => Text(string.from(value)),
@@ -28,7 +33,7 @@ fn progress(
     arguments: ProgressInput,
     mut call: mcp.server.Call,
     clock: Clock,
-    _caller: mcp.server.Caller[()],
+    _caller: mcp.server.Caller[Net],
 ) -> mcp.server.Step waits {
     if list.len(call.scratch) == 0 {
         list.push(mut call.scratch, 1u8)
@@ -40,18 +45,36 @@ fn progress(
     Text(string.from("complete"))
 }
 
+fn dial(
+    _name: String,
+    arguments: DialInput,
+    mut _call: mcp.server.Call,
+    clock: Clock,
+    caller: mcp.server.Caller[Net],
+) -> mcp.server.Step waits {
+    let Ok(ip) = std.net.parse_ip(arguments.ip) else {
+        return ToolError("bad address")
+    }
+    let until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), 5000))
+    match host.connect(mcp.server.context(caller), Addr(ip: ip, port: arguments.port), until) {
+        Ok(_) => Text("connected"),
+        Error(Denied) => ToolError("denied"),
+        Error(_) => ToolError("failed"),
+    }
+}
+
 fn added(
     _name: String,
     _arguments: EmptyInput,
     mut call: mcp.server.Call,
     clock: Clock,
-    _caller: mcp.server.Caller[()],
+    _caller: mcp.server.Caller[Net],
 ) -> mcp.server.Step {
     ToolError("missing text")
 }
 
-fn loader(directory: Dir, marker: String) -> List[mcp.server.Tool[()]] waits {
-    let mut tools: List[mcp.server.Tool[()]] = list.new()
+fn loader(directory: Dir, marker: String) -> List[mcp.server.Tool[Net]] waits {
+    let mut tools: List[mcp.server.Tool[Net]] = list.new()
     let echo_format: std.json.Format[EchoInput] = result.unwrap(std.json.interop(IgnoreUnknown))
     let progress_format: std.json.Format[
         ProgressInput,
@@ -76,6 +99,18 @@ fn loader(directory: Dir, marker: String) -> List[mcp.server.Tool[()]] waits {
             take progress_format,
             list.new(),
             Streamed(progress),
+        )),
+    )
+    let dial_format: std.json.Format[DialInput] = result.unwrap(std.json.interop(IgnoreUnknown))
+    list.push(
+        mut tools,
+        result
+            .unwrap(mcp.server.tool(
+            "dial",
+            "Open a TCP connection",
+            take dial_format,
+            list.new(),
+            Streamed(dial),
         )),
     )
     let mut seen = string.new()
@@ -182,7 +217,7 @@ fn serve(
         MEMORY,
     )
     let (take registry, _owner) = result.unwrap(mcp.sessions.start(tasks, c, random, 256, 3600000))
-    let mut routes: std.router.Builder[mcp.server.Endpoint[(), ()]] = std.router.builder()
+    let mut routes: std.router.Builder[mcp.server.Endpoint[Net, Net]] = std.router.builder()
     result.unwrap(mcp.server.mount(mut routes, "/mcp", MEMORY, 2 * MEMORY, mcp.server.handle))
     let mut ready = string.new()
     string.push(mut ready, "\(addr.port)")
@@ -200,9 +235,14 @@ fn serve(
         take source,
         take registry,
         4096,
-        fn() {},
-        fn(_token: Option[String], _app: ()) -> Option[mcp.server.Admitted[()]] {
-            Some(mcp.server.Admitted(principal: list.new(), value: ()))
+        fn() -> Net {
+            n
+        },
+        fn(token: Option[String], app: Net) -> Option[mcp.server.Admitted[Net]] {
+            if token != Some("conformance") {
+                return None
+            }
+            Some(mcp.server.Admitted(principal: list.new(), value: app))
         },
         None,
     ))
@@ -400,6 +440,21 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
     ) {
         Error(Cancelled) => {},
         _ => fail("subscription did not deliver a tools-list change"),
+    }
+    match invoke(n, c, peer, session, "tools/call", "{\"name\":\"drop\"}", ignore_notice) {
+        Error(Disconnected) | Error(Transport(_)) => {},
+        _ => fail("a dropped connection did not end the call"),
+    }
+    let outside = mcp.streamable_http.Endpoint(
+        address: Addr(ip: result.unwrap(std.net.parse_ip("127.0.0.2")), port: port),
+        authority: string.from(authority),
+        target: string.from("/mcp"),
+        origin: string.from("http://mcp.local"),
+        security: Plain,
+    )
+    match invoke(n, c, outside, session, "server/discover", "{}", ignore_notice) {
+        Error(Transport(Connect(Denied))) => {},
+        _ => fail("dialled outside the network grant"),
     }
     let _ = result.unwrap(invoke(n, c, peer, session, "server/discover", "{}", ignore_notice))
 }

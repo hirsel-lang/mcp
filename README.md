@@ -280,30 +280,6 @@ and reads, progress, cancellation, tool-list subscriptions and bearer
 admission as an OAuth protected resource. Use the SDK server for prompts,
 sampling, elicitation and resource subscriptions.
 
-### TypeScript SDK oracle
-
-Install the official packages outside the checkout.
-
-```sh
-npm install --prefix /tmp/ref-mcp-sdk @modelcontextprotocol/client@2.4.0 \
-  @modelcontextprotocol/server@2.4.0 @modelcontextprotocol/node@2.1.2
-```
-
-Build the router conformance program, then run its `serve` mode from an
-empty scratch directory. It prints its loopback port.
-
-```sh
-hirsel build conformance/router_harness --frozen -o /tmp/mcp-router-harness
-cd /path/to/empty-scratch-directory
-/tmp/mcp-router-harness serve
-```
-
-Run `node tests/sdk-client.mjs http://127.0.0.1:PORT/mcp SCRATCH_DIRECTORY`
-from this checkout. Repeat with a fresh scratch directory for each run.
-
-To test the Hirsel client, run `node tests/sdk-server.mjs`, then run
-`/tmp/mcp-router-harness client PORT` with the printed loopback port.
-
 ## Testing against the TypeScript SDK
 
 ### Pure Hirsel Unit & Integration Tests
@@ -327,6 +303,9 @@ hirsel pack -o /tmp/hirsel-mcp.hpkg
 7. **Session lifecycle and `Last-Event-ID` replay** — one scripted raw-HTTP session against the Hirsel server and the official transport with an event store; the two must agree on replay, unknown event and session IDs, rejected requests and `DELETE`.
 8. **Official conformance suite** — `conformance/official.ts` runs every server scenario for MCP `2025-11-25` against the harness's `everything` server and the corresponding non-auth client scenarios against the Hirsel client. Each scenario requires at least one SUCCESS and zero FAILURE or WARNING checks. SSE polling also requires a SUCCESS for disconnect and resume. The script prints `executed N/M` for each side and fails on any red or missing scenario.
 
+9. **Failures over live transports** — over stdio and HTTP, in both directions: tool errors, a client that never granted elicitation, a dial outside the `Net` grant, cancelled and timed-out calls, and connections dropped mid-call. Cancellation and resumption over HTTP must match the official transport.
+10. **Router endpoint** — the official client and server at revision `2026-07-28` against `conformance/router_harness`: discovery, bearer admission, tool errors, refused dials, progress, cancellation, dropped calls, resources and subscriptions.
+
 The engine behind `streamable_http.start_server` takes a `ServerFactory` and builds one `McpServer` with its own event store per session, up to `HttpServerConfig.max_sessions` (an `initialize` past it gets HTTP 503).
 
 Run both suites the way `.github/workflows/conformance.yml` does, with a package store built
@@ -334,5 +313,6 @@ from `hirsel.lock`:
 
 ```sh
 hirsel build conformance/hirsel_harness --frozen --package-store STORE -o conformance/hirsel_harness/hirsel-mcp-harness
+hirsel build conformance/router_harness --frozen --package-store STORE -o conformance/router_harness/router-mcp-harness
 cd conformance && pnpm install --frozen-lockfile && pnpm test && node official.ts
 ```
