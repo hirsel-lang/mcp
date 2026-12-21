@@ -158,6 +158,7 @@ fn open(
             target.authority,
             hostname,
             trust,
+            PublicWeb1,
             clock,
             request,
             deadline,
@@ -316,7 +317,7 @@ fn response_headers(head: std.http_client.ResponseHead) -> List[(Bytes, Bytes)] 
     take out
 }
 
-fn shared(bearer: Option[Secret]) -> Option[Secret] {
+fn shared(bearer: Option[Secret[Bytes]]) -> Option[Secret[Bytes]] {
     match bearer {
         Some(token) => Some(secret.share(token)),
         None => None,
@@ -332,7 +333,7 @@ fn post(
     clock: Clock,
     peer: Endpoint,
     session: Session,
-    take bearer: Option[Secret],
+    take bearer: Option[Secret[Bytes]],
     take id: Option[rpc.Id],
     method: String,
     take params_fields: rpc.Fields,
@@ -588,7 +589,7 @@ fn initialize(
     n: Net,
     clock: Clock,
     peer: Endpoint,
-    bearer: Option[Secret],
+    bearer: Option[Secret[Bytes]],
     identity: rpc.Identity,
     requested: String,
     body_max: u64,
@@ -670,7 +671,7 @@ pub fn connect(
     n: Net,
     clock: Clock,
     peer: Endpoint,
-    bearer: Option[Secret],
+    bearer: Option[Secret[Bytes]],
     identity: rpc.Identity,
     body_max: u64,
     event_max: u64,
@@ -764,7 +765,7 @@ pub fn call(
     clock: Clock,
     peer: Endpoint,
     session: Session,
-    take bearer: Option[Secret],
+    take bearer: Option[Secret[Bytes]],
     take id: rpc.Id,
     method: String,
     take params_fields: rpc.Fields,
@@ -798,7 +799,7 @@ pub fn call_tool(
     clock: Clock,
     peer: Endpoint,
     session: Session,
-    take bearer: Option[Secret],
+    take bearer: Option[Secret[Bytes]],
     take id: rpc.Id,
     tool: metadata.ToolDefinition,
     take arguments: String,

@@ -6,10 +6,10 @@ pkg_v1.Workspace(
             Published(
                 package: "hirsel.ai/json_value",
                 major: 1,
-                root: "sha256:fdb5f2b533a8f9c0d09cff9f10046c030830fa7d2c007c472d5f407e3c52a1e3",
+                root: "sha256:78109f886e9f0715e79b22f5e4c4ab377275f5b9158307ff05472e00ea7287db",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/formats",
-                    rev: "f41ce063830483da82540a399a99e1c8054a1af3",
+                    rev: "2afdde9d97041a005012b7c9d0b918fcbe8a1d27",
                     reference: None,
                     dir: Some("packages/json_value"),
                 ),
@@ -50,13 +50,8 @@ pkg_v1.Workspace(
                 Published(
                     package: "hirsel.ai/bitpack",
                     major: 1,
-                    root: "sha256:7769b6fbfc53a268f4d10aae89e7ba9e9e9b755396f04efecba3a11bf44be662",
-                    locator: Git(
-                        url: "https://github.com/hirsel-lang/bitpack",
-                        rev: "82bd41f6ba36ab00f6061e5ea61afc8c9b6e8b13",
-                        reference: None,
-                        dir: None,
-                    ),
+                    root: "sha256:3892b8b313ed76b5baf34c376a9041c0958f5a094ad3b36b5fb267cd47a324a2",
+                    locator: Store,
                     authority: [],
                 ),
             ),
@@ -87,6 +82,7 @@ pkg_v1.Workspace(
             ],
             root_limit: Some(67108864),
             grants: [
+                Dir("."),
                 Clock,
                 Random,
                 Tasks,

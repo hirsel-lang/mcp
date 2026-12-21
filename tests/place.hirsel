@@ -22,6 +22,7 @@ fn place_bind(
         return Error(Rejected)
     }
     Ok(Named(runner.BoundCaller(
+        origin: None,
         caller: store.Caller(issuer: 7u8, subject: take subject),
         expires_at_ms: None,
     )))
@@ -102,7 +103,6 @@ fn place_front_binds_streamed_tools(
         (),
         server.PlaceEndpoint,
     ] = runner.PlaceConfig(
-        startup: None,
         backing: runner.memory_backing(),
         sizes: store.default_settings(),
         selection: Current(0),

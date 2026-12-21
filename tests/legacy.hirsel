@@ -262,7 +262,7 @@ fn legacy_session_handshake(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] wa
     let mut problem = string.new()
     if let Ok(session) = connected {
         if streamable_http.protocol_version(session) != "2025-06-18"
-            || streamable_http.session_id(session) != Some(SIM_SESSION) {
+            || !session_is(streamable_http.session_id(session), SIM_SESSION) {
             problem = string.from("wrong negotiated session")
         } else {
             match streamable_http.call(
@@ -881,7 +881,7 @@ fn tool_context_reads_fixture(
     directory: Dir,
 ) -> Result[(), ()] waits {
     let expected = "Weather from the test directory\n"
-    let mut file = result.unwrap(std.file.open(directory, "weather.txt", CreateNew))
+    let mut file = result.unwrap(std.file.open(directory, "weather.txt", Write))
     result.unwrap(std.file.write_all(mut file, string.as_bytes(expected)))
     result.unwrap(std.file.close(take file))
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
@@ -932,4 +932,11 @@ fn tool_context_reads_fixture(
 fn discard_diagnostics() -> Stderr {
     let (err, _) = provide.stderr(bytes 0, None);
     err
+}
+
+fn session_is(id: Option[View[String]], want: String) -> bool {
+    match id {
+        Some(v) => v == want,
+        None => false,
+    }
 }

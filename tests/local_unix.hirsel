@@ -1059,7 +1059,7 @@ fn recorded_local_tools() -> List[server.Tool[Sender[String]]] {
 }
 
 fn recorded_local_wire(
-    key: Secret,
+    key: Secret[Bytes],
     clock: Clock,
     random: Random,
     text: String,
@@ -1122,7 +1122,9 @@ fn serve_unix_refuses_slow_body_replay_rollback_header_presence_and_sweep_oom(
             registry: take registry,
             verifier: take verifier,
             app: take calls,
-            share_app: channel.sender,
+            share_app: fn(app: Sender[String]) -> Sender[String] {
+                channel.sender(app)
+            },
             admit: fn(
                 _verified: local_auth.Verified,
                 sender: Sender[String],

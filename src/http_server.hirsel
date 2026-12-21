@@ -806,7 +806,9 @@ fn id_json(id: rpc.Id) -> String {
     take encoded
 }
 
-const SUPPORTED_VERSIONS: String = rpc.typed_json(rpc.versions(Some(PerRequest)))
+fn supported_versions() -> String {
+    rpc.typed_json(rpc.versions(Some(PerRequest)))
+}
 
 fn metadata_check(
     req: std.http.Request,
@@ -834,7 +836,7 @@ fn metadata_check(
         let mut fault = rpc.fault(rpc.id_value(id_json(id)), -32022, "Unsupported protocol version")
         let mut data: rpc.Fields = map.new()
         rpc.put(mut data, "requested", rpc.typed_json(revision))
-        rpc.put(mut data, "supported", string.from(SUPPORTED_VERSIONS))
+        rpc.put(mut data, "supported", supported_versions())
         fault.data = Some(rpc.encode_object(data))
         return Error(take fault)
     }
@@ -1341,7 +1343,7 @@ fn dispatch[Ctx: send](
         rpc.put(mut body, "cacheScope", string.from("\"private\""))
     }
     if method == "server/discover" {
-        rpc.put(mut body, "supportedVersions", string.from(SUPPORTED_VERSIONS))
+        rpc.put(mut body, "supportedVersions", supported_versions())
         let capabilities = if tools.poll_ms == None {
             "{\"tools\":{},\"resources\":{}}"
         } else {

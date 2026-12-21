@@ -1106,11 +1106,10 @@ fn header_string(req: std.http.Request, name: Bytes) -> Option[String] {
 
 fn mcp_http_handler(
     req: std.http.Request,
-    scratch: Region,
+    _scratch: Region,
     mut body_reader: std.http.Responder,
     state: RouteState,
 ) -> Result[std.http.Outcome, std.http.HandlerError] waits {
-    let _ = scratch
     let raw = std.http.method(req)
     let method = match string.view_utf8(raw) {
         Some(text) => string.from(text),
@@ -1238,6 +1237,7 @@ type ServeJob: send {
     listener: Listener,
     clock: Clock,
     tasks: Tasks,
+    err: Stderr,
     actor_tx: Sender[EngineCommand],
     max_body: u64,
     path: String,
@@ -1257,6 +1257,7 @@ fn run_http_server(take job: ServeJob) waits {
         listener: take listener,
         clock: c,
         tasks: tasks,
+        err: diagnostics,
         actor_tx: take actor_tx,
         max_body: max_body,
         path: path,
@@ -1286,7 +1287,6 @@ fn run_http_server(take job: ServeJob) waits {
     cfg.streams_max = LIVE_STREAMS
     cfg.heartbeat_ms = HEARTBEAT_MS
     cfg.lease = result.unwrap(std.stream.lease(STREAM_LEASE_MS))
-    let (diagnostics, _) = provide.stderr(bytes 0, None)
     let make: scoped[view] fn() -> std.http.ConnectionPlan[
         RouteState,
         Receiver[Receiver[Bytes]],
@@ -1339,6 +1339,7 @@ pub fn start_server(
     bind_addr: Addr,
     clock_cap: Clock,
     tasks_cap: Tasks,
+    err_cap: Stderr,
     rand_cap: Random,
     take factory: ServerFactory,
     take config: HttpServerConfig,
@@ -1368,6 +1369,7 @@ pub fn start_server(
             listener: take listener,
             clock: clock_cap,
             tasks: tasks_cap,
+            err: err_cap,
             actor_tx: take actor_tx_for_srv,
             max_body: max_body,
             path: take path,

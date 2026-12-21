@@ -329,8 +329,10 @@ hirsel pack -o /tmp/hirsel-mcp.hpkg
 
 The engine behind `streamable_http.start_server` takes a `ServerFactory` and builds one `McpServer` with its own event store per session, up to `HttpServerConfig.max_sessions` (an `initialize` past it gets HTTP 503).
 
-Run everything with one command:
+Run both suites the way `.github/workflows/conformance.yml` does, with a package store built
+from `hirsel.lock`:
 
 ```sh
-./conformance/run.sh
+hirsel build conformance/hirsel_harness --frozen --package-store STORE -o conformance/hirsel_harness/hirsel-mcp-harness
+cd conformance && pnpm install --frozen-lockfile && pnpm test && node official.ts
 ```

@@ -9,6 +9,7 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-24.04
+    environment: release
     steps:
       - name: Require main
         run: |
@@ -19,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@main
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@3d9dd860cdac4ad7d748825dd87149e8f73dd470
       - name: Configure the preview registry
         run: |
           XDG_CONFIG_HOME="$RUNNER_TEMP/xdg-config"
@@ -42,9 +43,19 @@ jobs:
           printf 'XDG_CONFIG_HOME=%s\n' "$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
       - name: Run the package tests
         run: hirsel test . --locked --rerun --test-timeout 300 -j 2
+      - id: oidc
+        uses: hirsel-lang/.github/.github/actions/oidc-token-command@3d9dd860cdac4ad7d748825dd87149e8f73dd470
+        with:
+          environment: release
       - name: Publish the release
+        env:
+          OIDC_SUBJECT: ${{ steps.oidc.outputs.subject }}
+          OIDC_CONTEXT: ${{ steps.oidc.outputs.context }}
+          OIDC_TOKEN_COMMAND: ${{ steps.oidc.outputs.token-command }}
+          SOURCE_COMMIT: ${{ steps.oidc.outputs.source-commit }}
         run: |
           hirsel registry publish \
-            --oidc-subject subject.json \
-            --oidc-token-command ./oidc-token.sh \
-            --source-commit "$GITHUB_SHA"
+            --oidc-subject "$OIDC_SUBJECT" \
+            --oidc-context "$OIDC_CONTEXT" \
+            --oidc-token-command "$OIDC_TOKEN_COMMAND" \
+            --source-commit "$SOURCE_COMMIT"

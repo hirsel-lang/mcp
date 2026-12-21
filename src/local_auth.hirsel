@@ -48,7 +48,7 @@ pub type SignError: key + send = InvalidId | Denied
 /// (least privilege: cannot sign) and never exposes raw key bytes.
 pub opaque type Key: send {
     id: String,
-    key: Secret,
+    key: Secret[Bytes],
 }
 
 /// Verified same-host peer identity from a Unix domain socket request.
@@ -132,7 +132,7 @@ fn is_lower_hex(b: u8) -> bool noalloc {
 }
 
 /// Registers an authorized same-host peer key, narrowing `secret_key` to `verify` only.
-pub fn key(id: String, secret_key: Secret) -> Result[Key, Error] {
+pub fn key(id: String, secret_key: Secret[Bytes]) -> Result[Key, Error] {
     if !valid_id(id) {
         return Error(InvalidId)
     }
@@ -354,7 +354,7 @@ pub fn canonical_input(
 /// Signs an outbound same-host HTTP request using a `Secret` whose policy permits `mac`.
 /// The returned `Authorization` field value contains only public metadata and a one-time MAC.
 pub fn sign_header(
-    signing_key: Secret,
+    signing_key: Secret[Bytes],
     id: String,
     clock: Clock,
     random: Random,

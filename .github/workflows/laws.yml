@@ -6,6 +6,7 @@ on:
     branches: [main]
   schedule:
     - cron: '40 2 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +17,17 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bc18c7becac5a04de9eb28b0ba5f44f36de7d43b
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@3d9dd860cdac4ad7d748825dd87149e8f73dd470
     with:
-      allow: '{".":"Dir,Net,Clock,Random,Stdout,Stderr,Stdin,Tasks,Secret"}'
+      paths: |
+        .
+        conformance/hirsel_harness
+        conformance/router_harness
+      tests: |
+        . --grant Fs --grant Clock --grant Random --grant Tasks --grant Net --grant Telemetry
+      required: |
+        hirsel.ai/mcp@1/laws/server_session_and_per_request
+        hirsel.ai/mcp@1/laws/serve_https_secret_bearer_round_trip
+        hirsel.ai/mcp@1/laws/serve_unix_same_host_authenticated_round_trip
+        hirsel.ai/mcp@1/laws/dynamic_catalog_reloads_only_on_change
+      floors: '{". --grant Fs --grant Clock --grant Random --grant Tasks --grant Net --grant Telemetry": 41}'

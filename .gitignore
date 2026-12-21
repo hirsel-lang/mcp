@@ -7,3 +7,7 @@
 conformance/node_modules/
 conformance/hirsel_harness/hirsel-mcp-harness
 conformance/hirsel_harness/hirsel-mcp-harness.hirsel-debug
+/tools.txt*
+/fixed-tools.txt*
+/weather.txt
+/mcp-local*.sock

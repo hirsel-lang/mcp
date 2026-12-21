@@ -1,7 +1,12 @@
 const CATALOG_FILE: String = "tools.txt"
 
-// The loader appends one byte here per load, so the file's size counts loads.
-const LOADS_FILE: String = "loads.txt"
+// The fixed law's own tool file. Laws share the package directory and may run at once.
+const FIXED_FILE: String = "fixed-tools.txt"
+
+// The loader appends one byte per load to the tool file's sibling, so its size counts loads.
+fn loads_file(path: String) -> String {
+    "\(path).loads"
+}
 
 const CATALOG_MEMORY: u64 = 1048576
 
@@ -15,7 +20,7 @@ fn answer(name: String, _arguments: NoArguments, _caller: server.Caller[()]) -> 
 
 // Lists `first`, and `second` once the tool file names it.
 fn counted_tools(directory: Dir, path: String) -> List[server.Tool[()]] waits {
-    let mut loads = result.unwrap(std.file.open(directory, LOADS_FILE, Append))
+    let mut loads = result.unwrap(std.file.open(directory, loads_file(path), Append))
     result.unwrap(std.file.write_all(mut loads, b"."))
     result.unwrap(std.file.close(take loads))
     let mut names = string.new()
@@ -57,8 +62,8 @@ fn write_catalog(directory: Dir, path: String, text: String) waits {
     result.unwrap(std.file.close(take file))
 }
 
-fn load_count(directory: Dir) -> u64 waits {
-    match std.dir.stat(directory, LOADS_FILE) {
+fn load_count(directory: Dir, path: String) -> u64 waits {
+    match std.dir.stat(directory, loads_file(path)) {
         Ok(stat) => stat.size,
         Error(_) => 0,
     }
@@ -218,6 +223,7 @@ fn dynamic_catalog_reloads_only_on_change(
     tasks: Tasks,
     directory: Dir,
 ) -> Result[(), ()] waits {
+    write_catalog(directory, loads_file(CATALOG_FILE), "")
     write_catalog(directory, CATALOG_FILE, "first")
     let (
         take peer,
@@ -236,7 +242,7 @@ fn dynamic_catalog_reloads_only_on_change(
     if !lists_tool(before, "first") || lists_tool(before, "second") {
         fail("catalog law: tools/list does not match the tool file")
     }
-    let unchanged = load_count(directory)
+    let unchanged = load_count(directory, CATALOG_FILE)
     if unchanged != 1 {
         let mut message = string.from("catalog law: an unchanged tool file was loaded times: ")
         string.push(mut message, "\(unchanged)")
@@ -284,7 +290,7 @@ fn dynamic_catalog_reloads_only_on_change(
     if !lists_tool(catalog_call(n, c, peer, session, "tools/list", "{}"), "second") {
         fail("catalog law: tools/list did not see the rewritten tool file")
     }
-    if load_count(directory) != 2 {
+    if load_count(directory, CATALOG_FILE) != 2 {
         fail("catalog law: one rewrite did not cost exactly one shared reload")
     }
     result.unwrap(channel.send(stop, std.clock.deadline_after_ms(host.mono_ns(c), 1000)))
@@ -307,27 +313,28 @@ fn fixed_catalog_builds_once(
     tasks: Tasks,
     directory: Dir,
 ) -> Result[(), ()] waits {
-    write_catalog(directory, CATALOG_FILE, "first")
+    write_catalog(directory, loads_file(FIXED_FILE), "")
+    write_catalog(directory, FIXED_FILE, "first")
     let fixed = result
         .unwrap(server.fixed(
         CATALOG_MEMORY,
         CATALOG_MEMORY,
         fn() -> List[server.Tool[()]] waits {
-            counted_tools(directory, CATALOG_FILE)
+            counted_tools(directory, FIXED_FILE)
         },
     ))
     let (take peer, take session, stop, running, owner) = start_catalog(n, c, tasks, take fixed)
     let before = catalog_call(n, c, peer, session, "tools/list", "{}")
     assert(lists_tool(before, "first") && !lists_tool(before, "second"))
-    assert(load_count(directory) == 1)
-    write_catalog(directory, CATALOG_FILE, "first second")
+    assert(load_count(directory, FIXED_FILE) == 1)
+    write_catalog(directory, FIXED_FILE, "first second")
     for _ in 0u64 .. 8 {
         let body = catalog_call(n, c, peer, session, "tools/call", "{\"name\":\"first\"}")
         assert(std.string.find(body, 0, "answered first") != None)
         let listing = catalog_call(n, c, peer, session, "tools/list", "{}")
         assert(lists_tool(listing, "first") && !lists_tool(listing, "second"))
     }
-    assert(load_count(directory) == 1)
+    assert(load_count(directory, FIXED_FILE) == 1)
     result.unwrap(channel.send(stop, std.clock.deadline_after_ms(host.mono_ns(c), 1000)))
     result.unwrap(task.join(take running))
     result.unwrap(task.join(take owner))
@@ -354,7 +361,7 @@ fn catalog_reloads_after_same_size_and_mtime_rename(
     ) = start_catalog(n, c, tasks, watched_catalog(directory))
     let before = catalog_call(n, c, peer, session, "tools/list", "{}")
     assert(lists_tool(before, "first") && !lists_tool(before, "second"))
-    assert(load_count(directory) == 1)
+    assert(load_count(directory, CATALOG_FILE) == 1)
     let old = result.unwrap(std.dir.stat(directory, CATALOG_FILE))
     result.unwrap(host.rename(directory, "replacement.txt", CATALOG_FILE))
     let replaced = result.unwrap(std.dir.stat(directory, CATALOG_FILE))
@@ -364,7 +371,7 @@ fn catalog_reloads_after_same_size_and_mtime_rename(
     if !lists_tool(after, "first") || !lists_tool(after, "second") {
         fail("catalog law: rename over the tool file served the old listing")
     }
-    assert(load_count(directory) == 2)
+    assert(load_count(directory, CATALOG_FILE) == 2)
     result.unwrap(channel.send(stop, std.clock.deadline_after_ms(host.mono_ns(c), 1000)))
     result.unwrap(task.join(take running))
     result.unwrap(task.join(take owner))
