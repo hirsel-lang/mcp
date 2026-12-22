@@ -1284,59 +1284,48 @@ pub fn clone_resource_contents(rc: ResourceContents) -> ResourceContents {
     }
 }
 
-type ResourceContentFields: codec {
-    uri: String,
-    mime_type: Option[String],
-    text: Option[String],
-    blob: Option[String],
-}
-
 pub fn resource_contents_to_json(rc: ResourceContents) -> json_value.JsonValue {
-    let fields = match rc {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    match rc {
         TextResource(uri: u, mime_type: mt, text: t) => {
-            ResourceContentFields(
-                uri: string.from(u),
-                mime_type: clone(mt),
-                text: Some(string.from(t)),
-                blob: None,
-            )
+            json_value.obj_set_str(mut obj, "uri", u)
+            set_optional_str(mut obj, "mimeType", mt)
+            json_value.obj_set_str(mut obj, "text", t)
         },
         BlobResource(uri: u, mime_type: mt, blob: b) => {
-            ResourceContentFields(
-                uri: string.from(u),
-                mime_type: clone(mt),
-                text: None,
-                blob: Some(string.from(b)),
-            )
+            json_value.obj_set_str(mut obj, "uri", u)
+            set_optional_str(mut obj, "mimeType", mt)
+            json_value.obj_set_str(mut obj, "blob", b)
         },
     }
-    wire_value(fields)
+    Object(take obj)
+}
+
+fn set_optional_str(
+    mut obj: Map[String, json_value.JsonValue],
+    key: String,
+    value: Option[String],
+) {
+    if let Some(s) = value {
+        json_value.obj_set_str(mut obj, key, s)
+    }
 }
 
 pub fn resource_contents_from_json(
     v: json_value.JsonValue,
 ) -> Result[ResourceContents, WireDecodeError] {
-    let fields: ResourceContentFields = read_wire_record(
-        v,
-        [
-            ("uri", Required),
-            ("mimeType", OptionalString),
-            ("text", OptionalString),
-            ("blob", OptionalString),
-        ],
-        "Invalid ResourceContents",
-    )?
-    let ResourceContentFields(
-        uri: take uri,
-        mime_type: take mime_type,
-        text: take text,
-        blob: take blob,
-    ) = take fields
-    if let Some(take t) = take text {
-        return Ok(TextResource(uri: take uri, mime_type: take mime_type, text: take t))
+    let Some(obj) = json_value.as_object(v) else {
+        return Error(InvalidSchema(string.from("Invalid ResourceContents")))
     }
-    if let Some(take b) = take blob {
-        return Ok(BlobResource(uri: take uri, mime_type: take mime_type, blob: take b))
+    let Some(uri) = json_value.obj_get_str(obj, "uri") else {
+        return Error(InvalidSchema(string.from("Invalid ResourceContents")))
+    }
+    let mime_type = json_value.obj_get_str(obj, "mimeType")
+    if let Some(text) = json_value.obj_get_str(obj, "text") {
+        return Ok(TextResource(uri: take uri, mime_type: take mime_type, text: take text))
+    }
+    if let Some(blob) = json_value.obj_get_str(obj, "blob") {
+        return Ok(BlobResource(uri: take uri, mime_type: take mime_type, blob: take blob))
     }
     Error(InvalidSchema(string.from("ResourceContents must have text or blob")))
 }
@@ -1419,30 +1408,22 @@ pub fn clone_content_block(b: ContentBlock) -> ContentBlock {
     }
 }
 
-type ContentFields: codec {
-    @wire("type") kind: String,
-    text: Option[String],
-    data: Option[String],
-    uri: Option[String],
-    name: Option[String],
-    title: Option[String],
-    description: Option[String],
-    mime_type: Option[String],
-    size: Option[u64],
-}
-
 pub fn content_block_to_json(b: ContentBlock) -> json_value.JsonValue {
-    let fields = match b {
+    let mut obj: Map[String, json_value.JsonValue] = map.new()
+    match b {
         TextContent(text: t, ..) => {
-            let mut fields = content_fields("text")
-            fields.text = Some(string.from(t))
-            take fields
+            json_value.obj_set_str(mut obj, "type", "text")
+            json_value.obj_set_str(mut obj, "text", t)
         },
         ImageContent(data: d, mime_type: mt, ..) => {
-            media_fields("image", d, mt)
+            json_value.obj_set_str(mut obj, "type", "image")
+            json_value.obj_set_str(mut obj, "data", d)
+            json_value.obj_set_str(mut obj, "mimeType", mt)
         },
         AudioContent(data: d, mime_type: mt, ..) => {
-            media_fields("audio", d, mt)
+            json_value.obj_set_str(mut obj, "type", "audio")
+            json_value.obj_set_str(mut obj, "data", d)
+            json_value.obj_set_str(mut obj, "mimeType", mt)
         },
         ResourceLinkContent(
             uri: u,
@@ -1453,25 +1434,20 @@ pub fn content_block_to_json(b: ContentBlock) -> json_value.JsonValue {
             size: sz,
             ..,
         ) => {
-            ContentFields(
-                kind: string.from("resource_link"),
-                text: None,
-                data: None,
-                uri: Some(string.from(u)),
-                name: Some(string.from(nm)),
-                title: clone(ti),
-                description: clone(desc),
-                mime_type: clone(mt),
-                size: sz,
-            )
+            json_value.obj_set_str(mut obj, "type", "resource_link")
+            json_value.obj_set_str(mut obj, "uri", u)
+            json_value.obj_set_str(mut obj, "name", nm)
+            set_optional_str(mut obj, "title", ti)
+            set_optional_str(mut obj, "description", desc)
+            set_optional_str(mut obj, "mimeType", mt)
+            if let Some(n) = sz {
+                json_value.obj_set_u64(mut obj, "size", n)
+            }
         },
-        EmbeddedResourceContent(..) => {
-            content_fields("resource")
+        EmbeddedResourceContent(contents: r, ..) => {
+            json_value.obj_set_str(mut obj, "type", "resource")
+            json_value.obj_set(mut obj, "resource", resource_contents_to_json(r))
         },
-    }
-    let mut obj = wire_object(fields)
-    if let EmbeddedResourceContent(contents: r, ..) = b {
-        json_value.obj_set(mut obj, "resource", resource_contents_to_json(r))
     }
     match b {
         TextContent(annotations: ann, ..)
@@ -1485,27 +1461,6 @@ pub fn content_block_to_json(b: ContentBlock) -> json_value.JsonValue {
         },
     }
     Object(take obj)
-}
-
-fn media_fields(kind: String, data: String, mime: String) -> ContentFields {
-    let mut fields = content_fields(kind)
-    fields.data = Some(string.from(data))
-    fields.mime_type = Some(string.from(mime))
-    take fields
-}
-
-fn content_fields(kind: String) -> ContentFields {
-    ContentFields(
-        kind: string.from(kind),
-        text: None,
-        data: None,
-        uri: None,
-        name: None,
-        title: None,
-        description: None,
-        mime_type: None,
-        size: None,
-    )
 }
 
 pub fn content_block_from_json(v: json_value.JsonValue) -> Result[ContentBlock, WireDecodeError] {
