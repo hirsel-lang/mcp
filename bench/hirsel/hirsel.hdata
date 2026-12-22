@@ -11,10 +11,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/json_value",
                 major: 1,
-                root: "sha256:78109f886e9f0715e79b22f5e4c4ab377275f5b9158307ff05472e00ea7287db",
+                root: "sha256:958770cefcb7972295dabf4b09f2224e8b177831d1415b706eaa85f2d54ee9e7",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/formats",
-                    rev: "2afdde9d97041a005012b7c9d0b918fcbe8a1d27",
+                    rev: "a7a42c8e933ade8e079636d43cd13e4d5104bdd5",
                     dir: Some("packages/json_value"),
                 ),
                 authority: [],
@@ -25,10 +25,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/mcp",
                 major: 2,
-                root: "sha256:4ea1e682b220bc95fef18a47bd30c4462e1ae7bcad0d88304fd0446e33ebdf82",
+                root: "sha256:bf8b6b5bc85a347df0bfefc866eccdaa1db0d29dcde6a7326350baaae2393a29",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/mcp",
-                    rev: "41609dd0ffcecd733eba372a6fe8948fbeabb0fa",
+                    rev: "8452558fde8bbbf69d7aa34efc62afdfd7452dbc",
                 ),
                 authority: [Dir, Net, Clock, Random, Stdout, Stderr, Stdin, Tasks, Secret],
             ),
