@@ -23,16 +23,16 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/h2@4", LockRow(
             kind: Published(
-                version: "4.2.6",
-                root: "sha256:f8eee2665a6c4f9d2d5e24f7273a7520bcd4487309be60214048b47b277961a2",
+                version: "4.3.1",
+                root: "sha256:ab9a2f3e3d19c5a3ebb5a9bbecca9cb52c33047e445de25bc8cd3f551d4269f5",
                 source: Via("runner@1"),
             ),
             edges: ["hirsel.ai/http_wire@1", "std@1"],
         )),
         ("hirsel.ai/h3@1", LockRow(
             kind: Published(
-                version: "1.0.13",
-                root: "sha256:4fd2d70562321a207e3bf42eaea3ed1a308db46fcac8d92bcb3c9df7d7570834",
+                version: "1.0.14",
+                root: "sha256:363a6958cef2b0f57fd9e9378e50920e86fadaf21e79794aa333a19f98f17e75",
                 source: Via("runner@1"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/http_wire@1", "hirsel.ai/quic@1", "std@1"],
@@ -78,8 +78,8 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/quic@1", LockRow(
             kind: Published(
-                version: "1.9.0",
-                root: "sha256:535ab6a9322c3d706c66ea8c20e980f2878f7d79f87bba8dcc1bee9025a3f49e",
+                version: "1.9.1",
+                root: "sha256:5f4cf96acc7a1d1b42f101098b32b0ba12af42a2cb12fb8429328eb69267a1cf",
                 source: Via("hirsel.ai/h3@1"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/multipath@1", "hirsel.ai/path_keys@1", "std@1"],
