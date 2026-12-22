@@ -1,0 +1,59 @@
+//! The Hirsel server of the stdio benchmark: fifty tools that return the message they are given.
+
+fn echo(
+    args: Map[String, json_value.JsonValue],
+    mut _ctx: mcp.server.RequestContext,
+) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
+    let Some(value) = map.get(args, "message") else {
+        return Error(mcp.errors.protocol_error(InvalidParams, "missing message"))
+    }
+    let Some(message) = json_value.as_str(value) else {
+        return Error(mcp.errors.protocol_error(InvalidParams, "message must be a string"))
+    }
+    Ok(mcp.types.call_tool_text(message))
+}
+
+fn schema() -> Map[String, json_value.JsonValue] {
+    let parsed = result
+        .unwrap(json_value.parse(
+        "{\"type\":\"object\",\"properties\":{\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}",
+    ))
+    clone(option.unwrap(json_value.as_object(parsed)))
+}
+
+pub fn main(input: Stdin, output: Stdout) -> Result[(), String] waits {
+    let mut srv = mcp
+        .server
+        .new(mcp.types.Implementation(
+        name: "bench",
+        version: "1",
+        title: None,
+        description: None,
+        website_url: None,
+        icons: None,
+    ))
+    for i in 0u64 .. 50 {
+        let mut name = string.from("echo_")
+        string.push_uint(mut name, i, 10, 2, '0')
+        result
+            .unwrap(mcp.server.register_tool(
+            mut srv,
+            mcp.types.Tool(
+                name: take name,
+                title: None,
+                description: Some("Returns the message it is given"),
+                input_schema: schema(),
+                output_schema: None,
+                annotations: None,
+                icons: None,
+                execution: None,
+                meta: None,
+            ),
+            echo,
+        ))
+    }
+    match mcp.server.serve_stdio(mut srv, input, output) {
+        Ok(()) => Ok(()),
+        Error(e) => Error(string.from(e.message)),
+    }
+}

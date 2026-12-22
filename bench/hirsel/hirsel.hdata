@@ -1,0 +1,38 @@
+pkg_v1.Package(
+    name: "local/bench",
+    version: "1.0.0",
+    min_hirsel: "0.5.2",
+    charge: ChargeV1,
+    sources: [("main.hirsel", "main")],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        (
+            "json_value",
+            Published(
+                package: "hirsel.ai/json_value",
+                major: 1,
+                root: "sha256:78109f886e9f0715e79b22f5e4c4ab377275f5b9158307ff05472e00ea7287db",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/formats",
+                    rev: "2afdde9d97041a005012b7c9d0b918fcbe8a1d27",
+                    dir: Some("packages/json_value"),
+                ),
+                authority: [],
+            ),
+        ),
+        (
+            "mcp",
+            Published(
+                package: "hirsel.ai/mcp",
+                major: 2,
+                root: "sha256:4ea1e682b220bc95fef18a47bd30c4462e1ae7bcad0d88304fd0446e33ebdf82",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/mcp",
+                    rev: "41609dd0ffcecd733eba372a6fe8948fbeabb0fa",
+                ),
+                authority: [Dir, Net, Clock, Random, Stdout, Stderr, Stdin, Tasks, Secret],
+            ),
+        ),
+    ],
+    program: Some(Program(module: Some("main"), grants: Some([Stdin, Stdout]))),
+)

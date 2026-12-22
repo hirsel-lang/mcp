@@ -1,0 +1,335 @@
+{
+  "schema": "hirsel.perf.workload/1",
+  "id": "mcp",
+  "title": "Serving MCP over stdio against the official Go SDK 1.9.1",
+  "requires": [
+    {
+      "name": "Docker",
+      "argv": [
+        "docker",
+        "--version"
+      ],
+      "expect": "Docker"
+    },
+    {
+      "name": "Bubblewrap",
+      "argv": [
+        "bwrap",
+        "--version"
+      ],
+      "expect": "bubblewrap"
+    },
+    {
+      "name": "taskset",
+      "argv": [
+        "taskset",
+        "--version"
+      ],
+      "expect": "taskset"
+    }
+  ],
+  "setup": [
+    [
+      "mkdir",
+      "{setup}/source"
+    ],
+    [
+      "cp",
+      "-r",
+      "{workload}/hirsel",
+      "{workload}/go",
+      "{setup}/source/"
+    ],
+    [
+      "bash",
+      "-c",
+      "cd \"$1\" && exec \"$2\" fetch . --locked",
+      "fetch",
+      "{setup}/source/hirsel",
+      "{toolchain}/hirsel"
+    ],
+    [
+      "bash",
+      "-c",
+      "cd \"$1\" && exec \"$2\" build . --frozen --release -o \"$3\"",
+      "build",
+      "{setup}/source/hirsel",
+      "{toolchain}/hirsel",
+      "{setup}/bench-hirsel"
+    ],
+    [
+      "bash",
+      "-c",
+      "exec docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp -e CGO_ENABLED=0 -v \"$1:/src\" -w /src golang@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 go build -trimpath -o bench .",
+      "go",
+      "{setup}/source/go"
+    ],
+    [
+      "mv",
+      "{setup}/source/go/bench",
+      "{setup}/bench-go"
+    ]
+  ],
+  "rows": [
+    {
+      "id": "mcp-small",
+      "samples": 7,
+      "warmup": 1,
+      "timeout_s": 120,
+      "engines": [
+        {
+          "engine": "hirsel",
+          "argv": [
+            "bash",
+            "-c",
+            "exec bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --ro-bind \"$1\" /bench taskset -c 4 /bench/bench-go \"$2\" \"$3\" \"$4\" /usr/bin/taskset -c 2 /bench/bench-hirsel",
+            "run",
+            "{setup}",
+            "small",
+            "5000",
+            "1"
+          ]
+        },
+        {
+          "engine": "go-sdk",
+          "argv": [
+            "bash",
+            "-c",
+            "exec bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --ro-bind \"$1\" /bench taskset -c 4 /bench/bench-go \"$2\" \"$3\" \"$4\" /usr/bin/taskset -c 2 /bench/bench-go serve",
+            "run",
+            "{setup}",
+            "small",
+            "5000",
+            "1"
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "name": "case_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/ns"
+        },
+        {
+          "name": "server_cpu_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/server_cpu_ns"
+        },
+        {
+          "name": "server_peak_rss",
+          "unit": "bytes",
+          "better": "lower",
+          "from": "output",
+          "path": "/server_rss"
+        }
+      ],
+      "checks": {
+        "expect": {
+          "/case": "small",
+          "/count": 5000,
+          "/window": 1,
+          "/good": 5000
+        }
+      }
+    },
+    {
+      "id": "mcp-pipelined",
+      "samples": 7,
+      "warmup": 1,
+      "timeout_s": 120,
+      "engines": [
+        {
+          "engine": "hirsel",
+          "argv": [
+            "bash",
+            "-c",
+            "exec bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --ro-bind \"$1\" /bench taskset -c 4 /bench/bench-go \"$2\" \"$3\" \"$4\" /usr/bin/taskset -c 2 /bench/bench-hirsel",
+            "run",
+            "{setup}",
+            "small",
+            "10000",
+            "32"
+          ]
+        },
+        {
+          "engine": "go-sdk",
+          "argv": [
+            "bash",
+            "-c",
+            "exec bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --ro-bind \"$1\" /bench taskset -c 4 /bench/bench-go \"$2\" \"$3\" \"$4\" /usr/bin/taskset -c 2 /bench/bench-go serve",
+            "run",
+            "{setup}",
+            "small",
+            "10000",
+            "32"
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "name": "case_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/ns"
+        },
+        {
+          "name": "server_cpu_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/server_cpu_ns"
+        },
+        {
+          "name": "server_peak_rss",
+          "unit": "bytes",
+          "better": "lower",
+          "from": "output",
+          "path": "/server_rss"
+        }
+      ],
+      "checks": {
+        "expect": {
+          "/case": "small",
+          "/count": 10000,
+          "/window": 32,
+          "/good": 10000
+        }
+      }
+    },
+    {
+      "id": "mcp-large",
+      "samples": 7,
+      "warmup": 1,
+      "timeout_s": 120,
+      "engines": [
+        {
+          "engine": "hirsel",
+          "argv": [
+            "bash",
+            "-c",
+            "exec bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --ro-bind \"$1\" /bench taskset -c 4 /bench/bench-go \"$2\" \"$3\" \"$4\" /usr/bin/taskset -c 2 /bench/bench-hirsel",
+            "run",
+            "{setup}",
+            "large",
+            "200",
+            "1"
+          ]
+        },
+        {
+          "engine": "go-sdk",
+          "argv": [
+            "bash",
+            "-c",
+            "exec bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --ro-bind \"$1\" /bench taskset -c 4 /bench/bench-go \"$2\" \"$3\" \"$4\" /usr/bin/taskset -c 2 /bench/bench-go serve",
+            "run",
+            "{setup}",
+            "large",
+            "200",
+            "1"
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "name": "case_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/ns"
+        },
+        {
+          "name": "server_cpu_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/server_cpu_ns"
+        },
+        {
+          "name": "server_peak_rss",
+          "unit": "bytes",
+          "better": "lower",
+          "from": "output",
+          "path": "/server_rss"
+        }
+      ],
+      "checks": {
+        "expect": {
+          "/case": "large",
+          "/count": 200,
+          "/window": 1,
+          "/good": 200
+        }
+      }
+    },
+    {
+      "id": "mcp-list",
+      "samples": 7,
+      "warmup": 1,
+      "timeout_s": 120,
+      "engines": [
+        {
+          "engine": "hirsel",
+          "argv": [
+            "bash",
+            "-c",
+            "exec bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --ro-bind \"$1\" /bench taskset -c 4 /bench/bench-go \"$2\" \"$3\" \"$4\" /usr/bin/taskset -c 2 /bench/bench-hirsel",
+            "run",
+            "{setup}",
+            "list",
+            "300",
+            "1"
+          ]
+        },
+        {
+          "engine": "go-sdk",
+          "argv": [
+            "bash",
+            "-c",
+            "exec bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev --ro-bind \"$1\" /bench taskset -c 4 /bench/bench-go \"$2\" \"$3\" \"$4\" /usr/bin/taskset -c 2 /bench/bench-go serve",
+            "run",
+            "{setup}",
+            "list",
+            "300",
+            "1"
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "name": "case_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/ns"
+        },
+        {
+          "name": "server_cpu_ns",
+          "unit": "ns",
+          "better": "lower",
+          "from": "output",
+          "path": "/server_cpu_ns"
+        },
+        {
+          "name": "server_peak_rss",
+          "unit": "bytes",
+          "better": "lower",
+          "from": "output",
+          "path": "/server_rss"
+        }
+      ],
+      "checks": {
+        "expect": {
+          "/case": "list",
+          "/count": 300,
+          "/window": 1,
+          "/good": 300
+        }
+      }
+    }
+  ]
+}
