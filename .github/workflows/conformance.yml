@@ -24,9 +24,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@cb2721d8d03a49262cef300103c831ff777bc34f
       - id: store
-        uses: hirsel-lang/.github/.github/actions/hirsel-package-store@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
+        uses: hirsel-lang/.github/.github/actions/hirsel-package-store@cb2721d8d03a49262cef300103c831ff777bc34f
       - name: Build the Hirsel conformance harnesses
         env:
           PACKAGE_STORE: ${{ steps.store.outputs.path }}
