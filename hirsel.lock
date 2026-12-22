@@ -53,9 +53,9 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
-        ("hirsel.ai/mcp@1", LockRow(
+        ("hirsel.ai/mcp@2", LockRow(
             kind: Member(
-                version: "1.4.4",
+                version: "2.0.0",
                 dir: ".",
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/json_value@1", "jwtbind@1", "runner@1", "std@1", "store@1"],
@@ -101,14 +101,14 @@ pkg_v1.Lock(
                 version: "0.1.0",
                 dir: "conformance/hirsel_harness",
             ),
-            edges: ["hirsel.ai/json_value@1", "hirsel.ai/mcp@1", "std@1"],
+            edges: ["hirsel.ai/json_value@1", "hirsel.ai/mcp@2", "std@1"],
         )),
         ("local/router_conformance@1", LockRow(
             kind: Member(
                 version: "1.0.0",
                 dir: "conformance/router_harness",
             ),
-            edges: ["hirsel.ai/mcp@1", "std@1"],
+            edges: ["hirsel.ai/mcp@2", "std@1"],
         )),
         ("runner@1", LockRow(
             kind: Toolchain,

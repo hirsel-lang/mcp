@@ -10,7 +10,7 @@ pkg_v1.Package(
             "mcp",
             Path(
                 package: "hirsel.ai/mcp",
-                major: 1,
+                major: 2,
                 path: "../..",
                 authority: [Net, Clock, Random, Tasks, Stdout, Stdin, Stderr, Dir, Secret],
             ),
