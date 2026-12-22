@@ -1507,8 +1507,8 @@ pub fn http_client_set_elicitation_handler(
     take handler: client.ElicitationHandler,
 ) {
     cl.elicitation = Some((tasks, take handler))
-    if cl.capabilities.elicitation == None {
-        cl.capabilities.elicitation = Some(types.ElicitationCapability(form: true, url: true))
+    if option.is_none(cl.capabilities.elicitation) {
+        cl.capabilities.elicitation = Some(types.full_elicitation())
     }
 }
 
@@ -2200,6 +2200,7 @@ pub fn http_client_request_raw(
                 .cancelled_params_to_json(types.CancelledNotificationParams(
                 request_id: Some(types.clone_request_id(id)),
                 reason: Some(string.from(issue.message)),
+                meta: None,
             ))
             let _ = http_client_send_notification(
                 mut cl,
@@ -2296,8 +2297,9 @@ pub fn http_client_connect(
     let params = types
         .initialize_params_to_json(types.InitializeRequestParams(
         protocol_version: take req_ver,
-        capabilities: types.clone_client_capabilities(cl.capabilities),
-        client_info: types.clone_implementation(cl.client_info),
+        capabilities: clone(cl.capabilities),
+        client_info: clone(cl.client_info),
+        meta: None,
     ))
     let raw = http_client_request_raw(mut cl, "initialize", Some(take params))?
     let init_res = match types.initialize_result_from_json(raw) {
@@ -2313,8 +2315,8 @@ pub fn http_client_connect(
         return Error(Sdk(errors.sdk_error(EraNegotiationFailed, msg)))
     }
     cl.protocol_version = Some(string.from(init_res.protocol_version))
-    cl.server_info = Some(types.clone_implementation(init_res.server_info))
-    cl.server_capabilities = Some(types.clone_server_capabilities(init_res.capabilities))
+    cl.server_info = Some(clone(init_res.server_info))
+    cl.server_capabilities = Some(clone(init_res.capabilities))
     cl.server_instructions = match init_res.instructions {
         Some(s) => Some(string.from(s)),
         None => None,
@@ -2357,6 +2359,9 @@ pub fn http_client_call_tool(
         .call_tool_params_to_json(types.CallToolParams(
         name: string.from(name),
         arguments: take arguments,
+        input_responses: None,
+        request_state: None,
+        meta: None,
     ))
     let raw = http_client_request_raw(mut cl, "tools/call", Some(take params))?
     match types.call_tool_result_from_json(raw) {

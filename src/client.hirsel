@@ -104,8 +104,8 @@ pub fn set_sampling_handler(mut cl: Client, take handler: SamplingHandler) {
 
 pub fn set_elicitation_handler(mut cl: Client, take handler: ElicitationHandler) {
     cl.elicitation_handler = Some(take handler)
-    if cl.capabilities.elicitation == None {
-        cl.capabilities.elicitation = Some(types.ElicitationCapability(form: true, url: true))
+    if option.is_none(cl.capabilities.elicitation) {
+        cl.capabilities.elicitation = Some(types.full_elicitation())
     }
 }
 
@@ -247,9 +247,10 @@ fn handle_inbound_server_request(cl: Client, req: types.JsonRpcRequest) -> types
     if req.method == "roots/list" {
         let mut out: List[types.Root] = list.with_capacity(list.len(cl.roots))
         for rt in cl.roots {
-            list.push(mut out, types.clone_root(rt))
+            list.push(mut out, clone(rt))
         }
-        let res = types.list_roots_result_to_json(types.ListRootsResult(roots: take out))
+        let res = types
+            .list_roots_result_to_json(types.ListRootsResult(roots: take out, meta: None))
         return ResultResponse(types.JsonRpcResultResponse(id: take req_id, result: take res))
     }
     if req.method == "sampling/createMessage" {
@@ -257,6 +258,16 @@ fn handle_inbound_server_request(cl: Client, req: types.JsonRpcRequest) -> types
             if let Some(p) = view req.params {
                 match types.create_message_params_from_json(p) {
                     Ok(take sp) => {
+                        let uses_tools = option.is_some(sp.tools) || option.is_some(sp.tool_choice)
+                        if uses_tools && !types.supports_sampling_tools(cl.capabilities) {
+                            return types.make_error_response(
+                                Some(take req_id),
+                                errors.protocol_error(
+                                    InvalidParams,
+                                    "Client does not support tools in sampling",
+                                ),
+                            )
+                        }
                         match (handler)(sp) {
                             Ok(take sr) => {
                                 return ResultResponse(types.JsonRpcResultResponse(
@@ -317,7 +328,7 @@ pub fn elicitation_reply(
     match (handler)(ep) {
         Ok(take er) => {
             let mut answered = take er
-            if let FormElicit(message: _, requested_schema: schema) = ep {
+            if let FormElicit(requested_schema: schema, ..) = ep {
                 apply_elicitation_defaults(schema, mut answered)
             }
             ResultResponse(types.JsonRpcResultResponse(
@@ -486,13 +497,13 @@ fn check_server_capability(cl: Client, method: String) -> Result[(), errors.McpE
             "Server does not support prompts",
         )))
     }
-    if method == "logging/setLevel" && !caps.logging {
+    if method == "logging/setLevel" && option.is_none(caps.logging) {
         return Error(Sdk(errors.sdk_error(
             CapabilityNotSupported,
             "Server does not support logging",
         )))
     }
-    if method == "completion/complete" && !caps.completions {
+    if method == "completion/complete" && option.is_none(caps.completions) {
         return Error(Sdk(errors.sdk_error(
             CapabilityNotSupported,
             "Server does not support completions",
@@ -562,8 +573,9 @@ fn negotiate(mut cl: Client) -> Result[types.InitializeResult, errors.McpError] 
     let params = types
         .initialize_params_to_json(types.InitializeRequestParams(
         protocol_version: take requested_version,
-        capabilities: types.clone_client_capabilities(cl.capabilities),
-        client_info: types.clone_implementation(cl.client_info),
+        capabilities: clone(cl.capabilities),
+        client_info: clone(cl.client_info),
+        meta: None,
     ))
     let raw_res = request_raw(mut cl, "initialize", Some(take params))?
     let init_res = match types.initialize_result_from_json(raw_res) {
@@ -578,8 +590,8 @@ fn negotiate(mut cl: Client) -> Result[types.InitializeResult, errors.McpError] 
         return Error(Sdk(errors.sdk_error(EraNegotiationFailed, msg)))
     }
     cl.protocol_version = Some(string.from(init_res.protocol_version))
-    cl.server_info = Some(types.clone_implementation(init_res.server_info))
-    cl.server_capabilities = Some(types.clone_server_capabilities(init_res.capabilities))
+    cl.server_info = Some(clone(init_res.server_info))
+    cl.server_capabilities = Some(clone(init_res.capabilities))
     cl.server_instructions = match init_res.instructions {
         Some(s) => Some(string.from(s)),
         None => None,
@@ -643,9 +655,9 @@ pub fn list_all_tools(mut cl: Client) -> Result[List[types.Tool], errors.McpErro
             )))
         }
         let page = list_tools(mut cl, cursor)?
-        let types.ListToolsResult(tools: take page_tools, next_cursor: take next_c) = take page
+        let types.ListToolsResult(tools: take page_tools, next_cursor: take next_c, ..) = take page
         for t in page_tools {
-            list.push(mut all, types.clone_tool(t))
+            list.push(mut all, clone(t))
         }
         match take next_c {
             Some(take next) => {
@@ -676,6 +688,9 @@ pub fn call_tool_until(
         .call_tool_params_to_json(types.CallToolParams(
         name: string.from(name),
         arguments: take arguments,
+        input_responses: None,
+        request_state: None,
+        meta: None,
     ))
     let raw = request_until(mut cl, "tools/call", Some(take params), until)?
     match types.call_tool_result_from_json(raw) {
@@ -720,9 +735,10 @@ pub fn list_all_resources(mut cl: Client) -> Result[List[types.Resource], errors
         let types.ListResourcesResult(
             resources: take page_res,
             next_cursor: take next_c,
+            ..,
         ) = take page
         for r in page_res {
-            list.push(mut all, types.clone_resource(r))
+            list.push(mut all, clone(r))
         }
         match take next_c {
             Some(take next) => {
@@ -821,9 +837,10 @@ pub fn list_all_prompts(mut cl: Client) -> Result[List[types.Prompt], errors.Mcp
         let types.ListPromptsResult(
             prompts: take page_prompts,
             next_cursor: take next_c,
+            ..,
         ) = take page
         for p in page_prompts {
-            list.push(mut all, types.clone_prompt(p))
+            list.push(mut all, clone(p))
         }
         match take next_c {
             Some(take next) => {
@@ -900,6 +917,7 @@ pub fn send_cancelled(
         .cancelled_params_to_json(types.CancelledNotificationParams(
         request_id: Some(types.clone_request_id(request_id)),
         reason: take r,
+        meta: None,
     ))
     notify_raw(mut cl, "notifications/cancelled", Some(take p))
 }

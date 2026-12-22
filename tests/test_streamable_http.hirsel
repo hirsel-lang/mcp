@@ -44,6 +44,7 @@ fn make_http_test_server() -> server.McpServer {
             size: None,
             annotations: None,
             icons: None,
+            meta: None,
         ),
         fn(uri: String) -> Result[types.ReadResourceResult, errors.ProtocolError] {
             let mut cs: List[types.ResourceContents] = list.new()
@@ -53,9 +54,10 @@ fn make_http_test_server() -> server.McpServer {
                     uri: string.from(uri),
                     mime_type: Some(string.from("text/plain")),
                     text: string.from("0.1.0"),
+                    meta: None,
                 ),
             )
-            Ok(types.ReadResourceResult(contents: take cs))
+            Ok(types.read_resource_result(take cs))
         },
     ))
     take srv
@@ -408,7 +410,7 @@ fn test_live_streamable_http_sse_and_json_modes(
         Error(_) => return Error(string.from("HTTP SSE call_tool failed")),
     }
     match call_res.content[0] {
-        TextContent(text: t, annotations: _) => {
+        TextContent(text: t, ..) => {
             if t != "42" {
                 return Error(string.from("expected 42 from add tool"))
             }
@@ -455,7 +457,7 @@ fn test_live_streamable_http_sse_and_json_modes(
         Error(_) => return Error(string.from("HTTP JSON read_resource failed")),
     }
     match rr.contents[0] {
-        TextResource(uri: _, mime_type: _, text: t) => {
+        TextResource(text: t, ..) => {
             if t != "0.1.0" {
                 return Error(string.from("wrong resource text over HTTP JSON"))
             }

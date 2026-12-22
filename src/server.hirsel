@@ -163,7 +163,7 @@ pub fn enable_modern_protocol(mut srv: McpServer) {
 }
 
 pub fn enable_logging(mut srv: McpServer) {
-    srv.capabilities.logging = true
+    srv.capabilities.logging = Some(map.new())
 }
 
 pub fn set_request_handler(mut srv: McpServer, method: String, take handler: CustomRequestHandler) {
@@ -424,7 +424,7 @@ pub fn register_prompt_completer(
     prompt_name: String,
     take handler: CompletionHandler,
 ) {
-    srv.capabilities.completions = true
+    srv.capabilities.completions = Some(map.new())
     map.insert(mut srv.prompt_completers, string.from(prompt_name), take handler)
 }
 
@@ -433,7 +433,7 @@ pub fn register_resource_completer(
     uri_template_str: String,
     take handler: CompletionHandler,
 ) {
-    srv.capabilities.completions = true
+    srv.capabilities.completions = Some(map.new())
     map.insert(mut srv.resource_completers, string.from(uri_template_str), take handler)
 }
 
@@ -570,17 +570,18 @@ fn handle_initialize(
         init_params.protocol_version,
     )
     srv.negotiated_protocol_version = Some(string.from(negotiated))
-    srv.client_info = Some(types.clone_implementation(init_params.client_info))
-    srv.client_capabilities = Some(types.clone_client_capabilities(init_params.capabilities))
+    srv.client_info = Some(clone(init_params.client_info))
+    srv.client_capabilities = Some(clone(init_params.capabilities))
     let inst = match srv.instructions {
         Some(s) => Some(string.from(s)),
         None => None,
     }
     let res = types.InitializeResult(
         protocol_version: take negotiated,
-        capabilities: types.clone_server_capabilities(srv.capabilities),
-        server_info: types.clone_implementation(srv.server_info),
+        capabilities: clone(srv.capabilities),
+        server_info: clone(srv.server_info),
         instructions: take inst,
+        meta: None,
     )
     Ok(types.initialize_result_to_json(res))
 }
@@ -596,11 +597,18 @@ fn handle_discover(
         Some(s) => Some(string.from(s)),
         None => None,
     }
+    let mut meta: types.JsonObject = map.new()
+    json_value.obj_set(
+        mut meta,
+        constants.SERVER_INFO_META_KEY,
+        types.implementation_to_json(srv.server_info),
+    )
     let res = types.DiscoverResult(
-        protocol_versions: take modern,
-        server_info: types.clone_implementation(srv.server_info),
-        capabilities: types.clone_server_capabilities(srv.capabilities),
+        supported_versions: take modern,
+        capabilities: clone(srv.capabilities),
         instructions: take inst,
+        cache: types.CacheHint(ttl_ms: Some(0), scope: Some(PrivateCache)),
+        info: types.ResultInfo(complete: true, meta: Some(take meta)),
     )
     Ok(types.discover_result_to_json(res))
 }
@@ -617,7 +625,7 @@ fn handle_list_tools(
     for name in srv.tool_order {
         if let Some(entry) = map.get(srv.tools, name) {
             if entry.enabled {
-                list.push(mut enabled_tools, types.clone_tool(entry.tool))
+                list.push(mut enabled_tools, clone(entry.tool))
             }
         }
     }
@@ -625,13 +633,15 @@ fn handle_list_tools(
     let mut page: List[types.Tool] = list.with_capacity(end - start)
     let mut i = start
     while i < end {
-        list.push(mut page, types.clone_tool(enabled_tools[i]))
+        list.push(mut page, clone(enabled_tools[i]))
         i += 1
     }
     Ok(types
         .list_tools_result_to_json(types.ListToolsResult(
         tools: take page,
         next_cursor: take next_cursor,
+        cache: types.no_cache(),
+        info: types.no_info(),
     )))
 }
 
@@ -678,7 +688,7 @@ fn handle_call_tool(
         }
     }
     let caps = match srv.client_capabilities {
-        Some(c) => Some(types.clone_client_capabilities(c)),
+        Some(c) => Some(clone(c)),
         None => None,
     }
     let mut ctx = RequestContext(
@@ -720,7 +730,7 @@ fn handle_list_resources(
     for uri in srv.resource_order {
         if let Some(entry) = map.get(srv.resources, uri) {
             if entry.enabled {
-                list.push(mut enabled_res, types.clone_resource(entry.resource_def))
+                list.push(mut enabled_res, clone(entry.resource_def))
             }
         }
     }
@@ -728,13 +738,15 @@ fn handle_list_resources(
     let mut page: List[types.Resource] = list.with_capacity(end - start)
     let mut i = start
     while i < end {
-        list.push(mut page, types.clone_resource(enabled_res[i]))
+        list.push(mut page, clone(enabled_res[i]))
         i += 1
     }
     Ok(types
         .list_resources_result_to_json(types.ListResourcesResult(
         resources: take page,
         next_cursor: take next_cursor,
+        cache: types.no_cache(),
+        info: types.no_info(),
     )))
 }
 
@@ -750,7 +762,7 @@ fn handle_list_resource_templates(
     for name in srv.template_order {
         if let Some(entry) = map.get(srv.templates, name) {
             if entry.enabled {
-                list.push(mut enabled_tpls, types.clone_resource_template(entry.template_def))
+                list.push(mut enabled_tpls, clone(entry.template_def))
             }
         }
     }
@@ -758,13 +770,15 @@ fn handle_list_resource_templates(
     let mut page: List[types.ResourceTemplate] = list.with_capacity(end - start)
     let mut i = start
     while i < end {
-        list.push(mut page, types.clone_resource_template(enabled_tpls[i]))
+        list.push(mut page, clone(enabled_tpls[i]))
         i += 1
     }
     Ok(types
         .list_resource_templates_result_to_json(types.ListResourceTemplatesResult(
         resource_templates: take page,
         next_cursor: take next_cursor,
+        cache: types.no_cache(),
+        info: types.no_info(),
     )))
 }
 
@@ -855,7 +869,7 @@ fn handle_list_prompts(
     for name in srv.prompt_order {
         if let Some(entry) = map.get(srv.prompts, name) {
             if entry.enabled {
-                list.push(mut enabled_prompts, types.clone_prompt(entry.prompt))
+                list.push(mut enabled_prompts, clone(entry.prompt))
             }
         }
     }
@@ -867,13 +881,15 @@ fn handle_list_prompts(
     let mut page: List[types.Prompt] = list.with_capacity(end - start)
     let mut i = start
     while i < end {
-        list.push(mut page, types.clone_prompt(enabled_prompts[i]))
+        list.push(mut page, clone(enabled_prompts[i]))
         i += 1
     }
     Ok(types
         .list_prompts_result_to_json(types.ListPromptsResult(
         prompts: take page,
         next_cursor: take next_cursor,
+        cache: types.no_cache(),
+        info: types.no_info(),
     )))
 }
 
@@ -938,7 +954,7 @@ fn handle_complete(
     srv: McpServer,
     params: Option[Map[String, json_value.JsonValue]],
 ) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
-    if !srv.capabilities.completions {
+    if option.is_none(srv.capabilities.completions) {
         return Error(errors.protocol_error(MethodNotFound, "Method not found"))
     }
     let Some(p) = view params else {
@@ -963,11 +979,7 @@ fn handle_complete(
                 return Error(errors.protocol_error(InvalidParams, msg))
             }
             Ok(types
-                .complete_result_to_json(types.CompleteResult(
-                values: list.new(),
-                total: Some(0),
-                has_more: Some(false),
-            )))
+                .complete_result_to_json(types.complete_result(list.new(), Some(0), Some(false))))
         },
         ResourceRef(uri: u) => {
             if let Some(handler) = map.get(srv.resource_completers, u) {
@@ -975,11 +987,7 @@ fn handle_complete(
                 return Ok(types.complete_result_to_json(res))
             }
             Ok(types
-                .complete_result_to_json(types.CompleteResult(
-                values: list.new(),
-                total: Some(0),
-                has_more: Some(false),
-            )))
+                .complete_result_to_json(types.complete_result(list.new(), Some(0), Some(false))))
         },
     }
 }
@@ -988,7 +996,7 @@ fn handle_set_log_level(
     mut srv: McpServer,
     params: Option[Map[String, json_value.JsonValue]],
 ) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
-    if !srv.capabilities.logging {
+    if option.is_none(srv.capabilities.logging) {
         return Error(errors.protocol_error(MethodNotFound, "Method not found"))
     }
     let Some(p) = view params else {
@@ -1199,7 +1207,7 @@ pub fn request_id(ctx: RequestContext) -> types.RequestId {
 // The client's capabilities as declared at initialize, if it initialized.
 pub fn client_capabilities(ctx: RequestContext) -> Option[types.ClientCapabilities] {
     match ctx.client_capabilities {
-        Some(c) => Some(types.clone_client_capabilities(c)),
+        Some(c) => Some(clone(c)),
         None => None,
     }
 }
@@ -1252,6 +1260,7 @@ pub fn log(
             level: level,
             logger: take logger_name,
             data: take data,
+            meta: None,
         )),
     )
 }
@@ -1279,6 +1288,7 @@ pub fn report_progress(
             progress: value,
             total: total,
             message: take note,
+            meta: None,
         )),
     )
 }
@@ -1317,6 +1327,7 @@ pub fn send_request(
                     cancelled_notification(types.CancelledNotificationParams(
                         request_id: Some(IntId(id)),
                         reason: Some(string.from(e.message)),
+                        meta: None,
                     )),
                 )
                 return Error(take e)
@@ -1377,6 +1388,22 @@ pub fn create_message(
     if !supported {
         return Error(missing_capability("sampling", "Client does not support sampling"))
     }
+    if option.is_some(params.tools) || option.is_some(params.tool_choice) {
+        let tools_supported = match ctx.client_capabilities {
+            Some(c) => types.supports_sampling_tools(c),
+            None => false,
+        }
+        if !tools_supported {
+            let mut required: types.JsonObject = map.new()
+            let mut sampling: types.JsonObject = map.new()
+            json_value.obj_set(mut sampling, "tools", Object(map.new()))
+            json_value.obj_set(mut required, "sampling", Object(take sampling))
+            return Error(errors.missing_required_client_capability(
+                Object(take required),
+                "Client does not support tools in sampling",
+            ))
+        }
+    }
     let res = send_request(
         mut ctx,
         "sampling/createMessage",
@@ -1396,8 +1423,8 @@ pub fn elicit(
     let supported = match ctx.client_capabilities {
         Some(c) => match c.elicitation {
             Some(e) => match params {
-                FormElicit(..) => e.form,
-                UrlElicit(..) => e.url,
+                FormElicit(..) => types.supports_form(e),
+                UrlElicit(..) => types.supports_url(e),
             },
             None => false,
         },

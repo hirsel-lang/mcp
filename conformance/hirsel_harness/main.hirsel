@@ -113,8 +113,9 @@ fn build_conformance_server() -> mcp.server.McpServer {
             json_value.obj_set_i64(mut sc, "value", 42)
             Ok(mcp.types.CallToolResult(
                 content: list.new(),
-                structured_content: Some(take sc),
+                structured_content: Some(Object(take sc)),
                 is_error: None,
+                info: mcp.types.no_info(),
             ))
         },
     ))
@@ -174,6 +175,7 @@ fn build_conformance_server() -> mcp.server.McpServer {
             size: Some(12),
             annotations: None,
             icons: None,
+            meta: None,
         ),
         fn(uri: String) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
             let mut contents: List[mcp.types.ResourceContents] = list.new()
@@ -183,9 +185,10 @@ fn build_conformance_server() -> mcp.server.McpServer {
                     uri: string.from(uri),
                     mime_type: Some(string.from("text/plain")),
                     text: string.from("Hello world!"),
+                    meta: None,
                 ),
             )
-            Ok(mcp.types.ReadResourceResult(contents: take contents))
+            Ok(mcp.types.read_resource_result(take contents))
         },
     ))
     // Resource template: users://{id}/profile
@@ -200,6 +203,7 @@ fn build_conformance_server() -> mcp.server.McpServer {
             mime_type: Some(string.from("application/json")),
             annotations: None,
             icons: None,
+            meta: None,
         ),
         fn(
             uri: String,
@@ -219,9 +223,10 @@ fn build_conformance_server() -> mcp.server.McpServer {
                     uri: string.from(uri),
                     mime_type: Some(string.from("application/json")),
                     text: take body,
+                    meta: None,
                 ),
             )
-            Ok(mcp.types.ReadResourceResult(contents: take contents))
+            Ok(mcp.types.read_resource_result(take contents))
         },
     ))
     // Prompt: summarize
@@ -232,6 +237,7 @@ fn build_conformance_server() -> mcp.server.McpServer {
             name: string.from("topic"),
             description: Some(string.from("Topic to summarize")),
             required: Some(true),
+            title: None,
         ),
     )
     let _ = result
@@ -243,6 +249,7 @@ fn build_conformance_server() -> mcp.server.McpServer {
             description: Some(string.from("Summarizes a topic")),
             arguments: Some(take pargs),
             icons: None,
+            meta: None,
         ),
         fn(
             args: Map[String, String],
@@ -261,6 +268,7 @@ fn build_conformance_server() -> mcp.server.McpServer {
             Ok(mcp.types.GetPromptResult(
                 description: Some(string.from("Summarize prompt")),
                 messages: take msgs,
+                info: mcp.types.no_info(),
             ))
         },
     ))
@@ -283,7 +291,12 @@ fn build_conformance_server() -> mcp.server.McpServer {
                 }
             }
             let n = list.len(vals)
-            Ok(mcp.types.CompleteResult(values: take vals, total: Some(n), has_more: Some(false)))
+            Ok(mcp.types.CompleteResult(
+                values: take vals,
+                total: Some(n),
+                has_more: Some(false),
+                info: mcp.types.no_info(),
+            ))
         },
     )
     take srv
@@ -478,7 +491,7 @@ fn run_stdio_client(in_cap: Stdin, out_cap: Stdout, err_cap: Stderr) -> Result[(
     }
     let add_text = if list.len(add_res.content) > 0 {
         match add_res.content[0] {
-            TextContent(text: t, annotations: _) => string.from(t),
+            TextContent(text: t, ..) => string.from(t),
             _ => string.new(),
         }
     } else {
@@ -500,7 +513,7 @@ fn run_stdio_client(in_cap: Stdin, out_cap: Stdout, err_cap: Stderr) -> Result[(
     }
     let res_text = if list.len(rr.contents) > 0 {
         match rr.contents[0] {
-            TextResource(uri: _, mime_type: _, text: t) => string.from(t),
+            TextResource(text: t, ..) => string.from(t),
             _ => string.new(),
         }
     } else {
@@ -528,7 +541,7 @@ fn run_stdio_client(in_cap: Stdin, out_cap: Stdout, err_cap: Stderr) -> Result[(
     }
     let prompt_text = if list.len(gp.messages) > 0 {
         match gp.messages[0].content {
-            TextContent(text: t, annotations: _) => string.from(t),
+            TextContent(text: t, ..) => string.from(t),
             _ => string.new(),
         }
     } else {
@@ -704,7 +717,7 @@ fn run_http_client_mode(
     }
     let add_text = if list.len(add_res.content) > 0 {
         match add_res.content[0] {
-            TextContent(text: t, annotations: _) => string.from(t),
+            TextContent(text: t, ..) => string.from(t),
             _ => string.new(),
         }
     } else {
@@ -719,7 +732,7 @@ fn run_http_client_mode(
     }
     let res_text = if list.len(rr.contents) > 0 {
         match rr.contents[0] {
-            TextResource(uri: _, mime_type: _, text: t) => string.from(t),
+            TextResource(text: t, ..) => string.from(t),
             _ => string.new(),
         }
     } else {
@@ -742,6 +755,188 @@ fn run_http_client_mode(
     string.push(mut line, "\n")
     let _ = stdout.write(out_cap, line)
     Ok(())
+}
+
+fn recoded[T](
+    value: json_value.JsonValue,
+    decode: fn(json_value.JsonValue) -> Result[T, mcp.types.WireDecodeError],
+    encode: fn(T) -> json_value.JsonValue,
+) -> Result[json_value.JsonValue, mcp.types.WireDecodeError] {
+    let decoded = decode(value)?
+    Ok(encode(decoded))
+}
+
+fn recoded_object[T](
+    value: json_value.JsonValue,
+    decode: fn(mcp.types.JsonObject) -> Result[T, mcp.types.WireDecodeError],
+    encode: fn(T) -> mcp.types.JsonObject,
+) -> Result[json_value.JsonValue, mcp.types.WireDecodeError] {
+    let Some(obj) = json_value.as_object(value) else {
+        return Error(InvalidSchema(string.from("value must be an object")))
+    }
+    let decoded = decode(obj)?
+    Ok(Object(encode(decoded)))
+}
+
+// Reads `value` with the public codec `name` names and writes it back.
+fn recode(
+    name: String,
+    value: json_value.JsonValue,
+) -> Result[json_value.JsonValue, mcp.types.WireDecodeError] {
+    match name {
+        "message" => {
+            recoded(value, mcp.types.decode_message_value, mcp.types.message_to_json)
+        },
+        "client_capabilities" => recoded(
+            value,
+            mcp.types.client_capabilities_from_json,
+            mcp.types.client_capabilities_to_json,
+        ),
+        "server_capabilities" => recoded(
+            value,
+            mcp.types.server_capabilities_from_json,
+            mcp.types.server_capabilities_to_json,
+        ),
+        "content_block" => recoded(
+            value,
+            mcp.types.content_block_from_json,
+            mcp.types.content_block_to_json,
+        ),
+        "sampling_block" => recoded(
+            value,
+            mcp.types.sampling_block_from_json,
+            mcp.types.sampling_block_to_json,
+        ),
+        "sampling_message" => recoded(
+            value,
+            mcp.types.sampling_message_from_json,
+            mcp.types.sampling_message_to_json,
+        ),
+        "resource_contents" => recoded(
+            value,
+            mcp.types.resource_contents_from_json,
+            mcp.types.resource_contents_to_json,
+        ),
+        "resource" => recoded(value, mcp.types.resource_from_json, mcp.types.resource_to_json),
+        "tool" => recoded(value, mcp.types.tool_from_json, mcp.types.tool_to_json),
+        "root" => recoded(value, mcp.types.root_from_json, mcp.types.root_to_json),
+        "input_request" => recoded(
+            value,
+            mcp.types.input_request_from_json,
+            mcp.types.input_request_to_json,
+        ),
+        "discover_result" => recoded_object(
+            value,
+            mcp.types.discover_result_from_json,
+            mcp.types.discover_result_to_json,
+        ),
+        "call_tool_params" => recoded_object(
+            value,
+            mcp.types.call_tool_params_from_json,
+            mcp.types.call_tool_params_to_json,
+        ),
+        "call_tool_result" => recoded_object(
+            value,
+            mcp.types.call_tool_result_from_json,
+            mcp.types.call_tool_result_to_json,
+        ),
+        "complete_params" => recoded_object(
+            value,
+            mcp.types.complete_params_from_json,
+            mcp.types.complete_params_to_json,
+        ),
+        "complete_result" => recoded_object(
+            value,
+            mcp.types.complete_result_from_json,
+            mcp.types.complete_result_to_json,
+        ),
+        "list_tools_result" => recoded_object(
+            value,
+            mcp.types.list_tools_result_from_json,
+            mcp.types.list_tools_result_to_json,
+        ),
+        "list_prompts_result" => recoded_object(
+            value,
+            mcp.types.list_prompts_result_from_json,
+            mcp.types.list_prompts_result_to_json,
+        ),
+        "list_resources_result" => recoded_object(
+            value,
+            mcp.types.list_resources_result_from_json,
+            mcp.types.list_resources_result_to_json,
+        ),
+        "list_resource_templates_result" => recoded_object(
+            value,
+            mcp.types.list_resource_templates_result_from_json,
+            mcp.types.list_resource_templates_result_to_json,
+        ),
+        "read_resource_result" => recoded_object(
+            value,
+            mcp.types.read_resource_result_from_json,
+            mcp.types.read_resource_result_to_json,
+        ),
+        "get_prompt_result" => recoded_object(
+            value,
+            mcp.types.get_prompt_result_from_json,
+            mcp.types.get_prompt_result_to_json,
+        ),
+        "create_message_params" => recoded_object(
+            value,
+            mcp.types.create_message_params_from_json,
+            mcp.types.create_message_params_to_json,
+        ),
+        "create_message_result" => recoded_object(
+            value,
+            mcp.types.create_message_result_from_json,
+            mcp.types.create_message_result_to_json,
+        ),
+        "elicit_params" => recoded_object(
+            value,
+            mcp.types.elicit_params_from_json,
+            mcp.types.elicit_params_to_json,
+        ),
+        "elicit_result" => recoded_object(
+            value,
+            mcp.types.elicit_result_from_json,
+            mcp.types.elicit_result_to_json,
+        ),
+        "list_roots_result" => recoded_object(
+            value,
+            mcp.types.list_roots_result_from_json,
+            mcp.types.list_roots_result_to_json,
+        ),
+        "progress_params" => recoded_object(
+            value,
+            mcp.types.progress_params_from_json,
+            mcp.types.progress_params_to_json,
+        ),
+        "cancelled_params" => recoded_object(
+            value,
+            mcp.types.cancelled_params_from_json,
+            mcp.types.cancelled_params_to_json,
+        ),
+        "logging_message" => recoded_object(
+            value,
+            mcp.types.logging_message_from_json,
+            mcp.types.logging_message_to_json,
+        ),
+        "input_requests" => recoded_object(
+            value,
+            mcp.types.input_requests_from_json,
+            mcp.types.input_requests_to_json,
+        ),
+        "input_responses" => recoded_object(
+            value,
+            mcp.types.input_responses_from_json,
+            mcp.types.input_responses_to_json,
+        ),
+        "input_required_result" => recoded_object(
+            value,
+            mcp.types.input_required_result_from_json,
+            mcp.types.input_required_result_to_json,
+        ),
+        _ => Error(InvalidSchema(string.from("unknown codec"))),
+    }
 }
 
 fn oracle_handle_query(line: String) -> String {
@@ -903,6 +1098,20 @@ fn oracle_handle_query(line: String) -> String {
         json_value.obj_set_bool(mut out, "result", mcp.validation.is_json_content_type(hdr))
         return json_value.stringify_object(out)
     }
+    if op == "recode" {
+        let codec_name = match json_value.obj_get_str(obj, "codec") {
+            Some(take v) => take v,
+            None => string.new(),
+        }
+        if let Some(value) = map.get(obj, "value") {
+            match recode(codec_name, value) {
+                Ok(take v) => json_value.obj_set(mut out, "value", take v),
+                Error(InvalidJson(m)) => json_value.obj_set_str(mut out, "error", m),
+                Error(InvalidSchema(m)) => json_value.obj_set_str(mut out, "error", m),
+            }
+        }
+        return json_value.stringify_object(out)
+    }
     json_value.obj_set_str(mut out, "error", "unknown op")
     json_value.stringify_object(out)
 }
@@ -999,7 +1208,7 @@ fn run_conformance_client(
         fn(
             _params: mcp.types.ElicitRequestParams,
         ) -> Result[mcp.types.ElicitResult, mcp.errors.ProtocolError] {
-            Ok(mcp.types.ElicitResult(action: Accept, content: None))
+            Ok(mcp.types.ElicitResult(action: Accept, content: None, meta: None))
         },
     )
     if let Error(_) = mcp.streamable_http.http_client_connect(mut cl) {
@@ -1187,6 +1396,7 @@ fn elicit_report(
     let params: mcp.types.ElicitRequestParams = FormElicit(
         message: string.from(message),
         requested_schema: parsed_object(schema),
+        meta: None,
     )
     match mcp.server.elicit(mut ctx, params) {
         Ok(take res) => {
@@ -1286,22 +1496,16 @@ fn register_context_tools(mut srv: mcp.server.McpServer) {
             let mut messages: List[mcp.types.SamplingMessage] = list.new()
             list.push(
                 mut messages,
-                mcp.types.SamplingMessage(role: User, content: mcp.types.text_content(prompt)),
+                mcp.types.sampling_message(User, mcp.types.text_content(prompt)),
             )
-            let params = mcp.types.CreateMessageParams(
-                messages: take messages,
-                max_tokens: 100,
-                system_prompt: None,
-                temperature: None,
-                stop_sequences: None,
-                model_preferences: None,
-            )
+            let params = mcp.types.create_message_params(take messages, 100)
             match mcp.server.create_message(mut ctx, params) {
                 Ok(take res) => {
                     let mut text = string.from("LLM response: ")
-                    match res.content {
-                        TextContent(text: t, ..) => string.push(mut text, t),
-                        _ => string.push(mut text, "No text response"),
+                    for block in res.content {
+                        if let SamplingContent(TextContent(text: t, ..)) = block {
+                            string.push(mut text, t)
+                        }
                     }
                     Ok(mcp.types.call_tool_text(text))
                 },
@@ -1400,6 +1604,7 @@ fn fixture_resource(uri: String, name: String, mime_type: String) -> mcp.types.R
         size: None,
         annotations: None,
         icons: None,
+        meta: None,
     )
 }
 
@@ -1418,11 +1623,17 @@ fn fixture_prompt(
         description: Some(string.from(name)),
         arguments: take args,
         icons: None,
+        meta: None,
     )
 }
 
 fn required_argument(name: String) -> mcp.types.PromptArgument {
-    mcp.types.PromptArgument(name: string.from(name), description: None, required: Some(true))
+    mcp.types.PromptArgument(
+        name: string.from(name),
+        description: None,
+        required: Some(true),
+        title: None,
+    )
 }
 
 fn image_block() -> mcp.types.ContentBlock {
@@ -1430,6 +1641,7 @@ fn image_block() -> mcp.types.ContentBlock {
         data: string.from(FIXTURE_PNG),
         mime_type: string.from("image/png"),
         annotations: None,
+        meta: None,
     )
 }
 
@@ -1439,19 +1651,26 @@ fn embedded_text(uri: String, mime_type: String, text: String) -> mcp.types.Cont
             uri: string.from(uri),
             mime_type: Some(string.from(mime_type)),
             text: string.from(text),
+            meta: None,
         ),
         annotations: None,
+        meta: None,
     )
 }
 
 fn tool_result(take content: List[mcp.types.ContentBlock]) -> mcp.types.CallToolResult {
-    mcp.types.CallToolResult(content: take content, structured_content: None, is_error: None)
+    mcp.types.CallToolResult(
+        content: take content,
+        structured_content: None,
+        is_error: None,
+        info: mcp.types.no_info(),
+    )
 }
 
 fn one_message(take content: mcp.types.ContentBlock) -> mcp.types.GetPromptResult {
     let mut msgs: List[mcp.types.PromptMessage] = list.new()
     list.push(mut msgs, mcp.types.PromptMessage(role: User, content: take content))
-    mcp.types.GetPromptResult(description: None, messages: take msgs)
+    mcp.types.GetPromptResult(description: None, messages: take msgs, info: mcp.types.no_info())
 }
 
 fn arg_text(args: Map[String, String], name: String) -> String {
@@ -1519,6 +1738,7 @@ fn build_everything_server() -> mcp.server.McpServer {
                     data: string.from(FIXTURE_WAV),
                     mime_type: string.from("audio/wav"),
                     annotations: None,
+                    meta: None,
                 ),
             )
             Ok(tool_result(take content))
@@ -1621,9 +1841,10 @@ fn build_everything_server() -> mcp.server.McpServer {
                     uri: string.from(uri),
                     mime_type: Some(string.from("text/plain")),
                     text: string.from("This is the content of the static text resource."),
+                    meta: None,
                 ),
             )
-            Ok(mcp.types.ReadResourceResult(contents: take contents))
+            Ok(mcp.types.read_resource_result(take contents))
         },
     ))
     let _ = result
@@ -1638,9 +1859,10 @@ fn build_everything_server() -> mcp.server.McpServer {
                     uri: string.from(uri),
                     mime_type: Some(string.from("image/png")),
                     blob: string.from(FIXTURE_PNG),
+                    meta: None,
                 ),
             )
-            Ok(mcp.types.ReadResourceResult(contents: take contents))
+            Ok(mcp.types.read_resource_result(take contents))
         },
     ))
     let _ = result
@@ -1655,9 +1877,10 @@ fn build_everything_server() -> mcp.server.McpServer {
                     uri: string.from(uri),
                     mime_type: Some(string.from("text/plain")),
                     text: string.from("Watched resource content"),
+                    meta: None,
                 ),
             )
-            Ok(mcp.types.ReadResourceResult(contents: take contents))
+            Ok(mcp.types.read_resource_result(take contents))
         },
     ))
     let _ = result
@@ -1671,6 +1894,7 @@ fn build_everything_server() -> mcp.server.McpServer {
             mime_type: Some(string.from("application/json")),
             annotations: None,
             icons: None,
+            meta: None,
         ),
         fn(
             uri: String,
@@ -1692,9 +1916,10 @@ fn build_everything_server() -> mcp.server.McpServer {
                     uri: string.from(uri),
                     mime_type: Some(string.from("application/json")),
                     text: take body,
+                    meta: None,
                 ),
             )
-            Ok(mcp.types.ReadResourceResult(contents: take contents))
+            Ok(mcp.types.read_resource_result(take contents))
         },
     ))
     let _ = result
@@ -1753,7 +1978,11 @@ fn build_everything_server() -> mcp.server.McpServer {
                     content: mcp.types.text_content("Please process the embedded resource above."),
                 ),
             )
-            Ok(mcp.types.GetPromptResult(description: None, messages: take msgs))
+            Ok(mcp.types.GetPromptResult(
+                description: None,
+                messages: take msgs,
+                info: mcp.types.no_info(),
+            ))
         },
     ))
     let _ = result
@@ -1772,7 +2001,11 @@ fn build_everything_server() -> mcp.server.McpServer {
                     content: mcp.types.text_content("Please analyze the image above."),
                 ),
             )
-            Ok(mcp.types.GetPromptResult(description: None, messages: take msgs))
+            Ok(mcp.types.GetPromptResult(
+                description: None,
+                messages: take msgs,
+                info: mcp.types.no_info(),
+            ))
         },
     ))
     mcp.server.register_prompt_completer(
@@ -1783,7 +2016,12 @@ fn build_everything_server() -> mcp.server.McpServer {
             _arg_val: String,
             _ctx: Option[Map[String, String]],
         ) -> Result[mcp.types.CompleteResult, mcp.errors.ProtocolError] {
-            Ok(mcp.types.CompleteResult(values: list.new(), total: Some(0), has_more: Some(false)))
+            Ok(mcp.types.CompleteResult(
+                values: list.new(),
+                total: Some(0),
+                has_more: Some(false),
+                info: mcp.types.no_info(),
+            ))
         },
     )
     take srv

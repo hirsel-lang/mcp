@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -277,6 +277,149 @@ async function startReferenceTsHttpServer(
         }
     };
 }
+
+// ============================================================================
+// Specification examples
+// ============================================================================
+
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+type JsonObject = { [key: string]: Json };
+
+// The codec that reads each example's type, where that is not the example's name in snake case.
+const EXAMPLE_CODECS: Record<string, string> = {
+    AudioContent: 'content_block',
+    BlobResourceContents: 'resource_contents',
+    CallToolRequestParams: 'call_tool_params',
+    CancelledNotificationParams: 'cancelled_params',
+    CompleteRequestParams: 'complete_params',
+    CreateMessageRequest: 'input_request',
+    CreateMessageRequestParams: 'create_message_params',
+    ElicitRequest: 'input_request',
+    ElicitRequestFormParams: 'elicit_params',
+    ElicitRequestURLParams: 'elicit_params',
+    EmbeddedResource: 'content_block',
+    ImageContent: 'content_block',
+    ListRootsRequest: 'input_request',
+    LoggingMessageNotificationParams: 'logging_message',
+    ProgressNotificationParams: 'progress_params',
+    ResourceLink: 'content_block',
+    TextContent: 'content_block',
+    TextResourceContents: 'resource_contents',
+    ToolResultContent: 'sampling_block',
+    ToolUseContent: 'sampling_block'
+};
+
+// Messages whose params or result have a codec of their own beside the message's.
+const BODY_CODECS: Record<string, string> = {
+    CallToolRequest: 'call_tool_params',
+    CancelledNotification: 'cancelled_params',
+    CompleteRequest: 'complete_params',
+    LoggingMessageNotification: 'logging_message',
+    ProgressNotification: 'progress_params'
+};
+
+const response = (body: JsonObject): JsonObject => ({ jsonrpc: '2.0', id: 1, ...body });
+const notification = (method: string, params: Json): JsonObject => ({ jsonrpc: '2.0', method, params });
+
+// What to read an example with. A type the library only carries inside another is put there.
+function exampleQueries(type: string, value: JsonObject): Array<[codec: string, value: Json]> {
+    const snake = type.replace(/(?<!^)[A-Z]/g, c => `_${c}`).toLowerCase();
+    if ('jsonrpc' in value) {
+        const queries: Array<[string, Json]> = [['message', value]];
+        if (BODY_CODECS[type]) queries.push([BODY_CODECS[type], value.params]);
+        if (type.endsWith('ResultResponse') && type !== 'SubscriptionsListenResultResponse') {
+            queries.push([snake.replace(/_response$/, ''), value.result]);
+        }
+        return queries;
+    }
+    if (type.endsWith('Error')) return [['message', response({ error: value })]];
+    if (type.endsWith('Schema')) {
+        const requestedSchema = { type: 'object', properties: { answer: value } };
+        return [['elicit_params', { mode: 'form', message: 'Answer', requestedSchema }]];
+    }
+    switch (type) {
+        case 'GetPromptRequestParams':
+        case 'PaginatedRequestParams':
+        case 'ResourceUpdatedNotificationParams':
+            return [['message', notification('example', value)]];
+        case 'SubscriptionsListenResult':
+            return [['message', response({ result: value })]];
+        case 'ModelPreferences':
+            return [['create_message_params', { messages: [], maxTokens: 1, modelPreferences: value }]];
+        default:
+            return [[EXAMPLE_CODECS[type] ?? snake, value]];
+    }
+}
+
+// The examples whose written form differs from the text read, and why.
+const EXAMPLE_REWRITES: Record<string, (value: any) => Json> = {
+    // The schema gives an elicitation without a mode the mode "form", which is written out.
+    InputRequiredResult: value => {
+        for (const request of Object.values<any>(value.inputRequests ?? {})) {
+            if (request.method === 'elicitation/create') request.params.mode ??= 'form';
+        }
+        return value;
+    },
+    // The example has an id, which the schema's ListRootsRequest does not define.
+    ListRootsRequest: ({ id: _, ...value }) => value
+};
+
+// Members the schema defines and none of its examples has.
+const META = { 'example.com/trace': { id: 7 } };
+const ICONS = [{ src: 'https://example.com/i.png', mimeType: 'image/png', sizes: ['48x48'], theme: 'dark' }];
+const UNSHOWN_MEMBERS: Array<[codec: string, value: JsonObject]> = [
+    ['content_block', { type: 'text', text: 'a', _meta: META }],
+    ['content_block', { type: 'image', data: 'AA==', mimeType: 'image/png', _meta: META }],
+    ['content_block', { type: 'audio', data: 'AA==', mimeType: 'audio/wav', _meta: META }],
+    ['content_block', { type: 'resource_link', uri: 'file:///a', name: 'a', size: 3, icons: ICONS, _meta: META }],
+    ['content_block', { type: 'resource', resource: { uri: 'file:///a', text: 'a', _meta: META }, _meta: META }],
+    ['resource_contents', { uri: 'file:///a', blob: 'AA==', _meta: META }],
+    ['resource', { uri: 'file:///a', name: 'a', icons: ICONS, _meta: META }],
+    ['tool', { name: 'a', inputSchema: { type: 'object' }, icons: ICONS, _meta: META }],
+    ['root', { uri: 'file:///a', _meta: META }],
+    ['list_prompts_result', { prompts: [{ name: 'a', arguments: [{ name: 'b', title: 'B' }], icons: ICONS, _meta: META }] }],
+    ['list_resource_templates_result', { resourceTemplates: [{ uriTemplate: 'a://{b}', name: 'a', icons: ICONS, _meta: META }] }],
+    ['call_tool_result', { content: [{ type: 'text', text: '[1]' }], structuredContent: [1], _meta: META }],
+    ['sampling_message', { role: 'user', content: { type: 'text', text: 'a' }, _meta: META }],
+    ['sampling_block', { type: 'tool_use', id: '1', name: 'a', input: {}, _meta: META }],
+    ['sampling_block', { type: 'tool_result', toolUseId: '1', content: [], structuredContent: null, isError: true, _meta: META }],
+    ['create_message_params', { messages: [], maxTokens: 1, includeContext: 'thisServer', metadata: { a: 1 }, _meta: META }],
+    ['elicit_params', { mode: 'url', message: 'a', elicitationId: '1', url: 'https://example.com', _meta: META }],
+    ['progress_params', { progressToken: 1, progress: 0.5, _meta: META }],
+    ['cancelled_params', { requestId: 1, _meta: META }]
+];
+
+describe('Specification examples', () => {
+    it('reads every 2026-07-28 example and writes back all of it', async () => {
+        const table = JSON.parse(await readFile(path.join(__dirname, 'spec-examples.json'), 'utf8')) as {
+            examples: Record<string, JsonObject>;
+        };
+        const oracle = new HirselOracle();
+        const failures: string[] = [];
+        const recode = async (name: string, codec: string, value: Json, expected: Json) => {
+            const got = await oracle.query<{ value?: Json; error?: string }>({ op: 'recode', codec, value });
+            try {
+                assert.equal(got.error, undefined);
+                assert.deepStrictEqual(got.value, expected);
+            } catch (e) {
+                failures.push(`${name} as ${codec}: ${(e as Error).message}`);
+            }
+        };
+        try {
+            for (const [file, example] of Object.entries(table.examples)) {
+                const type = file.split('/')[0];
+                for (const [codec, value] of exampleQueries(type, example)) {
+                    const expected = EXAMPLE_REWRITES[type]?.(structuredClone(value)) ?? value;
+                    await recode(file, codec, value, expected);
+                }
+            }
+            for (const [codec, value] of UNSHOWN_MEMBERS) await recode('unshown members', codec, value, value);
+        } finally {
+            oracle.close();
+        }
+        assert.equal(failures.length, 0, `${failures.length} examples changed:\n${failures.join('\n')}`);
+    });
+});
 
 // ============================================================================
 // Suite 1: Differential Oracle (Hirsel vs Official TS SDK)

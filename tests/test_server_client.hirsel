@@ -71,8 +71,9 @@ fn build_demo_server() -> server.McpServer {
             json_value.obj_set_i64(mut sc, "answer", 42)
             Ok(types.CallToolResult(
                 content: list.new(),
-                structured_content: Some(take sc),
+                structured_content: Some(Object(take sc)),
                 is_error: None,
+                info: types.no_info(),
             ))
         },
     ))
@@ -111,6 +112,7 @@ fn build_demo_server() -> server.McpServer {
             size: Some(5),
             annotations: None,
             icons: None,
+            meta: None,
         ),
         fn(uri: String) -> Result[types.ReadResourceResult, errors.ProtocolError] {
             let mut contents: List[types.ResourceContents] = list.new()
@@ -120,9 +122,10 @@ fn build_demo_server() -> server.McpServer {
                     uri: string.from(uri),
                     mime_type: Some(string.from("text/plain")),
                     text: string.from("hello"),
+                    meta: None,
                 ),
             )
-            Ok(types.ReadResourceResult(contents: take contents))
+            Ok(types.read_resource_result(take contents))
         },
     ))
     // Resource template
@@ -137,6 +140,7 @@ fn build_demo_server() -> server.McpServer {
             mime_type: Some(string.from("application/json")),
             annotations: None,
             icons: None,
+            meta: None,
         ),
         fn(
             uri: String,
@@ -156,9 +160,10 @@ fn build_demo_server() -> server.McpServer {
                     uri: string.from(uri),
                     mime_type: Some(string.from("application/json")),
                     text: take body,
+                    meta: None,
                 ),
             )
-            Ok(types.ReadResourceResult(contents: take contents))
+            Ok(types.read_resource_result(take contents))
         },
     ))
     // Prompt with required arg
@@ -169,6 +174,7 @@ fn build_demo_server() -> server.McpServer {
             name: string.from("topic"),
             description: Some(string.from("Topic to summarize")),
             required: Some(true),
+            title: None,
         ),
     )
     let _ = result
@@ -180,6 +186,7 @@ fn build_demo_server() -> server.McpServer {
             description: Some(string.from("Summarize a topic")),
             arguments: Some(take pargs),
             icons: None,
+            meta: None,
         ),
         fn(args: Map[String, String]) -> Result[types.GetPromptResult, errors.ProtocolError] {
             let topic = match map.get(args, "topic") {
@@ -193,6 +200,7 @@ fn build_demo_server() -> server.McpServer {
             Ok(types.GetPromptResult(
                 description: Some(string.from("Summary prompt")),
                 messages: take msgs,
+                info: types.no_info(),
             ))
         },
     ))
@@ -210,7 +218,12 @@ fn build_demo_server() -> server.McpServer {
                 list.push(mut vals, string.from("hirsel"))
             }
             let n = list.len(vals)
-            Ok(types.CompleteResult(values: take vals, total: Some(n), has_more: Some(false)))
+            Ok(types.CompleteResult(
+                values: take vals,
+                total: Some(n),
+                has_more: Some(false),
+                info: types.no_info(),
+            ))
         },
     )
     take srv
@@ -251,7 +264,7 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
         Ok(take d) => take d,
         Error(_) => return Error(string.from("discover failed")),
     }
-    if list.len(disc.protocol_versions) != 1 || disc.protocol_versions[0] != "2026-07-28" {
+    if list.len(disc.supported_versions) != 1 || disc.supported_versions[0] != "2026-07-28" {
         return Error(string.from("wrong discover protocolVersions"))
     }
     // List tools (disabled_tool must be excluded, registration order preserved)
@@ -273,7 +286,7 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
         return Error(string.from("expected 1 content block"))
     }
     match echo_res.content[0] {
-        TextContent(text: t, annotations: _) => {
+        TextContent(text: t, ..) => {
             if t != "hello hirsel" {
                 return Error(string.from("wrong echo text"))
             }
@@ -289,7 +302,7 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
         return Error(string.from("expected synthesized text block for structuredContent"))
     }
     match struct_res.content[0] {
-        TextContent(text: t, annotations: _) => {
+        TextContent(text: t, ..) => {
             if t != "{\"answer\":42}" {
                 return Error(string.from("wrong synthesized structuredContent text"))
             }
@@ -327,7 +340,7 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
         Error(_) => return Error(string.from("read_resource failed")),
     }
     match rr.contents[0] {
-        TextResource(uri: _, mime_type: _, text: t) => {
+        TextResource(text: t, ..) => {
             if t != "hello" {
                 return Error(string.from("wrong resource text"))
             }
@@ -347,7 +360,7 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
         Error(_) => return Error(string.from("template read_resource failed")),
     }
     match trr.contents[0] {
-        TextResource(uri: _, mime_type: _, text: t) => {
+        TextResource(text: t, ..) => {
             if t != "{\"id\":\"42\"}" {
                 return Error(string.from("wrong templated resource text"))
             }
@@ -403,6 +416,7 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
             argument_name: string.from("topic"),
             argument_value: string.from("hir"),
             context_arguments: None,
+            meta: None,
         ),
     ) {
         Ok(take r) => take r,
@@ -436,6 +450,9 @@ fn test_max_tool_input_elements_and_logging_levels() -> Result[(), String] {
         .call_tool_params_to_json(types.CallToolParams(
         name: string.from("echo"),
         arguments: Some(take args),
+        input_responses: None,
+        request_state: None,
+        meta: None,
     ))
     let req: types.JsonRpcMessage = Request(types.JsonRpcRequest(
         id: IntId(10),
@@ -516,19 +533,12 @@ fn run_bidir_peer(take job: BidirServerJob) -> bool waits {
     }
     // 2. Server -> Client sampling/createMessage
     let mut msgs: List[types.SamplingMessage] = list.new()
-    list.push(mut msgs, types.SamplingMessage(role: User, content: types.text_content("hi")))
+    list.push(mut msgs, types.sampling_message(User, types.text_content("hi")))
     let samp_req: types.JsonRpcMessage = Request(types.JsonRpcRequest(
         id: StrId(string.from("s-2")),
         method: string.from("sampling/createMessage"),
         params: Some(types
-            .create_message_params_to_json(types.CreateMessageParams(
-            messages: take msgs,
-            max_tokens: 64,
-            system_prompt: None,
-            temperature: None,
-            stop_sequences: None,
-            model_preferences: None,
-        ))),
+            .create_message_params_to_json(types.create_message_params(take msgs, 64))),
     ))
     if transport.send(tr, take samp_req) != Ok(()) {
         return false
@@ -542,6 +552,25 @@ fn run_bidir_peer(take job: BidirServerJob) -> bool waits {
     if parsed_samp.model != "mock-llm" {
         return false
     }
+    // The client never declared sampling.tools, so it must refuse a request that carries tools.
+    let mut tool_msgs: List[types.SamplingMessage] = list.new()
+    list.push(mut tool_msgs, types.sampling_message(User, types.text_content("hi")))
+    let mut with_tools = types.create_message_params(take tool_msgs, 64)
+    with_tools.tools = Some(list.new())
+    let tools_req: types.JsonRpcMessage = Request(types.JsonRpcRequest(
+        id: StrId(string.from("s-2t")),
+        method: string.from("sampling/createMessage"),
+        params: Some(types.create_message_params_to_json(with_tools)),
+    ))
+    if transport.send(tr, take tools_req) != Ok(()) {
+        return false
+    }
+    let Ok(ErrorResponse(refused)) = transport.receive(tr) else {
+        return false
+    }
+    if refused.error.code != -32602 {
+        return false
+    }
     // 3. Server -> Client elicitation/create
     let elicit_req: types.JsonRpcMessage = Request(types.JsonRpcRequest(
         id: StrId(string.from("s-3")),
@@ -550,6 +579,7 @@ fn run_bidir_peer(take job: BidirServerJob) -> bool waits {
             .elicit_params_to_json(FormElicit(
             message: string.from("Confirm?"),
             requested_schema: types.empty_input_schema(),
+            meta: None,
         ))),
     ))
     if transport.send(tr, take elicit_req) != Ok(()) {
@@ -580,7 +610,11 @@ fn test_bidirectional_roots_sampling_elicitation(tasks: Tasks) -> Result[(), Str
     let mut roots: List[types.Root] = list.new()
     list.push(
         mut roots,
-        types.Root(uri: string.from("file:///workspace"), name: Some(string.from("ws"))),
+        types.Root(
+            uri: string.from("file:///workspace"),
+            name: Some(string.from("ws")),
+            meta: None,
+        ),
     )
     client.set_roots(mut cl, take roots)
     client.set_sampling_handler(
@@ -588,18 +622,21 @@ fn test_bidirectional_roots_sampling_elicitation(tasks: Tasks) -> Result[(), Str
         fn(
             _p: types.CreateMessageParams,
         ) -> Result[types.CreateMessageResult, errors.ProtocolError] {
+            let mut content: List[types.SamplingBlock] = list.new()
+            list.push(mut content, SamplingContent(types.text_content("sampled reply")))
             Ok(types.CreateMessageResult(
                 role: Assistant,
-                content: types.text_content("sampled reply"),
+                content: take content,
                 model: string.from("mock-llm"),
                 stop_reason: Some(string.from("endTurn")),
+                meta: None,
             ))
         },
     )
     client.set_elicitation_handler(
         mut cl,
         fn(_p: types.ElicitRequestParams) -> Result[types.ElicitResult, errors.ProtocolError] {
-            Ok(types.ElicitResult(action: Accept, content: None))
+            Ok(types.ElicitResult(action: Accept, content: None, meta: None))
         },
     )
     let _ = result.unwrap(client.connect_channel(mut cl, take client_tr))

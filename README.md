@@ -44,6 +44,14 @@ Tool arguments, structured results and protocol error data use the owned tree
 from `hirsel.ai/json_value@1`. Add it as a direct dependency with
 `authority: []` when you build or inspect those values.
 
+The codecs in `types` keep every member the protocol defines, through revision
+`2026-07-28`, except the `2025-11-25` task fields. `meta` holds a value's `_meta`.
+A result's `info` holds its `resultType` and `_meta`, and a cacheable result's
+`cache` its `ttlMs` and `cacheScope`; `no_info()` and `no_cache()` leave them out.
+`InputRequiredResult` is the unfinished result of a multi round-trip request, which
+`CallToolParams.input_responses` and `request_state` answer. A sampling message holds
+a list of `SamplingBlock`: ordinary content, a tool use or a tool result.
+
 Use a Hirsel toolchain with package content v5 support. Add the package from GitHub with an explicit authority ceiling:
 
 ```sh
@@ -95,6 +103,7 @@ A tool handler gets the call's `RequestContext`, as a TS SDK handler gets
 
 `create_message` and `elicit` refuse with `missing_required_client_capability`
 when the client did not advertise sampling, or the requested elicitation mode.
+Sampling with `tools` or `tool_choice` also needs a client that declared `sampling.tools`.
 Over Streamable HTTP, a `tools/call` in a stateful SSE session gets a live SSE
 response, so the client sees the context's messages before the result. Over stdio
 and in-memory transports they go on the same channel. In JSON-response or
@@ -302,9 +311,9 @@ hirsel pack -o /tmp/hirsel-mcp.hpkg
 6. **Tool-handler context** — the official TS client calls the progress, logging, sampling and elicitation tools on the Hirsel `everything` server and on a TS `McpServer` that uses the SDK's handler context. The progress (through the call's own token), the log messages in order, the nested requests and the results must be identical.
 7. **Session lifecycle and `Last-Event-ID` replay** — one scripted raw-HTTP session against the Hirsel server and the official transport with an event store; the two must agree on replay, unknown event and session IDs, rejected requests and `DELETE`.
 8. **Official conformance suite** — `conformance/official.ts` runs every server scenario for MCP `2025-11-25` against the harness's `everything` server and the corresponding non-auth client scenarios against the Hirsel client. Each scenario requires at least one SUCCESS and zero FAILURE or WARNING checks. SSE polling also requires a SUCCESS for disconnect and resume. The script prints `executed N/M` for each side and fails on any red or missing scenario.
-
 9. **Failures over live transports** — over stdio and HTTP, in both directions: tool errors, a client that never granted elicitation, a dial outside the `Net` grant, cancelled and timed-out calls, and connections dropped mid-call. Cancellation and resumption over HTTP must match the official transport.
 10. **Router endpoint** — the official client and server at revision `2026-07-28` against `conformance/router_harness`: discovery, bearer admission, tool errors, refused dials, progress, cancellation, dropped calls, resources and subscriptions.
+11. **Specification examples** — reads each example in `conformance/spec-examples.json`, copied from the `2026-07-28` schema, with the library's codecs and compares what they write back with the example as JSON.
 
 The engine behind `streamable_http.start_server` takes a `ServerFactory` and builds one `McpServer` with its own event store per session, up to `HttpServerConfig.max_sessions` (an `initialize` past it gets HTTP 503).
 
