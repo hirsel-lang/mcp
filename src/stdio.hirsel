@@ -13,6 +13,7 @@ pub type StdioError: send =
 pub type ReadBuffer: send {
     queue: bitpack.Queue,
     max_buffer_size: u64,
+    scanned: u64,
 }
 
 pub fn read_buffer_new() -> ReadBuffer {
@@ -20,12 +21,13 @@ pub fn read_buffer_new() -> ReadBuffer {
 }
 
 pub fn read_buffer_with_max_size(max_size: u64) -> ReadBuffer {
-    ReadBuffer(queue: result.unwrap(bitpack.open(max_size)), max_buffer_size: max_size)
+    ReadBuffer(queue: result.unwrap(bitpack.open(max_size)), max_buffer_size: max_size, scanned: 0)
 }
 
 pub fn read_buffer_clear(mut rb: ReadBuffer) {
     let unread = list.len(bitpack.unread(rb.queue))
     let _ = bitpack.consume(mut rb.queue, unread)
+    rb.scanned = 0
 }
 
 pub fn read_buffer_len(rb: ReadBuffer) -> u64 {
@@ -36,6 +38,7 @@ pub fn read_buffer_append(mut rb: ReadBuffer, chunk: Bytes) -> Result[(), StdioE
     let unread = list.len(bitpack.unread(rb.queue))
     if list.len(chunk) > rb.max_buffer_size - unread {
         let _ = bitpack.consume(mut rb.queue, unread)
+        rb.scanned = 0
         return Error(BufferOverflow(rb.max_buffer_size))
     }
     let _ = bitpack.feed_prefix(mut rb.queue, chunk)
@@ -67,7 +70,8 @@ pub fn read_buffer_read_message(
             if len == 0 {
                 return Ok(None)
             }
-            let Some(nl_idx) = list.find_byte(unread, 0, len, b'\n') else {
+            let Some(nl_idx) = list.find_byte(unread, rb.scanned, len, b'\n') else {
+                rb.scanned = len
                 return Ok(None)
             }
             let line_end = if nl_idx > 0 && unread[nl_idx - 1] == b'\r' {
@@ -82,6 +86,7 @@ pub fn read_buffer_read_message(
             (nl_idx, take outcome)
         }
         let _ = bitpack.consume(mut rb.queue, nl_idx + 1)
+        rb.scanned = 0
         let Some(take decoded) = take outcome else {
             continue
         }

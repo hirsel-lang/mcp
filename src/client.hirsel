@@ -160,6 +160,15 @@ fn send_raw(mut cl: Client, take msg: types.JsonRpcMessage) -> Result[(), errors
     }
 }
 
+// The rest of an oversized message is still in flight, so the framing is lost and the transport
+// closes, as the TS SDK's stdio transports do.
+fn oversized(limit: u64) -> errors.McpError {
+    let mut text = string.from("Server message exceeds the ")
+    string.push(mut text, "\(limit)")
+    string.push(mut text, "-byte read buffer")
+    Sdk(errors.sdk_error(ConnectionClosed, text))
+}
+
 fn recv_raw(mut cl: Client, until: Until) -> Result[types.JsonRpcMessage, errors.McpError] waits {
     let Some(take tr) = replace(mut cl.transport_end, None) else {
         return Error(Sdk(errors.sdk_error(NotConnected, "Client transport is not connected")))
@@ -192,6 +201,10 @@ fn recv_raw(mut cl: Client, until: Until) -> Result[types.JsonRpcMessage, errors
                 Error(
                     TimedOut,
                 ) => Error(Sdk(errors.sdk_error(RequestTimeout, "Request timed out"))),
+                Error(BufferOverflow(limit)) => {
+                    close(mut cl)
+                    Error(oversized(limit))
+                },
                 Error(_) => {
                     Error(Sdk(errors.sdk_error(ConnectionClosed, "Failed to read from pipe")))
                 },
@@ -212,6 +225,10 @@ fn recv_raw(mut cl: Client, until: Until) -> Result[types.JsonRpcMessage, errors
                 Error(
                     TimedOut,
                 ) => Error(Sdk(errors.sdk_error(RequestTimeout, "Request timed out"))),
+                Error(BufferOverflow(limit)) => {
+                    close(mut cl)
+                    Error(oversized(limit))
+                },
                 Error(_) => {
                     Error(Sdk(errors.sdk_error(ConnectionClosed, "Failed to read from stdin")))
                 },
@@ -260,6 +277,10 @@ fn handle_inbound_server_request(cl: Client, req: types.JsonRpcRequest) -> types
                     },
                 }
             }
+            return types.make_error_response(
+                Some(take req_id),
+                errors.protocol_error(InvalidParams, "Invalid sampling params"),
+            )
         }
     }
     if req.method == "elicitation/create" {
@@ -524,6 +545,14 @@ pub fn connect_stdio(
 }
 
 fn perform_initialize(mut cl: Client) -> Result[types.InitializeResult, errors.McpError] waits {
+    let opened = negotiate(mut cl)
+    if let Error(_) = opened {
+        close(mut cl)
+    }
+    take opened
+}
+
+fn negotiate(mut cl: Client) -> Result[types.InitializeResult, errors.McpError] waits {
     let legacy = constants.legacy_protocol_versions(cl.supported_protocol_versions)
     let requested_version = if list.len(legacy) > 0 {
         string.from(legacy[0])

@@ -254,14 +254,37 @@ fn finish(
     }
 }
 
+// The answer to a request the server sends on a call's stream, which only session versions
+// allow. This client declares no capabilities, so `ping` is the one method it has.
+fn server_request_reply(data: Bytes) -> Option[String] {
+    let Some(source) = string.view_utf8(data) else {
+        return None
+    }
+    let Ok(rpc.Request(id: take maybe_id, method: take method, ..)) = rpc.request(source) else {
+        return None
+    }
+    let Some(take id) = take maybe_id else {
+        return None
+    }
+    Some(
+        if method == "ping" {
+            rpc.encode_initialize_result(id, map.new())
+        } else {
+            rpc.encode_fault(rpc.fault(Some(take id), -32601, "Method not found"))
+        },
+    )
+}
+
 fn read_events(
     mut connection: std.http_client.Connection,
     id: rpc.Id,
     stateless_result: bool,
     event_max: u64,
     on_notice: scoped fn(Notice) -> bool,
+    answer: scoped fn(String) waits,
 ) -> Result[String, Error] waits {
     let mut decoder = std.sse.decoder(event_max)
+    let mut asked: List[String] = list.new()
     let mut chunk: Bytes = list.with_capacity(8192)
     let mut terminal: Option[String] = None
     loop {
@@ -277,6 +300,12 @@ fn read_events(
                 // 2025-11-25 servers prime a stream with an event ID and empty data.
                 if name != b"message" || list.len(data) == 0 {
                     return Continue
+                }
+                if !stateless_result {
+                    if let Some(take reply) = server_request_reply(data) {
+                        list.push(mut asked, take reply)
+                        return Continue
+                    }
                 }
                 match response_message(data) {
                     Ok(Notification(take method, take params_fields)) => {
@@ -298,6 +327,10 @@ fn read_events(
                 }
             },
         )
+        for reply in asked {
+            answer(reply)
+        }
+        list.clear(mut asked)
         match take fed {
             Ok(Stopped(_)) => return Ok(option.unwrap(take terminal)),
             Ok(Consumed(_)) => list.clear(mut chunk),
@@ -385,6 +418,44 @@ fn post(
         },
         None => rpc.encode_call(None, method, params),
     }
+    transmit(
+        n,
+        clock,
+        peer,
+        session,
+        take bearer,
+        take id,
+        method,
+        params,
+        mirrored,
+        opening,
+        body,
+        body_max,
+        event_max,
+        deadline,
+        on_notice,
+    )
+}
+
+fn transmit(
+    n: Net,
+    clock: Clock,
+    peer: Endpoint,
+    session: Session,
+    take bearer: Option[Secret[Bytes]],
+    take id: Option[rpc.Id],
+    method: String,
+    params: rpc.Fields,
+    mirrored: List[(String, String)],
+    opening: bool,
+    body: String,
+    body_max: u64,
+    event_max: u64,
+    deadline: u64,
+    on_notice: scoped fn(Notice) -> bool,
+) -> Result[Reply, Error] waits {
+    let stateless_mode = session.version == rpc.REVISION
+    let answering = shared(bearer)
     let mut headers: List[std.http_client.Header] = list.new()
     list.push(mut headers, header("Content-Type", "application/json"))
     list.push(mut headers, header("Accept", "application/json, text/event-stream"))
@@ -503,7 +574,32 @@ fn post(
         return Error(Http(status))
     }
     if status == 200 && events {
-        let answer = read_events(mut connection, call_id, stateless_mode, event_max, on_notice)?
+        let answer = read_events(
+            mut connection,
+            call_id,
+            stateless_mode,
+            event_max,
+            on_notice,
+            scoped fn(reply: String) waits {
+                let _ = transmit(
+                    n,
+                    clock,
+                    peer,
+                    session,
+                    shared(answering),
+                    None,
+                    "",
+                    map.new(),
+                    list.new(),
+                    opening,
+                    reply,
+                    body_max,
+                    event_max,
+                    deadline,
+                    ignore,
+                )
+            },
+        )?
         return Ok(Reply(status, headers: take fields, body: take answer))
     }
     if !json {

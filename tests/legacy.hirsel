@@ -6,7 +6,8 @@
 // - notifications/initialized is a notification, answered 202 with no body,
 //   and requests before it are refused.
 // - a request on a terminated session gets 404.
-// It ends the session after one tools/list.
+// - a ping it sends on a call's stream is answered by a POST.
+// It ends the session after one tools/list and that answer.
 const SIM_MEMORY: u64 = 1048576
 
 const SIM_SESSION: String = "sim-7f3a"
@@ -60,8 +61,12 @@ fn bad_request() -> Bytes {
     sim_reply(400, "Bad Request", "", "")
 }
 
-// phase: 0 before initialize, 1 initialized response sent, 2 ready, 3 ended.
+// phase: 0 before initialize, 1 initialized response sent, 2 ready, 3 ping unanswered, 4 ended.
 fn sim_answer(wire: Bytes, h: std.http1.Head, body: String, mut phase: u8) -> (u16, Bytes) {
+    if phase == 3 && body == "{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"result\":{}}" {
+        phase = 4
+        return (202, sim_reply(202, "Accepted", "", ""))
+    }
     let Ok(take request) = rpc.request(body) else {
         return (400, bad_request())
     }
@@ -102,7 +107,7 @@ fn sim_answer(wire: Bytes, h: std.http1.Head, body: String, mut phase: u8) -> (u
     let Some(take presented) = session else {
         return (400, no_session())
     }
-    if phase == 0 || phase == 3 || presented != string.as_bytes(SIM_SESSION) {
+    if phase == 0 || phase == 4 || presented != string.as_bytes(SIM_SESSION) {
         return (404, sim_reply(404, "Not Found", "", ""))
     }
     if sim_field(wire, h, b"mcp-protocol-version")
@@ -126,7 +131,9 @@ fn sim_answer(wire: Bytes, h: std.http1.Head, body: String, mut phase: u8) -> (u
         return (400, bad_request())
     }
     phase = 3
-    let mut event = string.from("event: message\nid: 1\ndata: {\"jsonrpc\":\"2.0\",\"id\":")
+    let mut event = string.from(
+        "data: {\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"method\":\"ping\"}\n\nevent: message\nid: 1\ndata: {\"jsonrpc\":\"2.0\",\"id\":",
+    )
     string.push(mut event, sim_id(call_id))
     string.push(
         mut event,
@@ -135,66 +142,51 @@ fn sim_answer(wire: Bytes, h: std.http1.Head, body: String, mut phase: u8) -> (u
     (200, sim_reply(200, "OK", "Content-Type: text/event-stream\r\nX-Trace: t-42\r\n", event))
 }
 
-fn sim_exchange(
-    mut listener: Listener,
+fn sim_receive(
+    mut input: ReadHalf,
     until: Until,
-    mut phase: u8,
-    mut log: String,
-) -> bool waits {
-    let Ok((sock, _)) = host.accept(mut listener, until) else {
-        return false
-    }
-    let (rx, tx) = net.split(take sock)
-    let mut input = take rx
-    let mut output = take tx
-    let mut wire: Bytes = list.with_capacity(8192)
-    let mut h = std.http1.head()
+    mut wire: Bytes,
+    mut h: std.http1.Head,
+) -> Option[String] waits {
     loop {
         match std.http1.request(wire, mut h) {
             Complete => break,
             Partial => (),
-            _ => return false,
+            _ => return None,
         }
         let room = 8192 - list.len(wire)
         let Ok(got) = host.recv_bounded(mut input, mut wire, room, until) else {
-            return false
+            return None
         }
         if room == 0 || got == 0 {
-            return false
+            return None
         }
     }
     let mut length: u64 = 0
     if let Some(raw) = sim_field(wire, h, b"content-length") {
         let Ok(n) = int.parse_decimal_span(raw, 0, list.len(raw), 8192) else {
-            return false
+            return None
         }
         length = n
     }
     while list.len(wire) < h.end + length {
         let left = h.end + length - list.len(wire)
         let Ok(got) = host.recv_bounded(mut input, mut wire, left, until) else {
-            return false
+            return None
         }
         if got == 0 {
-            return false
+            return None
         }
     }
     let Ok(
         body,
     ) = string.from_utf8(std.http.copy_bytes(list.slice(wire, h.end, h.end + length))) else {
-        return false
+        return None
     }
-    let method = match rpc.request(body) {
-        Ok(rpc.Request(method: take m, ..)) => take m,
-        Error(_) => string.from("?"),
-    }
-    let (status, response) = sim_answer(wire, h, body, mut phase)
-    if string.byte_len(log) != 0 {
-        string.push(mut log, ";")
-    }
-    string.push(mut log, method)
-    string.push(mut log, " ")
-    string.push(mut log, "\(status)")
+    Some(take body)
+}
+
+fn sim_send(mut output: WriteHalf, response: Bytes, until: Until) -> bool waits {
     let mut sent: u64 = 0
     while sent < list.len(response) {
         let Ok(
@@ -215,13 +207,44 @@ fn sim_exchange(
     true
 }
 
+fn sim_exchange(
+    mut listener: Listener,
+    until: Until,
+    mut phase: u8,
+    mut log: String,
+) -> bool waits {
+    let Ok((sock, _)) = host.accept(mut listener, until) else {
+        return false
+    }
+    let (rx, tx) = net.split(take sock)
+    let mut input = take rx
+    let mut output = take tx
+    let mut wire: Bytes = list.with_capacity(8192)
+    let mut h = std.http1.head()
+    let Some(take body) = sim_receive(mut input, until, mut wire, mut h) else {
+        return false
+    }
+    let method = match rpc.request(body) {
+        Ok(rpc.Request(method: take m, ..)) => take m,
+        Error(_) => string.from("?"),
+    }
+    let (status, response) = sim_answer(wire, h, body, mut phase)
+    if string.byte_len(log) != 0 {
+        string.push(mut log, ";")
+    }
+    string.push(mut log, method)
+    string.push(mut log, " ")
+    string.push(mut log, "\(status)")
+    sim_send(mut output, response, until)
+}
+
 fn sim_serve(take job: Sim) -> String waits {
     let Sim(listener: take site, clock, deadline) = take job
     let until = At(clock, deadline)
     let mut listener = take site
     let mut phase: u8 = 0
     let mut log = string.new()
-    for _ in 0u64 .. 5u64 {
+    for _ in 0u64 .. 6u64 {
         if !sim_exchange(mut listener, until, mut phase, mut log) {
             string.push(mut log, ";broken")
             break
@@ -333,7 +356,7 @@ fn legacy_session_handshake(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] wa
         fail(take problem)
     }
     if log
-        != "server/discover 400;initialize 200;notifications/initialized 202;tools/list 200;tools/list 404" {
+        != "server/discover 400;initialize 200;notifications/initialized 202;tools/list 200;? 202;tools/list 404" {
         fail(take log)
     }
     Ok(())

@@ -32,6 +32,12 @@ jobs:
         hirsel.ai/mcp@1/laws/dynamic_catalog_reloads_only_on_change
         hirsel.ai/mcp@1/example/mount_a_bearer_endpoint
         hirsel.ai/mcp@1/example/read_tool_catalog
+        hirsel.ai/mcp@1/laws/a_full_inbox_is_refused
+        hirsel.ai/mcp@1/laws/a_refused_version_closes_the_transport
+        hirsel.ai/mcp@1/laws/an_oversized_line_closes_the_pipe
+        hirsel.ai/mcp@1/laws/redirects_keep_session_and_bearer_at_their_peer
+        hirsel.ai/mcp@1/laws/resumption_keeps_the_request_deadline
+        hirsel.ai/mcp@1/laws/session_client_follows_its_peer
         hirsel.ai/mcp@1/laws/bearer_admission
         hirsel.ai/mcp@1/laws/bearer_admit_waits_on_claim_policy
         hirsel.ai/mcp@1/laws/catalog_reloads_after_same_size_and_mtime_rename
@@ -67,4 +73,4 @@ jobs:
         hirsel.ai/mcp@1/tests/test_uri_template_expansions
         hirsel.ai/mcp@1/tests/test_uri_template_is_template
         hirsel.ai/mcp@1/tests/test_uri_template_matching
-      floors: '{". --grant Fs --grant Clock --grant Random --grant Tasks --grant Net --grant Telemetry": 41}'
+      floors: '{". --grant Fs --grant Clock --grant Random --grant Tasks --grant Net --grant Telemetry": 47}'

@@ -1,0 +1,482 @@
+// Clients against peers that answer from a script on loopback. The rules are the MCP
+// 2025-11-25 and 2025-06-18 transport and lifecycle pages.
+type Answer: send {
+    status: u16,
+    reason: String,
+    fields: String,
+    /// `#` stands for the id of the request being answered.
+    body: String,
+}
+
+type Script: send {
+    listener: Listener,
+    clock: Clock,
+    deadline: u64,
+    answers: List[Answer],
+}
+
+fn scripted(status: u16, reason: String, fields: String, body: String) -> Answer {
+    Answer(
+        status,
+        reason: string.from(reason),
+        fields: string.from(fields),
+        body: string.from(body),
+    )
+}
+
+fn with_id(body: String, id: Option[rpc.Id]) -> String {
+    let mut out: Bytes = list.with_capacity(string.byte_len(body) + 16)
+    for b in string.as_bytes(body) {
+        if b == b'#' {
+            if let Some(known) = id {
+                list.append(mut out, string.as_bytes(sim_id(known)))
+            }
+        } else {
+            list.push(mut out, b)
+        }
+    }
+    result.unwrap(string.from_utf8(take out))
+}
+
+/// Answers one connection per entry and returns, for each, the HTTP method, the JSON-RPC
+/// method (or the id a result answers) and the session it named.
+fn play(take job: Script) -> String waits {
+    let Script(listener: take site, clock, deadline, answers) = take job
+    let until = At(clock, deadline)
+    let mut listener = take site
+    let mut log = string.new()
+    for next in answers {
+        let Ok((sock, _)) = host.accept(mut listener, until) else {
+            string.push(mut log, "unreached;")
+            return take log
+        }
+        let (rx, tx) = net.split(take sock)
+        let mut input = take rx
+        let mut output = take tx
+        let mut wire: Bytes = list.with_capacity(8192)
+        let mut h = std.http1.head()
+        let Some(take body) = sim_receive(mut input, until, mut wire, mut h) else {
+            string.push(mut log, "unread;")
+            return take log
+        }
+        let mut id: Option[rpc.Id] = None
+        string.push(
+            mut log,
+            result
+                .unwrap(string
+                .from_utf8(std.http.copy_bytes(list.slice(wire, h.method.start, h.method.end)))),
+        )
+        string.push(mut log, " ")
+        match rpc.request(body) {
+            Ok(rpc.Request(id: take named, method: take method, ..)) => {
+                id = take named
+                string.push(mut log, method)
+            },
+            Error(_) => if let Ok(ResultResponse(reply)) = stdio.deserialize_message(body) {
+                if let StrId(asked) = reply.id {
+                    string.push(mut log, "result for ")
+                    string.push(mut log, asked)
+                }
+            },
+        }
+        string.push(mut log, " ")
+        match sim_field(wire, h, b"mcp-session-id") {
+            Some(take sid) => string.push(mut log, result.unwrap(string.from_utf8(take sid))),
+            None => string.push(mut log, "-"),
+        }
+        string.push(mut log, ";")
+        let reply = sim_reply(next.status, next.reason, next.fields, with_id(next.body, id))
+        if !sim_send(mut output, reply, until) {
+            string.push(mut log, "unsent;")
+            return take log
+        }
+    }
+    take log
+}
+
+fn demand(holds: bool, what: String) {
+    if !holds {
+        fail(string.from(what))
+    }
+}
+
+const JSON_FIELDS: String = "Content-Type: application/json\r\n"
+
+const SSE_FIELDS: String = "Content-Type: text/event-stream\r\n"
+
+const INITIALIZED: String =
+    "{\"jsonrpc\":\"2.0\",\"id\":#,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"serverInfo\":{\"name\":\"peer\",\"version\":\"1\"}}}"
+
+const UNSUPPORTED: String =
+    "{\"jsonrpc\":\"2.0\",\"id\":#,\"result\":{\"protocolVersion\":\"1999-01-01\",\"capabilities\":{},\"serverInfo\":{\"name\":\"peer\",\"version\":\"1\"}}}"
+
+fn scripted_client(n: Net, c: Clock, address: Addr) -> streamable_http.StreamableHttpClient {
+    streamable_http.http_client_new(
+        n,
+        c,
+        address,
+        "127.0.0.1",
+        "/mcp",
+        types.implementation("scripted", "1"),
+        types.empty_client_capabilities(),
+    )
+}
+
+fn failed_with[T](outcome: Result[T, errors.McpError], code: errors.SdkErrorCode) -> bool {
+    match outcome {
+        Error(Sdk(e)) => e.code == code,
+        _ => false,
+    }
+}
+
+/// bug: a call's stream carries a server `ping` nobody answers, an event of another name is
+/// read as the reply, a session id on a later response replaces the session, a reconnect
+/// sends the ended session's id, and a version the client never offered is accepted.
+/// oracle: "Session Management" and "Sending Messages to the Server" (the id comes from the
+/// InitializeResult response), "Ping" (the receiver MUST respond), "Version Negotiation" (the
+/// client SHOULD disconnect), and the SSE rule that an event's type picks its listener.
+@test
+fn session_client_follows_its_peer(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+    let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
+    let mut assigned = string.from(JSON_FIELDS)
+    string.push(mut assigned, "Mcp-Session-Id: first\r\n")
+    let mut stray = string.from(SSE_FIELDS)
+    string.push(mut stray, "Mcp-Session-Id: stray\r\n")
+    let peer = task.spawn(
+        tasks,
+        bytes 1048576,
+        Script(
+            listener: take site,
+            clock: c,
+            deadline: host.mono_ns(c) + 20000000000,
+            answers: [
+                scripted(200, "OK", assigned, INITIALIZED),
+                scripted(202, "Accepted", "Mcp-Session-Id: stray\r\n", ""),
+                scripted(
+                    200,
+                    "OK",
+                    stray,
+                    "event: draft\ndata: {\"jsonrpc\":\"2.0\",\"id\":#,\"error\":{\"code\":1,\"message\":\"draft\"}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"method\":\"ping\"}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":#,\"result\":{}}\n\n",
+                ),
+                scripted(202, "Accepted", "", ""),
+                scripted(200, "OK", JSON_FIELDS, "{\"jsonrpc\":\"2.0\",\"id\":#,\"result\":{}}"),
+                scripted(200, "OK", assigned, UNSUPPORTED),
+            ],
+        ),
+        play,
+    )
+    let mut cl = scripted_client(n, c, address)
+    demand(result.is_ok(streamable_http.http_client_connect(mut cl)), "connect")
+    demand(
+        result.is_ok(streamable_http.http_client_ping(mut cl)),
+        "the ping whose stream carries a server ping",
+    )
+    demand(result.is_ok(streamable_http.http_client_ping(mut cl)), "the second ping")
+    demand(
+        failed_with(streamable_http.http_client_connect(mut cl), EraNegotiationFailed),
+        "an unsupported version was accepted",
+    )
+    demand(cl.session_id == None, "a refused session was kept")
+    let log = result.unwrap(task.join(take peer))
+    if log
+        != "POST initialize -;POST notifications/initialized first;POST ping first;POST result for s1 first;POST ping first;POST initialize -;" {
+        fail(take log)
+    }
+    Ok(())
+}
+
+/// bug: a stream that ends early names a long `retry`, and the request outlives its timeout.
+/// oracle: "Timeouts": the sender stops waiting once its timeout passes.
+@test
+fn resumption_keeps_the_request_deadline(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+    let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
+    let peer = task.spawn(
+        tasks,
+        bytes 1048576,
+        Script(
+            listener: take site,
+            clock: c,
+            deadline: host.mono_ns(c) + 20000000000,
+            answers: [scripted(200, "OK", SSE_FIELDS, "id: e1\nretry: 600000\ndata:\n\n")],
+        ),
+        play,
+    )
+    let mut cl = scripted_client(n, c, address)
+    cl.timeout_ms = 500
+    demand(
+        failed_with(streamable_http.http_client_ping(mut cl), RequestTimeout),
+        "the request outlived its timeout",
+    )
+    let _ = result.unwrap(task.join(take peer))
+    Ok(())
+}
+
+/// bug: a redirect carries the session id, a caller's header or the bearer to another host.
+/// oracle: RFC 9110 section 15.4 leaves following to the client; no other peer is contacted.
+@test
+fn redirects_keep_session_and_bearer_at_their_peer(
+    n: Net,
+    c: Clock,
+    tasks: Tasks,
+) -> Result[(), ()] waits {
+    let (mut elsewhere, other) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
+    let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
+    let mut moved = string.from("Location: http://127.0.0.1:")
+    string.push(mut moved, "\(other.port)/mcp\r\n")
+    let end = host.mono_ns(c) + 20000000000
+    let peer = task.spawn(
+        tasks,
+        bytes 1048576,
+        Script(
+            listener: take site,
+            clock: c,
+            deadline: end,
+            answers: [
+                scripted(307, "Temporary Redirect", moved, ""),
+                scripted(200, "OK", SSE_FIELDS, "id: e1\nretry: 1\ndata:\n\n"),
+                scripted(307, "Temporary Redirect", moved, ""),
+                scripted(308, "Permanent Redirect", moved, ""),
+            ],
+        ),
+        play,
+    )
+    let mut cl = scripted_client(n, c, address)
+    cl.session_id = Some(string.from("held"))
+    streamable_http.http_client_add_header(mut cl, "Authorization", "Bearer synthetic")
+    demand(result.is_err(streamable_http.http_client_ping(mut cl)), "a redirected POST succeeded")
+    demand(
+        result.is_err(streamable_http.http_client_ping(mut cl)),
+        "a redirected resumption succeeded",
+    )
+    let mut authority = string.from("127.0.0.1:")
+    string.push(mut authority, "\(address.port)")
+    let endpoint = streamable_http.Endpoint(
+        address,
+        authority: take authority,
+        target: string.from("/mcp"),
+        origin: string.from("http://mcp.local"),
+        security: Plain,
+    )
+    let identity = rpc.Identity(name: string.from("scripted"), version: string.from("1"))
+    demand(
+        result
+            .is_err(streamable_http.connect(
+            n,
+            c,
+            endpoint,
+            None,
+            identity,
+            SIM_MEMORY,
+            65536,
+            end,
+        )),
+        "a redirected handshake succeeded",
+    )
+    let log = result.unwrap(task.join(take peer))
+    if log != "POST ping held;POST ping held;GET  held;POST server/discover -;" {
+        fail(take log)
+    }
+    demand(
+        result.is_err(host.accept(mut elsewhere, At(c, host.mono_ns(c) + 50000000))),
+        "the redirect target was contacted",
+    )
+    Ok(())
+}
+
+type Held: send {
+    net: Net,
+    clock: Clock,
+    address: Addr,
+    session: Sender[String],
+}
+
+fn call_hold(take job: Held) waits {
+    let mut cl = scripted_client(job.net, job.clock, job.address)
+    if let Ok(_) = streamable_http.http_client_connect(mut cl) {
+        let _ = channel.send(job.session, option.unwrap(clone(cl.session_id)))
+        let _ = streamable_http.http_client_call_tool(mut cl, "hold", None)
+    }
+}
+
+fn holding_server() -> server.McpServer {
+    let mut srv = server.new(types.implementation("holding", "1"))
+    result
+        .unwrap(server.register_tool(
+        mut srv,
+        types.Tool(
+            name: string.from("hold"),
+            title: None,
+            description: None,
+            input_schema: types.empty_input_schema(),
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            meta: None,
+        ),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut _ctx: server.RequestContext,
+        ) -> Result[types.CallToolResult, errors.ProtocolError] waits {
+            let (open, never): (Sender[u64], Receiver[u64]) = channel.new(1)
+            let _ = channel.receive(never)
+            drop(take open)
+            Ok(types.call_tool_text("held"))
+        },
+    ))
+    take srv
+}
+
+/// bug: one session's handler stops reading its replies and the engine waits on it, so no
+/// session is served.
+/// oracle: "Multiple Connections": a refused message is answered, here with 503.
+@test
+fn a_full_inbox_is_refused(n: Net, c: Clock, tasks: Tasks, random: Random) -> Result[(), ()] waits {
+    let (quiet, _) = provide.stderr(bytes 0, None)
+    let running = result
+        .unwrap(streamable_http.start_server(
+        n,
+        std.net.localhost(0),
+        c,
+        tasks,
+        quiet,
+        random,
+        fn() -> server.McpServer {
+            holding_server()
+        },
+        streamable_http.default_server_config(),
+    ))
+    let (session_tx, session_rx): (Sender[String], Receiver[String]) = channel.new(1)
+    let holder = task.spawn(
+        tasks,
+        bytes 4194304,
+        Held(net: n, clock: c, address: running.addr, session: take session_tx),
+        call_hold,
+    )
+    let Ok(take session) = channel.receive(session_rx) else {
+        fail("no session")
+    }
+    let mut cl = scripted_client(n, c, running.addr)
+    cl.timeout_ms = 10000
+    let headers: List[
+        (String, String),
+    ] = [
+        (string.from("Content-Type"), string.from("application/json")),
+        (string.from("Accept"), string.from("application/json, text/event-stream")),
+        (string.from("Mcp-Session-Id"), take session),
+    ]
+    let reply = b"{\"jsonrpc\":\"2.0\",\"id\":\"none\",\"result\":{}}"
+    let end = host.mono_ns(c) + 20000000000
+    let mut status: u16 = 202
+    while status == 202 && host.mono_ns(c) < end {
+        match streamable_http.http_client_raw_exchange(cl, "POST", headers, reply) {
+            Ok((got, _, _, _)) => {
+                status = got
+            },
+            Error(_) => fail("the engine stopped answering"),
+        }
+    }
+    demand(status == 503, "a full inbox was not refused")
+    let _ = task.cancel_join(take holder)
+    streamable_http.stop_server(take running)
+    Ok(())
+}
+
+type Refuser: send {
+    clock: Clock,
+    end: transport.TransportChannel,
+}
+
+fn refuse_version(take job: Refuser) -> bool waits {
+    let Ok(Request(req)) = transport.receive(job.end) else {
+        return false
+    }
+    let id = types.encode_message(Request(req))
+    let asked = result.unwrap(rpc.request(id))
+    let line = with_id(UNSUPPORTED, asked.id)
+    if result.is_err(transport.send(job.end, result.unwrap(stdio.deserialize_message(line)))) {
+        return false
+    }
+    match transport.receive_until(job.end, At(job.clock, host.mono_ns(job.clock) + 10000000000)) {
+        Error(Closed) => true,
+        _ => false,
+    }
+}
+
+/// bug: a client that refuses the server's version leaves the transport open, so the server
+/// waits for it forever.
+/// oracle: "Version Negotiation": the client SHOULD disconnect.
+@test
+fn a_refused_version_closes_the_transport(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+    let (take near, take far) = transport.in_memory_pair(4)
+    let peer = task.spawn(tasks, bytes 1048576, Refuser(clock: c, end: take far), refuse_version)
+    let mut cl = client.new(types.implementation("scripted", "1"), client.default_options())
+    demand(
+        result.is_err(client.connect_channel(mut cl, take near)),
+        "an unsupported version was accepted",
+    )
+    demand(result.unwrap(task.join(take peer)), "the peer still holds an open transport")
+    Ok(())
+}
+
+fn flood(take job: Script) -> bool waits {
+    let Script(listener: take site, clock, deadline, ..) = take job
+    let until = At(clock, deadline)
+    let mut listener = take site
+    let Ok((sock, _)) = host.accept(mut listener, until) else {
+        return false
+    }
+    let (rx, tx) = net.split(take sock)
+    let mut input = take rx
+    let mut output = take tx
+    let mut asked: Bytes = list.with_capacity(8192)
+    let Ok(_) = host.recv_bounded(mut input, mut asked, 8192, until) else {
+        return false
+    }
+    let mut block: Bytes = list.with_capacity(65536)
+    while list.len(block) < 65536 {
+        list.push(mut block, b' ')
+    }
+    let mut left = constants.STDIO_DEFAULT_MAX_BUFFER_SIZE + 1
+    while left > 0 {
+        let part = order.min(left, 65536)
+        if !sim_send(mut output, list.slice(block, 0, part), until) {
+            return false
+        }
+        left -= part
+    }
+    list.clear(mut asked)
+    match host.recv_bounded(mut input, mut asked, 8192, until) {
+        Ok(got) => got == 0,
+        Error(TimedOut) => false,
+        Error(_) => true,
+    }
+}
+
+/// bug: a line longer than the read buffer reads as an unexplained failure and leaves the
+/// client connected in the middle of it.
+/// oracle: the framing rule that messages are delimited by newlines, and the buffer's limit.
+@test
+fn an_oversized_line_closes_the_pipe(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+    let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 1))
+    let end = host.mono_ns(c) + 30000000000
+    let peer = task.spawn(
+        tasks,
+        bytes 1048576,
+        Script(listener: take site, clock: c, deadline: end, answers: list.new()),
+        flood,
+    )
+    let (reader, writer) = net.split(result.unwrap(host.connect(n, address, At(c, end))))
+    let mut cl = client.new(types.implementation("scripted", "1"), client.default_options())
+    match client.connect_pipes(mut cl, take writer, take reader) {
+        Error(Sdk(e)) => {
+            demand(e.code == ConnectionClosed, "wrong error code")
+            demand(
+                e.message == "Server message exceeds the 10485760-byte read buffer",
+                "wrong error message",
+            )
+        },
+        _ => fail("an oversized line was accepted"),
+    }
+    demand(result.unwrap(task.join(take peer)), "the peer still holds an open transport")
+    Ok(())
+}

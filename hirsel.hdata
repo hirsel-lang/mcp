@@ -71,6 +71,7 @@ pkg_v1.Workspace(
                 ("tests/test_streamable_http.hirsel", "tests"),
                 ("tests/rpc.hirsel", "laws"),
                 ("tests/legacy.hirsel", "laws"),
+                ("tests/peers.hirsel", "laws"),
                 ("tests/composition.hirsel", "laws"),
                 ("tests/place.hirsel", "laws"),
                 ("tests/bearer.hirsel", "laws"),
