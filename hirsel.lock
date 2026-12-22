@@ -48,8 +48,8 @@ pkg_v1.Lock(
         ("hirsel.ai/json_value@1", LockRow(
             kind: Published(
                 version: "1.0.4",
-                root: "sha256:78109f886e9f0715e79b22f5e4c4ab377275f5b9158307ff05472e00ea7287db",
-                source: Git(url: "https://github.com/hirsel-lang/formats", rev: "2afdde9d97041a005012b7c9d0b918fcbe8a1d27", dir: Some("packages/json_value")),
+                root: "sha256:958770cefcb7972295dabf4b09f2224e8b177831d1415b706eaa85f2d54ee9e7",
+                source: Git(url: "https://github.com/hirsel-lang/formats", rev: "a7a42c8e933ade8e079636d43cd13e4d5104bdd5", dir: Some("packages/json_value")),
             ),
             edges: ["std@1"],
         )),
