@@ -422,6 +422,153 @@ describe('Specification examples', () => {
 });
 
 // ============================================================================
+// Published 2025-11-25 schema
+// ============================================================================
+
+type Schema = { [key: string]: any };
+
+// The codec that reads each definition. Every other definition must be used by one of these.
+const SCHEMA_CODECS: Record<string, string> = {
+    CallToolRequestParams: 'call_tool_params',
+    CallToolResult: 'call_tool_result',
+    CancelTaskResult: 'task_result',
+    CancelledNotificationParams: 'cancelled_params',
+    ClientCapabilities: 'client_capabilities',
+    CompleteRequestParams: 'complete_params',
+    CompleteResult: 'complete_result',
+    ContentBlock: 'content_block',
+    CreateMessageRequestParams: 'create_message_params',
+    CreateMessageResult: 'create_message_result',
+    CreateTaskResult: 'create_task_result',
+    ElicitRequestParams: 'elicit_params',
+    ElicitResult: 'elicit_result',
+    GetPromptResult: 'get_prompt_result',
+    GetTaskResult: 'task_result',
+    InitializeRequestParams: 'initialize_params',
+    InitializeResult: 'initialize_result',
+    ListPromptsResult: 'list_prompts_result',
+    ListResourceTemplatesResult: 'list_resource_templates_result',
+    ListResourcesResult: 'list_resources_result',
+    ListRootsResult: 'list_roots_result',
+    ListTasksResult: 'list_tasks_result',
+    ListToolsResult: 'list_tools_result',
+    LoggingMessageNotificationParams: 'logging_message',
+    ProgressNotificationParams: 'progress_params',
+    ReadResourceResult: 'read_resource_result',
+    SamplingMessage: 'sampling_message',
+    ServerCapabilities: 'server_capabilities',
+    TaskStatusNotificationParams: 'task_status_params',
+    // Requests and notifications without a codec of their own are read as messages.
+    ClientNotification: 'message',
+    ClientRequest: 'message',
+    JSONRPCMessage: 'message',
+    ServerNotification: 'message',
+    ServerRequest: 'message',
+    URLElicitationRequiredError: 'message'
+};
+
+// Definitions no codec reads: aliases and unions the schema writes out where it uses them, base
+// types the others copy their members from, unions of results that have codecs, and the metadata
+// key's value, which stays inside `_meta`.
+const SCHEMA_BASES = [
+    'BaseMetadata', 'ClientResult', 'Cursor', 'EmptyResult', 'EnumSchema', 'GetTaskPayloadResult', 'Icons',
+    'JSONRPCResponse', 'MultiSelectEnumSchema', 'Notification', 'NotificationParams', 'PaginatedRequest',
+    'PaginatedResult', 'RelatedTaskMetadata', 'Request', 'RequestParams', 'ResourceContents',
+    'ResourceRequestParams', 'ServerResult', 'SingleSelectEnumSchema', 'TaskAugmentedRequestParams'
+];
+
+// The schema leaves results open, and says of both capability sets that they are not closed.
+const isOpen = (name: string) => name.endsWith('Result') || name.endsWith('Capabilities');
+const UNKNOWN = { 'example.com/unknown': { id: 7 } };
+
+const copy = <T>(value: T): T => structuredClone(value);
+
+// Values that between them have every member and every alternative of `schema`. The first has every
+// member at once; `least` has the required ones alone.
+function instances(defs: Record<string, Schema>, schema: Schema | true, used: Set<string>, least = false): Json[] {
+    if (schema === true) return [[1]];
+    const values = (s: Schema | true) => instances(defs, s, used, least);
+    if (schema.$ref) {
+        const name = schema.$ref.split('/').pop() as string;
+        used.add(name);
+        return values(defs[name]);
+    }
+    if ('const' in schema) return [schema.const];
+    if (schema.enum) return schema.enum;
+    if (schema.anyOf) return schema.anyOf.flatMap(values);
+    if (schema.allOf) {
+        const parts = schema.allOf.map(values) as JsonObject[][];
+        const base = Object.assign({}, ...parts.map(part => part[0]));
+        return [base, ...parts.flatMap(part => part.slice(1).map(value => ({ ...copy(base), ...value })))];
+    }
+    if (Array.isArray(schema.type)) return schema.type.flatMap((type: string) => values({ ...schema, type }));
+    switch (schema.type) {
+        case 'null': return [null];
+        case 'boolean': return [true, false];
+        case 'integer': return [schema.minimum ?? 3];
+        case 'number': return [0.5];
+        case 'string':
+            return [{ byte: 'AA==', uri: 'https://example.com/a', 'uri-template': 'a://{b}' }[schema.format as string] ?? 'a'];
+        case 'array': return values(schema.items).map(item => [item]);
+        case 'object': {
+            const members = Object.entries<Schema>(schema.properties ?? {})
+                .filter(([key]) => !least || schema.required?.includes(key))
+                .map(([key, s]) => [key, values(s)] as [string, Json[]]);
+            if (schema.additionalProperties && !least) members.push(['example.com/a', values(schema.additionalProperties)]);
+            const base = Object.fromEntries(members.map(([key, all]) => [key, all[0]]));
+            if (members.length === 0 && !schema.properties && !least) return [{ 'example.com/a': 1 }];
+            return [base, ...members.flatMap(([key, all]) => all.slice(1).map(value => ({ ...copy(base), [key]: value })))];
+        }
+        case undefined: return [[1]];
+        default: throw new Error(`unhandled schema ${JSON.stringify(schema)}`);
+    }
+}
+
+// The two places where the codecs write another spelling the schema gives the same meaning.
+function schemaRewrite(codec: string, value: any): Json {
+    // A sampling message's only block may stand alone or in a list.
+    const alone = (holder: any) => {
+        if (Array.isArray(holder.content) && holder.content.length === 1) holder.content = holder.content[0];
+    };
+    if (codec === 'elicit_params') value.mode ??= 'form';
+    if (codec === 'create_message_params') value.messages.forEach(alone);
+    if (codec === 'sampling_message' || codec === 'create_message_result') alone(value);
+    return value;
+}
+
+describe('Published 2025-11-25 schema', () => {
+    it('keeps every member and alternative the schema defines, and unknown members where it is open', async () => {
+        const text = await readFile(path.join(__dirname, 'schema-2025-11-25.json'), 'utf8');
+        const defs = JSON.parse(text).$defs as Record<string, Schema>;
+        const oracle = new HirselOracle();
+        const used = new Set([...Object.keys(SCHEMA_CODECS), ...SCHEMA_BASES]);
+        const failures: string[] = [];
+        try {
+            for (const [name, codec] of Object.entries(SCHEMA_CODECS)) {
+                const all = [
+                    ...instances(defs, defs[name], used),
+                    ...instances(defs, defs[name], new Set(), true)
+                ];
+                if (isOpen(name)) all.push({ ...(copy(all[0]) as JsonObject), ...UNKNOWN });
+                for (const value of all) {
+                    const got = await oracle.query<{ value?: Json; error?: string }>({ op: 'recode', codec, value });
+                    try {
+                        assert.equal(got.error, undefined);
+                        assert.deepStrictEqual(got.value, schemaRewrite(codec, copy(value)));
+                    } catch (e) {
+                        failures.push(`${name} as ${codec}: ${JSON.stringify(value)}\n${(e as Error).message}`);
+                    }
+                }
+            }
+        } finally {
+            oracle.close();
+        }
+        assert.deepEqual(Object.keys(defs).filter(name => !used.has(name)), [], 'definitions nothing reads');
+        assert.equal(failures.length, 0, `${failures.length} values changed:\n${failures.join('\n')}`);
+    });
+});
+
+// ============================================================================
 // Suite 1: Differential Oracle (Hirsel vs Official TS SDK)
 // ============================================================================
 

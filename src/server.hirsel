@@ -582,6 +582,7 @@ fn handle_initialize(
         server_info: clone(srv.server_info),
         instructions: take inst,
         meta: None,
+        other: map.new(),
     )
     Ok(types.initialize_result_to_json(res))
 }
@@ -608,7 +609,7 @@ fn handle_discover(
         capabilities: clone(srv.capabilities),
         instructions: take inst,
         cache: types.CacheHint(ttl_ms: Some(0), scope: Some(PrivateCache)),
-        info: types.ResultInfo(complete: true, meta: Some(take meta)),
+        info: types.ResultInfo(complete: true, meta: Some(take meta), other: map.new()),
     )
     Ok(types.discover_result_to_json(res))
 }

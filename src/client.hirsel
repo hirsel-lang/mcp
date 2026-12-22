@@ -250,7 +250,11 @@ fn handle_inbound_server_request(cl: Client, req: types.JsonRpcRequest) -> types
             list.push(mut out, clone(rt))
         }
         let res = types
-            .list_roots_result_to_json(types.ListRootsResult(roots: take out, meta: None))
+            .list_roots_result_to_json(types.ListRootsResult(
+            roots: take out,
+            meta: None,
+            other: map.new(),
+        ))
         return ResultResponse(types.JsonRpcResultResponse(id: take req_id, result: take res))
     }
     if req.method == "sampling/createMessage" {
@@ -636,7 +640,7 @@ pub fn list_tools(
         None => None,
     }
     let raw = request_raw(mut cl, "tools/list", take params)?
-    match types.list_tools_result_from_json(raw) {
+    match types.session_result(take raw, types.list_tools_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListToolsResult"))),
     }
@@ -690,10 +694,11 @@ pub fn call_tool_until(
         arguments: take arguments,
         input_responses: None,
         request_state: None,
+        task: None,
         meta: None,
     ))
     let raw = request_until(mut cl, "tools/call", Some(take params), until)?
-    match types.call_tool_result_from_json(raw) {
+    match types.session_result(take raw, types.call_tool_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid CallToolResult"))),
     }
@@ -713,7 +718,7 @@ pub fn list_resources(
         None => None,
     }
     let raw = request_raw(mut cl, "resources/list", take params)?
-    match types.list_resources_result_from_json(raw) {
+    match types.session_result(take raw, types.list_resources_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListResourcesResult"))),
     }
@@ -763,7 +768,7 @@ pub fn list_resource_templates(
         None => None,
     }
     let raw = request_raw(mut cl, "resources/templates/list", take params)?
-    match types.list_resource_templates_result_from_json(raw) {
+    match types.session_result(take raw, types.list_resource_templates_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => {
             Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListResourceTemplatesResult")))
@@ -779,7 +784,7 @@ pub fn read_resource(
     let mut p: Map[String, json_value.JsonValue] = map.new()
     json_value.obj_set_str(mut p, "uri", uri)
     let raw = request_raw(mut cl, "resources/read", Some(take p))?
-    match types.read_resource_result_from_json(raw) {
+    match types.session_result(take raw, types.read_resource_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ReadResourceResult"))),
     }
@@ -815,7 +820,7 @@ pub fn list_prompts(
         None => None,
     }
     let raw = request_raw(mut cl, "prompts/list", take params)?
-    match types.list_prompts_result_from_json(raw) {
+    match types.session_result(take raw, types.list_prompts_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListPromptsResult"))),
     }
@@ -867,7 +872,7 @@ pub fn get_prompt(
         json_value.obj_set(mut p, "arguments", Object(take ao))
     }
     let raw = request_raw(mut cl, "prompts/get", Some(take p))?
-    match types.get_prompt_result_from_json(raw) {
+    match types.session_result(take raw, types.get_prompt_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid GetPromptResult"))),
     }
@@ -883,7 +888,7 @@ pub fn complete(
         "completion/complete",
         Some(types.complete_params_to_json(params)),
     )?
-    match types.complete_result_from_json(raw) {
+    match types.session_result(take raw, types.complete_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid CompleteResult"))),
     }

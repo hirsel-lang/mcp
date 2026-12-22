@@ -189,5 +189,19 @@ fn test_mcp_schema_wire_names_and_optional_fields() -> Result[(), ()] {
     let value = result.unwrap(json_value.parse(link))
     let block = result.unwrap(types.content_block_from_json(value))
     assert(json_value.equal(types.content_block_to_json(block), value))
+
+    // Revision 2025-11-25 names each request that may run as a task; the rest may not.
+    let declared =
+        "{\"tasks\":{\"list\":{},\"cancel\":{},\"requests\":{\"sampling\":{\"createMessage\":{}},\"elicitation\":{}}}}"
+    let caps = result
+        .unwrap(types.client_capabilities_from_json(result.unwrap(json_value.parse(declared))))
+    assert(types.client_runs_task(caps, "sampling/createMessage"))
+    assert(!types.client_runs_task(caps, "elicitation/create"))
+    let declared = "{\"tasks\":{\"list\":{},\"requests\":{\"tools\":{\"call\":{}}}}}"
+    let caps = result
+        .unwrap(types.server_capabilities_from_json(result.unwrap(json_value.parse(declared))))
+    assert(types.server_runs_task(caps, "tools/call"))
+    assert(!types.server_runs_task(caps, "prompts/get"))
+    assert(!types.server_runs_task(types.empty_server_capabilities(), "tools/call"))
     Ok(())
 }

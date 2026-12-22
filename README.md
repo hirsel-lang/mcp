@@ -45,9 +45,16 @@ from `hirsel.ai/json_value@1`. Add it as a direct dependency with
 `authority: []` when you build or inspect those values.
 
 The codecs in `types` keep every member the protocol defines, through revision
-`2026-07-28`, except the `2025-11-25` task fields. `meta` holds a value's `_meta`.
-A result's `info` holds its `resultType` and `_meta`, and a cacheable result's
-`cache` its `ttlMs` and `cacheScope`; `no_info()` and `no_cache()` leave them out.
+`2026-07-28`. `meta` holds a value's `_meta`. A result's `info` holds its
+`resultType` and `_meta`, and a cacheable result's `cache` its `ttlMs` and
+`cacheScope`; `no_info()` and `no_cache()` leave them out. `other` holds the members
+of a result or capability set that the protocol does not define. Session revisions do
+not define `resultType`, so read their results with `session_result`, as the clients do.
+
+The `2025-11-25` task types are codecs only: `McpServer` runs no tasks and ignores a
+request's `task`, as the protocol asks of a server that declares no task capability.
+To use a peer's tasks, send `task` in the params and `tasks/get`, `tasks/result`,
+`tasks/list` and `tasks/cancel` with `client.request_raw`.
 `InputRequiredResult` is the unfinished result of a multi round-trip request, which
 `CallToolParams.input_responses` and `request_state` answer. A sampling message holds
 a list of `SamplingBlock`: ordinary content, a tool use or a tool result.
@@ -73,6 +80,7 @@ pub fn main(input: Stdin, output: Stdout) -> Result[(), Exit] waits {
             output_schema: None,
             annotations: None,
             icons: None,
+            execution: None,
             meta: None,
         ),
         fn(args: Map[String, json_value.JsonValue], mut ctx: mcp.server.RequestContext) -> Result[
@@ -313,7 +321,8 @@ hirsel pack -o /tmp/hirsel-mcp.hpkg
 8. **Official conformance suite** — `conformance/official.ts` runs every server scenario for MCP `2025-11-25` against the harness's `everything` server and the corresponding non-auth client scenarios against the Hirsel client. Each scenario requires at least one SUCCESS and zero FAILURE or WARNING checks. SSE polling also requires a SUCCESS for disconnect and resume. The script prints `executed N/M` for each side and fails on any red or missing scenario.
 9. **Failures over live transports** — over stdio and HTTP, in both directions: tool errors, a client that never granted elicitation, a dial outside the `Net` grant, cancelled and timed-out calls, and connections dropped mid-call. Cancellation and resumption over HTTP must match the official transport.
 10. **Router endpoint** — the official client and server at revision `2026-07-28` against `conformance/router_harness`: discovery, bearer admission, tool errors, refused dials, progress, cancellation, dropped calls, resources and subscriptions.
-11. **Specification examples** — reads each example in `conformance/spec-examples.json`, copied from the `2026-07-28` schema, with the library's codecs and compares what they write back with the example as JSON.
+11. **2025-11-25 schema** — fills every definition of the published schema with each member and alternative it allows, and compares what the codecs write back.
+12. **Specification examples** — reads each example in `conformance/spec-examples.json`, copied from the `2026-07-28` schema, with the library's codecs and compares what they write back with the example as JSON.
 
 The engine behind `streamable_http.start_server` takes a `ServerFactory` and builds one `McpServer` with its own event store per session, up to `HttpServerConfig.max_sessions`. An `initialize` past the limit ends the session that has been idle longest, whose next request gets HTTP 404, but only one with no running call or open stream and no use for five minutes. Otherwise it gets HTTP 503 with `Retry-After`. With `enable_resumability`, a session keeps up to `max_session_event_bytes` of its events (1 MiB by default) and the server up to `max_event_bytes` in all (4 MiB), dropping the oldest first; `Last-Event-ID` replays everything after an event that is still kept, and gets HTTP 400 for one that is not. A stateless server keeps no events.
 

@@ -40,6 +40,7 @@ fn build_conformance_server() -> mcp.server.McpServer {
             output_schema: None,
             annotations: None,
             icons: None,
+            execution: None,
             meta: None,
         ),
         fn(
@@ -77,6 +78,7 @@ fn build_conformance_server() -> mcp.server.McpServer {
             output_schema: None,
             annotations: None,
             icons: None,
+            execution: None,
             meta: None,
         ),
         fn(
@@ -102,6 +104,7 @@ fn build_conformance_server() -> mcp.server.McpServer {
             output_schema: None,
             annotations: None,
             icons: None,
+            execution: None,
             meta: None,
         ),
         fn(
@@ -131,6 +134,7 @@ fn build_conformance_server() -> mcp.server.McpServer {
             output_schema: None,
             annotations: None,
             icons: None,
+            execution: None,
             meta: None,
         ),
         fn(
@@ -152,6 +156,7 @@ fn build_conformance_server() -> mcp.server.McpServer {
             output_schema: None,
             annotations: None,
             icons: None,
+            execution: None,
             meta: None,
         ),
         fn(
@@ -825,6 +830,36 @@ fn recode(
             mcp.types.input_request_from_json,
             mcp.types.input_request_to_json,
         ),
+        "initialize_params" => recoded_object(
+            value,
+            mcp.types.initialize_params_from_json,
+            mcp.types.initialize_params_to_json,
+        ),
+        "initialize_result" => recoded_object(
+            value,
+            mcp.types.initialize_result_from_json,
+            mcp.types.initialize_result_to_json,
+        ),
+        "create_task_result" => recoded_object(
+            value,
+            mcp.types.create_task_result_from_json,
+            mcp.types.create_task_result_to_json,
+        ),
+        "task_result" => recoded_object(
+            value,
+            mcp.types.task_result_from_json,
+            mcp.types.task_result_to_json,
+        ),
+        "list_tasks_result" => recoded_object(
+            value,
+            mcp.types.list_tasks_result_from_json,
+            mcp.types.list_tasks_result_to_json,
+        ),
+        "task_status_params" => recoded_object(
+            value,
+            mcp.types.task_status_params_from_json,
+            mcp.types.task_status_params_to_json,
+        ),
         "discover_result" => recoded_object(
             value,
             mcp.types.discover_result_from_json,
@@ -1208,7 +1243,7 @@ fn run_conformance_client(
         fn(
             _params: mcp.types.ElicitRequestParams,
         ) -> Result[mcp.types.ElicitResult, mcp.errors.ProtocolError] {
-            Ok(mcp.types.ElicitResult(action: Accept, content: None, meta: None))
+            Ok(mcp.types.ElicitResult(action: Accept, content: None, meta: None, other: map.new()))
         },
     )
     if let Error(_) = mcp.streamable_http.http_client_connect(mut cl) {
@@ -1396,6 +1431,7 @@ fn elicit_report(
     let params: mcp.types.ElicitRequestParams = FormElicit(
         message: string.from(message),
         requested_schema: parsed_object(schema),
+        task: None,
         meta: None,
     )
     match mcp.server.elicit(mut ctx, params) {
@@ -1590,6 +1626,7 @@ fn fixture_tool(
         output_schema: None,
         annotations: None,
         icons: None,
+        execution: None,
         meta: None,
     )
 }

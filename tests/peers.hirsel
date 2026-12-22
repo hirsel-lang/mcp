@@ -311,6 +311,7 @@ fn holding_server() -> server.McpServer {
             output_schema: None,
             annotations: None,
             icons: None,
+            execution: None,
             meta: None,
         ),
         fn(

@@ -2551,7 +2551,7 @@ pub fn http_client_list_tools(
         None => None,
     }
     let raw = http_client_request_raw(mut cl, "tools/list", take params)?
-    match types.list_tools_result_from_json(raw) {
+    match types.session_result(take raw, types.list_tools_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListToolsResult"))),
     }
@@ -2568,10 +2568,11 @@ pub fn http_client_call_tool(
         arguments: take arguments,
         input_responses: None,
         request_state: None,
+        task: None,
         meta: None,
     ))
     let raw = http_client_request_raw(mut cl, "tools/call", Some(take params))?
-    match types.call_tool_result_from_json(raw) {
+    match types.session_result(take raw, types.call_tool_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid CallToolResult"))),
     }
@@ -2590,7 +2591,7 @@ pub fn http_client_list_resources(
         None => None,
     }
     let raw = http_client_request_raw(mut cl, "resources/list", take params)?
-    match types.list_resources_result_from_json(raw) {
+    match types.session_result(take raw, types.list_resources_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListResourcesResult"))),
     }
@@ -2603,7 +2604,7 @@ pub fn http_client_read_resource(
     let mut p: Map[String, json_value.JsonValue] = map.new()
     json_value.obj_set_str(mut p, "uri", uri)
     let raw = http_client_request_raw(mut cl, "resources/read", Some(take p))?
-    match types.read_resource_result_from_json(raw) {
+    match types.session_result(take raw, types.read_resource_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ReadResourceResult"))),
     }
@@ -2622,7 +2623,7 @@ pub fn http_client_list_prompts(
         None => None,
     }
     let raw = http_client_request_raw(mut cl, "prompts/list", take params)?
-    match types.list_prompts_result_from_json(raw) {
+    match types.session_result(take raw, types.list_prompts_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid ListPromptsResult"))),
     }
@@ -2643,7 +2644,7 @@ pub fn http_client_get_prompt(
         json_value.obj_set(mut p, "arguments", Object(take ao))
     }
     let raw = http_client_request_raw(mut cl, "prompts/get", Some(take p))?
-    match types.get_prompt_result_from_json(raw) {
+    match types.session_result(take raw, types.get_prompt_result_from_json) {
         Ok(take r) => Ok(take r),
         Error(_) => Error(Sdk(errors.sdk_error(InvalidResult, "Invalid GetPromptResult"))),
     }

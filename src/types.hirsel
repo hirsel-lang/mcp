@@ -633,14 +633,49 @@ fn string_to_json(s: String) -> json_value.JsonValue {
 // ============================================================================
 /// `complete` is whether the result carries `resultType: "complete"`, which revision 2026-07-28
 /// requires and earlier revisions do not have. Reading any other `resultType` is refused; an
-/// `input_required` result is an `InputRequiredResult`.
+/// `input_required` result is an `InputRequiredResult`. `other` holds the members the protocol
+/// does not define; one that names a defined member is not written.
 pub type ResultInfo: send {
     complete: bool,
     meta: Option[JsonObject],
+    other: JsonObject,
 }
 
 pub fn no_info() -> ResultInfo {
-    ResultInfo(complete: false, meta: None)
+    ResultInfo(complete: false, meta: None, other: map.new())
+}
+
+/// Reads a result of an `initialize` session with `read`, one of the `*_result_from_json`
+/// functions. No session revision defines `resultType`, `ttlMs` or `cacheScope`, so they are
+/// dropped unread.
+pub fn session_result[T](
+    take raw: JsonObject,
+    read: fn(JsonObject) -> Result[T, WireDecodeError],
+) -> Result[T, WireDecodeError] {
+    let mut fields = take raw
+    let _ = map.remove(mut fields, "resultType")
+    let _ = map.remove(mut fields, "ttlMs")
+    let _ = map.remove(mut fields, "cacheScope")
+    read(fields)
+}
+
+fn other_members(obj: JsonObject, defined: List[String]) -> JsonObject {
+    let mut other: JsonObject = map.new()
+    for (key, value) in obj {
+        if !list.contains(defined, key) {
+            map.insert(mut other, string.from(key), clone(value))
+        }
+    }
+    take other
+}
+
+// Runs after the defined members are set, which win.
+fn set_other(mut obj: JsonObject, other: JsonObject) {
+    for (key, value) in other {
+        if !map.contains(obj, key) {
+            map.insert(mut obj, string.from(key), clone(value))
+        }
+    }
 }
 
 /// The server a `2026-07-28` result names in its `_meta`.
@@ -659,9 +694,15 @@ fn set_info(mut obj: JsonObject, info: ResultInfo) {
         json_value.obj_set_str(mut obj, "resultType", "complete")
     }
     set_optional_object(mut obj, "_meta", info.meta)
+    set_other(mut obj, info.other)
 }
 
-fn read_info(obj: JsonObject, owner: String) -> Result[ResultInfo, WireDecodeError] {
+// `defined` names the result's own members.
+fn read_info(
+    obj: JsonObject,
+    owner: String,
+    defined: List[String],
+) -> Result[ResultInfo, WireDecodeError] {
     let complete = match map.get(obj, "resultType") {
         None => false,
         Some(v) => {
@@ -671,7 +712,14 @@ fn read_info(obj: JsonObject, owner: String) -> Result[ResultInfo, WireDecodeErr
             true
         },
     }
-    Ok(ResultInfo(complete: complete, meta: optional_object(obj, owner, "_meta")?))
+    let mut other = other_members(obj, defined)
+    let _ = map.remove(mut other, "resultType")
+    let _ = map.remove(mut other, "_meta")
+    Ok(ResultInfo(
+        complete: complete,
+        meta: optional_object(obj, owner, "_meta")?,
+        other: take other,
+    ))
 }
 
 pub type CacheScope: key + send = PublicCache | PrivateCache
@@ -820,12 +868,16 @@ pub fn full_elicitation() -> ElicitationCapability {
     ElicitationCapability(form: Some(map.new()), url: Some(map.new()))
 }
 
+/// `tasks` is the 2025-11-25 task capability; ask `client_runs_task`. `other` holds the
+/// capabilities the protocol does not define.
 pub type ClientCapabilities: send {
     roots: Option[ListChangedCapability],
     sampling: Option[JsonObject],
     elicitation: Option[ElicitationCapability],
     experimental: Option[JsonObject],
     extensions: Option[JsonObject],
+    tasks: Option[JsonObject],
+    other: JsonObject,
 }
 
 pub fn empty_client_capabilities() -> ClientCapabilities {
@@ -835,6 +887,8 @@ pub fn empty_client_capabilities() -> ClientCapabilities {
         elicitation: None,
         experimental: None,
         extensions: None,
+        tasks: None,
+        other: map.new(),
     )
 }
 
@@ -844,6 +898,41 @@ pub fn supports_sampling_tools(c: ClientCapabilities) -> bool {
         Some(sampling) => map.contains(sampling, "tools"),
         None => false,
     }
+}
+
+// `kind` and `name` are the two levels under `tasks.requests`.
+fn runs_task(tasks: Option[JsonObject], kind: String, name: String) -> bool {
+    let Some(declared) = view tasks else {
+        return false
+    }
+    let Some(requests) = member_object(declared, "requests") else {
+        return false
+    }
+    let Some(methods) = member_object(requests, kind) else {
+        return false
+    }
+    option.is_some(member_object(methods, name))
+}
+
+fn member_object(obj: JsonObject, key: String) -> Option[View[JsonObject]] in obj {
+    let Some(value) = map.get(obj, key) else {
+        return None
+    }
+    json_value.as_object(value)
+}
+
+/// Whether the client runs `method` as a task when the request asks for one.
+pub fn client_runs_task(c: ClientCapabilities, method: String) -> bool {
+    match method {
+        "sampling/createMessage" => runs_task(c.tasks, "sampling", "createMessage"),
+        "elicitation/create" => runs_task(c.tasks, "elicitation", "create"),
+        _ => false,
+    }
+}
+
+/// Whether the server runs `method` as a task when the request asks for one.
+pub fn server_runs_task(c: ServerCapabilities, method: String) -> bool {
+    method == "tools/call" && runs_task(c.tasks, "tools", "call")
 }
 
 fn set_list_changed(mut obj: JsonObject, key: String, capability: Option[ListChangedCapability]) {
@@ -876,6 +965,8 @@ pub fn client_capabilities_to_json(c: ClientCapabilities) -> json_value.JsonValu
     }
     set_optional_object(mut obj, "experimental", c.experimental)
     set_optional_object(mut obj, "extensions", c.extensions)
+    set_optional_object(mut obj, "tasks", c.tasks)
+    set_other(mut obj, c.other)
     Object(take obj)
 }
 
@@ -900,9 +991,16 @@ pub fn client_capabilities_from_json(
         elicitation: take elicitation,
         experimental: optional_object(obj, "capabilities", "experimental")?,
         extensions: optional_object(obj, "capabilities", "extensions")?,
+        tasks: optional_object(obj, "capabilities", "tasks")?,
+        other: other_members(
+            obj,
+            ["roots", "sampling", "elicitation", "tasks", "experimental", "extensions"],
+        ),
     ))
 }
 
+/// `tasks` is the 2025-11-25 task capability; ask `server_runs_task`. `other` holds the
+/// capabilities the protocol does not define.
 pub type ServerCapabilities: send {
     tools: Option[ListChangedCapability],
     resources: Option[ResourcesCapability],
@@ -911,6 +1009,8 @@ pub type ServerCapabilities: send {
     completions: Option[JsonObject],
     experimental: Option[JsonObject],
     extensions: Option[JsonObject],
+    tasks: Option[JsonObject],
+    other: JsonObject,
 }
 
 pub fn empty_server_capabilities() -> ServerCapabilities {
@@ -922,6 +1022,8 @@ pub fn empty_server_capabilities() -> ServerCapabilities {
         completions: None,
         experimental: None,
         extensions: None,
+        tasks: None,
+        other: map.new(),
     )
 }
 
@@ -939,6 +1041,8 @@ pub fn server_capabilities_to_json(c: ServerCapabilities) -> json_value.JsonValu
     set_optional_object(mut obj, "completions", c.completions)
     set_optional_object(mut obj, "experimental", c.experimental)
     set_optional_object(mut obj, "extensions", c.extensions)
+    set_optional_object(mut obj, "tasks", c.tasks)
+    set_other(mut obj, c.other)
     Object(take obj)
 }
 
@@ -965,6 +1069,20 @@ pub fn server_capabilities_from_json(
         completions: optional_object(obj, "capabilities", "completions")?,
         experimental: optional_object(obj, "capabilities", "experimental")?,
         extensions: optional_object(obj, "capabilities", "extensions")?,
+        tasks: optional_object(obj, "capabilities", "tasks")?,
+        other: other_members(
+            obj,
+            [
+                "tools",
+                "resources",
+                "prompts",
+                "logging",
+                "completions",
+                "tasks",
+                "experimental",
+                "extensions",
+            ],
+        ),
     ))
 }
 
@@ -1007,6 +1125,7 @@ pub type InitializeResult: send {
     server_info: Implementation,
     instructions: Option[String],
     meta: Option[JsonObject],
+    other: JsonObject,
 }
 
 pub fn initialize_result_to_json(r: InitializeResult) -> JsonObject {
@@ -1016,6 +1135,7 @@ pub fn initialize_result_to_json(r: InitializeResult) -> JsonObject {
     json_value.obj_set(mut obj, "serverInfo", implementation_to_json(r.server_info))
     set_optional_str(mut obj, "instructions", r.instructions)
     set_optional_object(mut obj, "_meta", r.meta)
+    set_other(mut obj, r.other)
     take obj
 }
 
@@ -1032,6 +1152,10 @@ pub fn initialize_result_from_json(obj: JsonObject) -> Result[InitializeResult, 
         server_info: implementation_from_json(info)?,
         instructions: json_value.obj_get_str(obj, "instructions"),
         meta: optional_object(obj, "InitializeResult", "_meta")?,
+        other: other_members(
+            obj,
+            ["protocolVersion", "capabilities", "serverInfo", "instructions", "_meta"],
+        ),
     ))
 }
 
@@ -1069,7 +1193,11 @@ pub fn discover_result_from_json(obj: JsonObject) -> Result[DiscoverResult, Wire
         capabilities: server_capabilities_from_json(caps)?,
         instructions: json_value.obj_get_str(obj, "instructions"),
         cache: read_cache(obj, "DiscoverResult")?,
-        info: read_info(obj, "DiscoverResult")?,
+        info: read_info(
+            obj,
+            "DiscoverResult",
+            ["supportedVersions", "capabilities", "instructions", "ttlMs", "cacheScope"],
+        )?,
     ))
 }
 
@@ -1404,6 +1532,43 @@ pub fn tool_annotations_from_json(
     )
 }
 
+/// Whether a call may run as a task. A tool that does not say is `ForbiddenTask`.
+pub type TaskSupport: key + send = ForbiddenTask | OptionalTask | RequiredTask
+
+pub type ToolExecution: key + send {
+    task_support: Option[TaskSupport],
+}
+
+fn tool_execution_to_json(e: ToolExecution) -> json_value.JsonValue {
+    let mut obj: JsonObject = map.new()
+    match e.task_support {
+        Some(ForbiddenTask) => json_value.obj_set_str(mut obj, "taskSupport", "forbidden"),
+        Some(OptionalTask) => json_value.obj_set_str(mut obj, "taskSupport", "optional"),
+        Some(RequiredTask) => json_value.obj_set_str(mut obj, "taskSupport", "required"),
+        None => {},
+    }
+    Object(take obj)
+}
+
+fn tool_execution_from_json(v: json_value.JsonValue) -> Result[ToolExecution, WireDecodeError] {
+    let obj = as_wire_object(v, "ToolExecution")?
+    if !map.contains(obj, "taskSupport") {
+        return Ok(ToolExecution(task_support: None))
+    }
+    let support: TaskSupport = match required_str(obj, "ToolExecution", "taskSupport")? {
+        "forbidden" => ForbiddenTask,
+        "optional" => OptionalTask,
+        "required" => RequiredTask,
+        _ => {
+            return Error(InvalidSchema(string.from(
+                "ToolExecution.taskSupport must be forbidden, optional, or required",
+            )))
+        },
+    }
+    Ok(ToolExecution(task_support: Some(support)))
+}
+
+/// `execution` is of revision 2025-11-25 only.
 pub type Tool: send {
     name: String,
     title: Option[String],
@@ -1412,6 +1577,7 @@ pub type Tool: send {
     output_schema: Option[JsonObject],
     annotations: Option[ToolAnnotations],
     icons: Option[List[Icon]],
+    execution: Option[ToolExecution],
     meta: Option[JsonObject],
 }
 
@@ -1432,6 +1598,9 @@ pub fn tool_to_json(t: Tool) -> json_value.JsonValue {
         json_value.obj_set(mut obj, "annotations", tool_annotations_to_json(ann))
     }
     set_icons(mut obj, t.icons)
+    if let Some(execution) = t.execution {
+        json_value.obj_set(mut obj, "execution", tool_execution_to_json(execution))
+    }
     set_optional_object(mut obj, "_meta", t.meta)
     Object(take obj)
 }
@@ -1442,6 +1611,10 @@ pub fn tool_from_json(v: json_value.JsonValue) -> Result[Tool, WireDecodeError] 
         None => None,
         Some(av) => Some(tool_annotations_from_json(av)?),
     }
+    let execution: Option[ToolExecution] = match map.get(obj, "execution") {
+        None => None,
+        Some(v) => Some(tool_execution_from_json(v)?),
+    }
     Ok(Tool(
         name: required_str(obj, "Tool", "name")?,
         title: json_value.obj_get_str(obj, "title"),
@@ -1450,6 +1623,7 @@ pub fn tool_from_json(v: json_value.JsonValue) -> Result[Tool, WireDecodeError] 
         output_schema: optional_object(obj, "Tool", "outputSchema")?,
         annotations: take annotations,
         icons: optional_array(obj, "Tool", "icons", icon_from_json)?,
+        execution: execution,
         meta: optional_object(obj, "Tool", "_meta")?,
     ))
 }
@@ -1475,7 +1649,7 @@ pub fn list_tools_result_from_json(obj: JsonObject) -> Result[ListToolsResult, W
         tools: required_array(obj, "ListToolsResult", "tools", tool_from_json)?,
         next_cursor: json_value.obj_get_str(obj, "nextCursor"),
         cache: read_cache(obj, "ListToolsResult")?,
-        info: read_info(obj, "ListToolsResult")?,
+        info: read_info(obj, "ListToolsResult", ["tools", "nextCursor", "ttlMs", "cacheScope"])?,
     ))
 }
 
@@ -1485,6 +1659,7 @@ pub type CallToolParams: send {
     arguments: Option[JsonObject],
     input_responses: Option[Map[String, InputResponse]],
     request_state: Option[String],
+    task: Option[TaskMetadata],
     meta: Option[JsonObject],
 }
 
@@ -1496,6 +1671,7 @@ pub fn call_tool_params_to_json(p: CallToolParams) -> JsonObject {
         json_value.obj_set(mut obj, "inputResponses", Object(input_responses_to_json(responses)))
     }
     set_optional_str(mut obj, "requestState", p.request_state)
+    set_task(mut obj, p.task)
     set_optional_object(mut obj, "_meta", p.meta)
     take obj
 }
@@ -1512,6 +1688,7 @@ pub fn call_tool_params_from_json(obj: JsonObject) -> Result[CallToolParams, Wir
         arguments: optional_object(obj, "CallToolParams", "arguments")?,
         input_responses: take input_responses,
         request_state: json_value.obj_get_str(obj, "requestState"),
+        task: read_task(obj, "CallToolParams")?,
         meta: optional_object(obj, "CallToolParams", "_meta")?,
     ))
 }
@@ -1579,7 +1756,7 @@ pub fn call_tool_result_from_json(obj: JsonObject) -> Result[CallToolResult, Wir
         content: take content,
         structured_content: optional_value(obj, "structuredContent"),
         is_error: json_value.obj_get_bool(obj, "isError"),
-        info: read_info(obj, "CallToolResult")?,
+        info: read_info(obj, "CallToolResult", ["content", "structuredContent", "isError"])?,
     ))
 }
 
@@ -1696,7 +1873,11 @@ pub fn list_resources_result_from_json(
         resources: required_array(obj, "ListResourcesResult", "resources", resource_from_json)?,
         next_cursor: json_value.obj_get_str(obj, "nextCursor"),
         cache: read_cache(obj, "ListResourcesResult")?,
-        info: read_info(obj, "ListResourcesResult")?,
+        info: read_info(
+            obj,
+            "ListResourcesResult",
+            ["resources", "nextCursor", "ttlMs", "cacheScope"],
+        )?,
     ))
 }
 
@@ -1728,7 +1909,11 @@ pub fn list_resource_templates_result_from_json(
         )?,
         next_cursor: json_value.obj_get_str(obj, "nextCursor"),
         cache: read_cache(obj, "ListResourceTemplatesResult")?,
-        info: read_info(obj, "ListResourceTemplatesResult")?,
+        info: read_info(
+            obj,
+            "ListResourceTemplatesResult",
+            ["resourceTemplates", "nextCursor", "ttlMs", "cacheScope"],
+        )?,
     ))
 }
 
@@ -1761,7 +1946,7 @@ pub fn read_resource_result_from_json(
             resource_contents_from_json,
         )?,
         cache: read_cache(obj, "ReadResourceResult")?,
-        info: read_info(obj, "ReadResourceResult")?,
+        info: read_info(obj, "ReadResourceResult", ["contents", "ttlMs", "cacheScope"])?,
     ))
 }
 
@@ -1851,7 +2036,11 @@ pub fn list_prompts_result_from_json(
         prompts: required_array(obj, "ListPromptsResult", "prompts", prompt_from_json)?,
         next_cursor: json_value.obj_get_str(obj, "nextCursor"),
         cache: read_cache(obj, "ListPromptsResult")?,
-        info: read_info(obj, "ListPromptsResult")?,
+        info: read_info(
+            obj,
+            "ListPromptsResult",
+            ["prompts", "nextCursor", "ttlMs", "cacheScope"],
+        )?,
     ))
 }
 
@@ -1907,7 +2096,7 @@ pub fn get_prompt_result_from_json(obj: JsonObject) -> Result[GetPromptResult, W
     Ok(GetPromptResult(
         description: json_value.obj_get_str(obj, "description"),
         messages: required_array(obj, "GetPromptResult", "messages", prompt_message_from_json)?,
-        info: read_info(obj, "GetPromptResult")?,
+        info: read_info(obj, "GetPromptResult", ["description", "messages"])?,
     ))
 }
 
@@ -2040,7 +2229,7 @@ pub fn complete_result_from_json(obj: JsonObject) -> Result[CompleteResult, Wire
         values: take values,
         total: total,
         has_more: has_more,
-        info: read_info(obj, "CompleteResult")?,
+        info: read_info(obj, "CompleteResult", ["completion"])?,
     ))
 }
 
@@ -2168,12 +2357,14 @@ pub fn root_from_json(v: json_value.JsonValue) -> Result[Root, WireDecodeError] 
 pub type ListRootsResult: send {
     roots: List[Root],
     meta: Option[JsonObject],
+    other: JsonObject,
 }
 
 pub fn list_roots_result_to_json(r: ListRootsResult) -> JsonObject {
     let mut obj: JsonObject = map.new()
     set_array(mut obj, "roots", r.roots, root_to_json)
     set_optional_object(mut obj, "_meta", r.meta)
+    set_other(mut obj, r.other)
     take obj
 }
 
@@ -2181,6 +2372,7 @@ pub fn list_roots_result_from_json(obj: JsonObject) -> Result[ListRootsResult, W
     Ok(ListRootsResult(
         roots: required_array(obj, "ListRootsResult", "roots", root_from_json)?,
         meta: optional_object(obj, "ListRootsResult", "_meta")?,
+        other: other_members(obj, ["roots", "_meta"]),
     ))
 }
 
@@ -2376,6 +2568,7 @@ pub type CreateMessageParams: send {
     metadata: Option[JsonObject],
     tools: Option[List[Tool]],
     tool_choice: Option[ToolChoice],
+    task: Option[TaskMetadata],
     meta: Option[JsonObject],
 }
 
@@ -2395,6 +2588,7 @@ pub fn create_message_params(
         metadata: None,
         tools: None,
         tool_choice: None,
+        task: None,
         meta: None,
     )
 }
@@ -2421,6 +2615,7 @@ pub fn create_message_params_to_json(p: CreateMessageParams) -> JsonObject {
     if let Some(choice) = p.tool_choice {
         json_value.obj_set(mut obj, "toolChoice", tool_choice_to_json(choice))
     }
+    set_task(mut obj, p.task)
     set_optional_object(mut obj, "_meta", p.meta)
     take obj
 }
@@ -2452,6 +2647,7 @@ pub fn create_message_params_from_json(
         metadata: optional_object(obj, owner, "metadata")?,
         tools: optional_array(obj, owner, "tools", tool_from_json)?,
         tool_choice: tool_choice,
+        task: read_task(obj, owner)?,
         meta: optional_object(obj, owner, "_meta")?,
     ))
 }
@@ -2462,6 +2658,7 @@ pub type CreateMessageResult: send {
     model: String,
     stop_reason: Option[String],
     meta: Option[JsonObject],
+    other: JsonObject,
 }
 
 pub fn create_message_result_to_json(r: CreateMessageResult) -> JsonObject {
@@ -2471,6 +2668,7 @@ pub fn create_message_result_to_json(r: CreateMessageResult) -> JsonObject {
     json_value.obj_set_str(mut obj, "model", r.model)
     set_optional_str(mut obj, "stopReason", r.stop_reason)
     set_optional_object(mut obj, "_meta", r.meta)
+    set_other(mut obj, r.other)
     take obj
 }
 
@@ -2483,33 +2681,42 @@ pub fn create_message_result_from_json(
         model: required_str(obj, "CreateMessageResult", "model")?,
         stop_reason: json_value.obj_get_str(obj, "stopReason"),
         meta: optional_object(obj, "CreateMessageResult", "_meta")?,
+        other: other_members(obj, ["role", "content", "model", "stopReason", "_meta"]),
     ))
 }
 
 /// Revision 2025-11-25 requires `elicitation_id`; 2026-07-28 has none.
 pub type ElicitRequestParams: send =
-    FormElicit(message: String, requested_schema: JsonObject, meta: Option[JsonObject])
+    FormElicit(
+        message: String,
+        requested_schema: JsonObject,
+        task: Option[TaskMetadata],
+        meta: Option[JsonObject],
+    )
     | UrlElicit(
         message: String,
         elicitation_id: Option[String],
         url: String,
+        task: Option[TaskMetadata],
         meta: Option[JsonObject],
     )
 
 pub fn elicit_params_to_json(p: ElicitRequestParams) -> JsonObject {
     let mut obj: JsonObject = map.new()
     match p {
-        FormElicit(message: msg, requested_schema: schema, meta: m) => {
+        FormElicit(message: msg, requested_schema: schema, task: task, meta: m) => {
             json_value.obj_set_str(mut obj, "mode", "form")
             json_value.obj_set_str(mut obj, "message", msg)
             json_value.obj_set(mut obj, "requestedSchema", Object(clone(schema)))
+            set_task(mut obj, task)
             set_optional_object(mut obj, "_meta", m)
         },
-        UrlElicit(message: msg, elicitation_id: eid, url: u, meta: m) => {
+        UrlElicit(message: msg, elicitation_id: eid, url: u, task: task, meta: m) => {
             json_value.obj_set_str(mut obj, "mode", "url")
             json_value.obj_set_str(mut obj, "message", msg)
             set_optional_str(mut obj, "elicitationId", eid)
             json_value.obj_set_str(mut obj, "url", u)
+            set_task(mut obj, task)
             set_optional_object(mut obj, "_meta", m)
         },
     }
@@ -2519,6 +2726,7 @@ pub fn elicit_params_to_json(p: ElicitRequestParams) -> JsonObject {
 pub fn elicit_params_from_json(obj: JsonObject) -> Result[ElicitRequestParams, WireDecodeError] {
     let message = required_str(obj, "ElicitRequestParams", "message")?
     let meta = optional_object(obj, "ElicitRequestParams", "_meta")?
+    let task = read_task(obj, "ElicitRequestParams")?
     let mode = match json_value.obj_get_str(obj, "mode") {
         Some(take m) => take m,
         None => string.from("form"),
@@ -2528,6 +2736,7 @@ pub fn elicit_params_from_json(obj: JsonObject) -> Result[ElicitRequestParams, W
             message: take message,
             elicitation_id: json_value.obj_get_str(obj, "elicitationId"),
             url: required_str(obj, "UrlElicit", "url")?,
+            task: task,
             meta: take meta,
         ))
     }
@@ -2535,6 +2744,7 @@ pub fn elicit_params_from_json(obj: JsonObject) -> Result[ElicitRequestParams, W
         return Ok(FormElicit(
             message: take message,
             requested_schema: required_object(obj, "FormElicit", "requestedSchema")?,
+            task: task,
             meta: take meta,
         ))
     }
@@ -2567,6 +2777,7 @@ pub type ElicitResult: send {
     action: ElicitAction,
     content: Option[JsonObject],
     meta: Option[JsonObject],
+    other: JsonObject,
 }
 
 pub fn elicit_result_to_json(r: ElicitResult) -> JsonObject {
@@ -2574,6 +2785,7 @@ pub fn elicit_result_to_json(r: ElicitResult) -> JsonObject {
     json_value.obj_set_str(mut obj, "action", elicit_action_to_str(r.action))
     set_optional_object(mut obj, "content", r.content)
     set_optional_object(mut obj, "_meta", r.meta)
+    set_other(mut obj, r.other)
     take obj
 }
 
@@ -2582,6 +2794,225 @@ pub fn elicit_result_from_json(obj: JsonObject) -> Result[ElicitResult, WireDeco
         action: elicit_action_from_str(required_str(obj, "ElicitResult", "action")?)?,
         content: optional_object(obj, "ElicitResult", "content")?,
         meta: optional_object(obj, "ElicitResult", "_meta")?,
+        other: other_members(obj, ["action", "content", "_meta"]),
+    ))
+}
+
+// ============================================================================
+// Tasks (2025-11-25)
+// ============================================================================
+/// Asks for a request to run as a task, kept for `ttl` milliseconds from its creation.
+pub type TaskMetadata: key + send {
+    ttl: Option[u64],
+}
+
+fn set_task(mut obj: JsonObject, task: Option[TaskMetadata]) {
+    if let Some(t) = task {
+        let mut fields: JsonObject = map.new()
+        if let Some(ttl) = t.ttl {
+            json_value.obj_set_u64(mut fields, "ttl", ttl)
+        }
+        json_value.obj_set(mut obj, "task", Object(take fields))
+    }
+}
+
+fn read_task(obj: JsonObject, owner: String) -> Result[Option[TaskMetadata], WireDecodeError] {
+    let Some(fields) = optional_object(obj, owner, "task")? else {
+        return Ok(None)
+    }
+    Ok(Some(TaskMetadata(ttl: optional_millis(fields, "TaskMetadata", "ttl")?)))
+}
+
+fn optional_millis(
+    obj: JsonObject,
+    owner: String,
+    key: String,
+) -> Result[Option[u64], WireDecodeError] {
+    let Some(value) = map.get(obj, key) else {
+        return Ok(None)
+    }
+    let Some(millis) = json_value.as_u64(value) else {
+        return Error(InvalidSchema("\(owner).\(key) must be a whole number of milliseconds"))
+    }
+    Ok(Some(millis))
+}
+
+pub type TaskStatus: key + send =
+    TaskWorking
+    | TaskInputRequired
+    | TaskCompleted
+    | TaskFailed
+    | TaskCancelled
+
+pub fn task_status_to_str(s: TaskStatus) -> String {
+    match s {
+        TaskWorking => string.from("working"),
+        TaskInputRequired => string.from("input_required"),
+        TaskCompleted => string.from("completed"),
+        TaskFailed => string.from("failed"),
+        TaskCancelled => string.from("cancelled"),
+    }
+}
+
+pub fn task_status_from_str(s: String) -> Result[TaskStatus, WireDecodeError] {
+    match s {
+        "working" => Ok(TaskWorking),
+        "input_required" => Ok(TaskInputRequired),
+        "completed" => Ok(TaskCompleted),
+        "failed" => Ok(TaskFailed),
+        "cancelled" => Ok(TaskCancelled),
+        _ => Error(InvalidSchema(string.from("Unknown Task.status"))),
+    }
+}
+
+/// The times are ISO 8601 text. The receiver keeps the task for `ttl` milliseconds from
+/// `created_at`, without limit when there is none.
+pub type Task: send {
+    task_id: String,
+    status: TaskStatus,
+    status_message: Option[String],
+    created_at: String,
+    last_updated_at: String,
+    ttl: Option[u64],
+    poll_interval: Option[u64],
+}
+
+fn set_task_fields(mut obj: JsonObject, t: Task) {
+    json_value.obj_set_str(mut obj, "taskId", t.task_id)
+    json_value.obj_set_str(mut obj, "status", task_status_to_str(t.status))
+    set_optional_str(mut obj, "statusMessage", t.status_message)
+    json_value.obj_set_str(mut obj, "createdAt", t.created_at)
+    json_value.obj_set_str(mut obj, "lastUpdatedAt", t.last_updated_at)
+    match t.ttl {
+        Some(ttl) => json_value.obj_set_u64(mut obj, "ttl", ttl),
+        None => json_value.obj_set(mut obj, "ttl", Null),
+    }
+    if let Some(interval) = t.poll_interval {
+        json_value.obj_set_u64(mut obj, "pollInterval", interval)
+    }
+}
+
+fn read_task_fields(obj: JsonObject) -> Result[Task, WireDecodeError] {
+    let ttl: Option[u64] = match map.get(obj, "ttl") {
+        None => return Error(InvalidSchema(string.from("Task.ttl required"))),
+        Some(Null) => None,
+        Some(_) => optional_millis(obj, "Task", "ttl")?,
+    }
+    Ok(Task(
+        task_id: required_str(obj, "Task", "taskId")?,
+        status: task_status_from_str(required_str(obj, "Task", "status")?)?,
+        status_message: json_value.obj_get_str(obj, "statusMessage"),
+        created_at: required_str(obj, "Task", "createdAt")?,
+        last_updated_at: required_str(obj, "Task", "lastUpdatedAt")?,
+        ttl: ttl,
+        poll_interval: optional_millis(obj, "Task", "pollInterval")?,
+    ))
+}
+
+pub fn task_to_json(t: Task) -> json_value.JsonValue {
+    let mut obj: JsonObject = map.new()
+    set_task_fields(mut obj, t)
+    Object(take obj)
+}
+
+pub fn task_from_json(v: json_value.JsonValue) -> Result[Task, WireDecodeError] {
+    read_task_fields(as_wire_object(v, "Task")?)
+}
+
+/// The answer to a request that asked for a task. `tasks/result` returns the request's own result.
+pub type CreateTaskResult: send {
+    task: Task,
+    info: ResultInfo,
+}
+
+pub fn create_task_result_to_json(r: CreateTaskResult) -> JsonObject {
+    let mut obj: JsonObject = map.new()
+    json_value.obj_set(mut obj, "task", task_to_json(r.task))
+    set_info(mut obj, r.info)
+    take obj
+}
+
+pub fn create_task_result_from_json(obj: JsonObject) -> Result[CreateTaskResult, WireDecodeError] {
+    let Some(value) = map.get(obj, "task") else {
+        return Error(InvalidSchema(string.from("CreateTaskResult.task required")))
+    }
+    Ok(CreateTaskResult(
+        task: task_from_json(value)?,
+        info: read_info(obj, "CreateTaskResult", ["task"])?,
+    ))
+}
+
+/// The `tasks/get` and `tasks/cancel` result.
+pub type TaskResult: send {
+    task: Task,
+    info: ResultInfo,
+}
+
+pub fn task_result_to_json(r: TaskResult) -> JsonObject {
+    let mut obj: JsonObject = map.new()
+    set_task_fields(mut obj, r.task)
+    set_info(mut obj, r.info)
+    take obj
+}
+
+pub fn task_result_from_json(obj: JsonObject) -> Result[TaskResult, WireDecodeError] {
+    Ok(TaskResult(
+        task: read_task_fields(obj)?,
+        info: read_info(
+            obj,
+            "TaskResult",
+            [
+                "taskId",
+                "status",
+                "statusMessage",
+                "createdAt",
+                "lastUpdatedAt",
+                "ttl",
+                "pollInterval",
+            ],
+        )?,
+    ))
+}
+
+pub type ListTasksResult: send {
+    tasks: List[Task],
+    next_cursor: Option[String],
+    info: ResultInfo,
+}
+
+pub fn list_tasks_result_to_json(r: ListTasksResult) -> JsonObject {
+    let mut obj: JsonObject = map.new()
+    set_array(mut obj, "tasks", r.tasks, task_to_json)
+    set_optional_str(mut obj, "nextCursor", r.next_cursor)
+    set_info(mut obj, r.info)
+    take obj
+}
+
+pub fn list_tasks_result_from_json(obj: JsonObject) -> Result[ListTasksResult, WireDecodeError] {
+    Ok(ListTasksResult(
+        tasks: required_array(obj, "ListTasksResult", "tasks", task_from_json)?,
+        next_cursor: json_value.obj_get_str(obj, "nextCursor"),
+        info: read_info(obj, "ListTasksResult", ["tasks", "nextCursor"])?,
+    ))
+}
+
+/// The params of `notifications/tasks/status`.
+pub type TaskStatusParams: send {
+    task: Task,
+    meta: Option[JsonObject],
+}
+
+pub fn task_status_params_to_json(p: TaskStatusParams) -> JsonObject {
+    let mut obj: JsonObject = map.new()
+    set_task_fields(mut obj, p.task)
+    set_optional_object(mut obj, "_meta", p.meta)
+    take obj
+}
+
+pub fn task_status_params_from_json(obj: JsonObject) -> Result[TaskStatusParams, WireDecodeError] {
+    Ok(TaskStatusParams(
+        task: read_task_fields(obj)?,
+        meta: optional_object(obj, "TaskStatusParams", "_meta")?,
     ))
 }
 
@@ -2604,6 +3035,7 @@ pub type InputRequiredResult: send {
     input_requests: Option[Map[String, InputRequest]],
     request_state: Option[String],
     meta: Option[JsonObject],
+    other: JsonObject,
 }
 
 pub fn input_request_to_json(r: InputRequest) -> json_value.JsonValue {
@@ -2708,6 +3140,7 @@ pub fn input_required_result_to_json(r: InputRequiredResult) -> JsonObject {
     }
     set_optional_str(mut obj, "requestState", r.request_state)
     set_optional_object(mut obj, "_meta", r.meta)
+    set_other(mut obj, r.other)
     take obj
 }
 
@@ -2727,5 +3160,6 @@ pub fn input_required_result_from_json(
         input_requests: take input_requests,
         request_state: json_value.obj_get_str(obj, "requestState"),
         meta: optional_object(obj, "InputRequiredResult", "_meta")?,
+        other: other_members(obj, ["resultType", "inputRequests", "requestState", "_meta"]),
     ))
 }

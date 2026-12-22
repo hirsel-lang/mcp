@@ -36,6 +36,7 @@ fn build_demo_server() -> server.McpServer {
             output_schema: None,
             annotations: None,
             icons: None,
+            execution: None,
             meta: None,
         ),
         fn(
@@ -61,6 +62,7 @@ fn build_demo_server() -> server.McpServer {
             output_schema: None,
             annotations: None,
             icons: None,
+            execution: None,
             meta: None,
         ),
         fn(
@@ -89,6 +91,7 @@ fn build_demo_server() -> server.McpServer {
             output_schema: None,
             annotations: None,
             icons: None,
+            execution: None,
             meta: None,
         ),
         fn(
@@ -452,6 +455,7 @@ fn test_max_tool_input_elements_and_logging_levels() -> Result[(), String] {
         arguments: Some(take args),
         input_responses: None,
         request_state: None,
+        task: None,
         meta: None,
     ))
     let req: types.JsonRpcMessage = Request(types.JsonRpcRequest(
@@ -579,6 +583,7 @@ fn run_bidir_peer(take job: BidirServerJob) -> bool waits {
             .elicit_params_to_json(FormElicit(
             message: string.from("Confirm?"),
             requested_schema: types.empty_input_schema(),
+            task: None,
             meta: None,
         ))),
     ))
@@ -630,13 +635,14 @@ fn test_bidirectional_roots_sampling_elicitation(tasks: Tasks) -> Result[(), Str
                 model: string.from("mock-llm"),
                 stop_reason: Some(string.from("endTurn")),
                 meta: None,
+                other: map.new(),
             ))
         },
     )
     client.set_elicitation_handler(
         mut cl,
         fn(_p: types.ElicitRequestParams) -> Result[types.ElicitResult, errors.ProtocolError] {
-            Ok(types.ElicitResult(action: Accept, content: None, meta: None))
+            Ok(types.ElicitResult(action: Accept, content: None, meta: None, other: map.new()))
         },
     )
     let _ = result.unwrap(client.connect_channel(mut cl, take client_tr))
@@ -671,6 +677,7 @@ fn test_pagination_and_strict_capabilities(tasks: Tasks) -> Result[(), String] w
                 output_schema: None,
                 annotations: None,
                 icons: None,
+                execution: None,
                 meta: None,
             ),
             fn(
@@ -720,5 +727,62 @@ fn test_pagination_and_strict_capabilities(tasks: Tasks) -> Result[(), String] w
     }
     client.close(mut cl)
     let _ = task.join(take srv_task)
+    Ok(())
+}
+
+// Answers the handshake, then the next request with `reply` as its result.
+fn run_raw_result_peer(take job: (transport.TransportChannel, String)) -> bool waits {
+    let (take tr, take reply) = take job
+    let mut srv = server.new(types.implementation("raw-server", "1.0.0"))
+    let Ok(take init) = transport.receive(tr) else {
+        return false
+    }
+    let Some(take greeting) = server.handle_message(mut srv, init) else {
+        return false
+    }
+    if transport.send(tr, take greeting) != Ok(()) {
+        return false
+    }
+    let Ok(Notification(_)) = transport.receive(tr) else {
+        return false
+    }
+    let Ok(Request(take req)) = transport.receive(tr) else {
+        return false
+    }
+    let Ok(Object(take fields)) = json_value.parse(reply) else {
+        return false
+    }
+    let answer: types.JsonRpcMessage = ResultResponse(types.JsonRpcResultResponse(
+        id: types.clone_request_id(req.id),
+        result: take fields,
+    ))
+    let sent = transport.send(tr, take answer) == Ok(())
+    transport.close(take tr)
+    sent
+}
+
+// `resultType` and `cacheScope` got their meaning in 2026-07-28. In a 2025-11-25 session they are
+// unknown members, which the schema lets any result carry.
+@test
+fn a_session_result_may_carry_members_of_a_later_revision(tasks: Tasks) -> Result[(), ()] waits {
+    let reply = "{\"tools\":[],\"resultType\":\"partial\",\"cacheScope\":7,\"example.com/a\":[1]}"
+    let (take client_tr, take server_tr) = transport.in_memory_pair(8)
+    let peer = task.spawn(
+        tasks,
+        bytes 16777216,
+        (take server_tr, string.from(reply)),
+        run_raw_result_peer,
+    )
+    let mut cl = client.new(types.implementation("c", "1.0.0"), client.default_options())
+    let _ = result.unwrap(client.connect_channel(mut cl, take client_tr))
+    let page = result.unwrap(client.list_tools(mut cl, None))
+    assert(list.len(page.tools) == 0 && !page.info.complete)
+    assert(json_value.stringify_object(page.info.other) == "{\"example.com/a\":[1]}")
+    client.close(mut cl)
+    assert(result.unwrap(task.join(take peer)))
+    let Ok(Object(take fields)) = json_value.parse(reply) else {
+        fail("reply is not an object")
+    }
+    assert(result.is_err(types.list_tools_result_from_json(fields)))
     Ok(())
 }

@@ -64,6 +64,7 @@ fn session_tool(name: String) -> types.Tool {
         output_schema: None,
         annotations: None,
         icons: None,
+        execution: None,
         meta: None,
     )
 }
