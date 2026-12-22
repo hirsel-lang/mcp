@@ -149,11 +149,14 @@ fn sized_ping(
 /// ones left as if they were all of them.
 /// oracle: the bytes each stream first sent. A cursor gets exactly what followed it, or a 400.
 @test
-fn a_cursor_replays_everything_after_it_or_is_refused(rand_cap: Random) -> Result[(), ()] waits {
+fn a_cursor_replays_everything_after_it_or_is_refused(
+    clock_cap: Clock,
+    rand_cap: Random,
+) -> Result[(), ()] waits {
     let mut cfg = streamable_http.default_server_config()
     cfg.enable_resumability = true
     cfg.max_session_event_bytes = 6000
-    let mut eng = streamable_http.engine_new(make_http_test_server, take cfg, rand_cap)
+    let mut eng = streamable_http.engine_new(make_http_test_server, take cfg, clock_cap, rand_cap)
     let sid = open_engine_session(mut eng)
     let mut sent: List[(String, String)] = list.new()
     for i in 0u64 .. 60 {
@@ -191,11 +194,14 @@ fn a_cursor_replays_everything_after_it_or_is_refused(rand_cap: Random) -> Resul
 /// client's traffic costs another its events.
 /// oracle: the quiet session's own stream; the total allows about 20 of the 200 busy replies.
 @test
-fn a_busy_session_gives_up_its_own_events(rand_cap: Random) -> Result[(), ()] waits {
+fn a_busy_session_gives_up_its_own_events(
+    clock_cap: Clock,
+    rand_cap: Random,
+) -> Result[(), ()] waits {
     let mut cfg = streamable_http.default_server_config()
     cfg.enable_resumability = true
     cfg.max_event_bytes = 12000
-    let mut eng = streamable_http.engine_new(make_http_test_server, take cfg, rand_cap)
+    let mut eng = streamable_http.engine_new(make_http_test_server, take cfg, clock_cap, rand_cap)
     let quiet = open_engine_session(mut eng)
     let (take quiet_cursor, take quiet_rest) = split_priming(sized_ping(mut eng, quiet, 9))
     let mut busy: List[String] = list.new()
@@ -234,11 +240,11 @@ fn a_busy_session_gives_up_its_own_events(rand_cap: Random) -> Result[(), ()] wa
 /// returns another client's reply.
 /// oracle: no reply carries an id to resume from, and no GET returns a reply.
 @test
-fn a_stateless_server_keeps_no_events(rand_cap: Random) -> Result[(), ()] waits {
+fn a_stateless_server_keeps_no_events(clock_cap: Clock, rand_cap: Random) -> Result[(), ()] waits {
     let mut cfg = streamable_http.default_server_config()
     cfg.stateful = false
     cfg.enable_resumability = true
-    let mut eng = streamable_http.engine_new(make_http_test_server, take cfg, rand_cap)
+    let mut eng = streamable_http.engine_new(make_http_test_server, take cfg, clock_cap, rand_cap)
     let reply = sized_ping(mut eng, "", 9)
     if std.string.contains(reply, "id: ") || !std.string.contains(reply, "xxxxxxxxx") {
         fail("a stateless reply is missing or names an event id")
@@ -254,6 +260,7 @@ fn a_stateless_server_keeps_no_events(rand_cap: Random) -> Result[(), ()] waits 
 
 @test
 fn test_streamable_http_engine_spec_errors_and_resumability(
+    clock_cap: Clock,
     rand_cap: Random,
 ) -> Result[(), String] {
     let mut cfg = streamable_http.default_server_config()
@@ -262,7 +269,7 @@ fn test_streamable_http_engine_spec_errors_and_resumability(
     cfg.enable_dns_rebinding_protection = true
     list.push(mut cfg.allowed_hosts, string.from("127.0.0.1:8080"))
     list.push(mut cfg.allowed_origins, string.from("http://127.0.0.1:8080"))
-    let mut eng = streamable_http.engine_new(make_http_test_server, take cfg, rand_cap)
+    let mut eng = streamable_http.engine_new(make_http_test_server, take cfg, clock_cap, rand_cap)
     // 1. DNS rebinding: bad Host -> 403
     let r_host = streamable_http.handle_http_request(
         mut eng,

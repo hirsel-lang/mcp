@@ -69,6 +69,7 @@ pkg_v1.Workspace(
                 ("tests/test_stdio.hirsel", "tests"),
                 ("tests/test_server_client.hirsel", "tests"),
                 ("tests/test_streamable_http.hirsel", "tests"),
+                ("tests/http_sessions.hirsel", "streamable_http"),
                 ("tests/rpc.hirsel", "laws"),
                 ("tests/legacy.hirsel", "laws"),
                 ("tests/peers.hirsel", "laws"),

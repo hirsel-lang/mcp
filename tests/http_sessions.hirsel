@@ -1,0 +1,340 @@
+// The engine and its actor on a virtual clock, without a network.
+const TEN_MINUTES_NS: u64 = 600000000000
+
+const OPEN_SESSION: String =
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}}}"
+
+const SESSION_PING: String = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}"
+
+fn session_request(
+    method: String,
+    session: Option[String],
+    cursor: Option[String],
+    body: String,
+) -> HttpRequestData {
+    HttpRequestData(
+        method: string.from(method),
+        accept: Some(string.from("application/json, text/event-stream")),
+        content_type: Some(string.from("application/json")),
+        host: None,
+        origin: None,
+        session_id: clone(session),
+        protocol_version: Some(string.from("2025-11-25")),
+        last_event_id: clone(cursor),
+        body: string.into_bytes(string.from(body)),
+        body_too_large: false,
+    )
+}
+
+fn call_of(tool: String) -> String {
+    string.from(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"\(tool)\",\"arguments\":{}}}",
+    )
+}
+
+fn answered_header(answer: HttpResponseData, name: String) -> Option[String] {
+    for (key, value) in answer.headers {
+        if key == name {
+            return Some(string.from(value))
+        }
+    }
+    None
+}
+
+fn expect_full(answer: HttpResponseData, retry_after: String, when: String) {
+    if answer.status != 503
+        || answered_header(answer, "Retry-After") != Some(string.from(retry_after)) {
+        fail("expected 503 with Retry-After \(retry_after) \(when), got \(answer.status)")
+    }
+}
+
+fn expect_opened(answer: HttpResponseData, when: String) -> String {
+    let Some(take sid) = answered_header(answer, "Mcp-Session-Id") else {
+        fail("no session was opened \(when): \(answer.status)")
+    }
+    take sid
+}
+
+fn session_tool(name: String) -> types.Tool {
+    types.Tool(
+        name: string.from(name),
+        title: None,
+        description: None,
+        input_schema: types.empty_input_schema(),
+        output_schema: None,
+        annotations: None,
+        icons: None,
+        meta: None,
+    )
+}
+
+/// `ask` waits for the client. `flood` sends a small event and then one its relay has no
+/// memory for.
+fn session_server() -> server.McpServer {
+    let mut srv = server.new(types.implementation("sessions", "1"))
+    result
+        .unwrap(server.register_tool(
+        mut srv,
+        session_tool("ask"),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut ctx: server.RequestContext,
+        ) -> Result[types.CallToolResult, errors.ProtocolError] waits {
+            let _ = server.send_request(mut ctx, "roots/list", map.new())
+            Ok(types.call_tool_text("asked"))
+        },
+    ))
+    result
+        .unwrap(server.register_tool(
+        mut srv,
+        session_tool("flood"),
+        fn(
+            _args: Map[String, json_value.JsonValue],
+            mut ctx: server.RequestContext,
+        ) -> Result[types.CallToolResult, errors.ProtocolError] waits {
+            for size in [10u64, 1500000u64] {
+                let mut text = string.new()
+                std.string.push_repeat(mut text, "x", size)
+                let _ = server.log(mut ctx, Warning, None, String(take text))
+            }
+            Ok(types.call_tool_text("flooded"))
+        },
+    ))
+    take srv
+}
+
+/// bug: a session whose client left without a DELETE holds its place forever, so a full server
+/// refuses every new client for good; or the wrong session makes room.
+/// oracle: 2025-11-25 "Session Management" (a server MAY end a session at any time and MUST
+/// then answer its id with 404), and hand-kept times of last use.
+@test
+fn a_full_engine_ends_the_session_idle_longest(random: Random) -> Result[(), ()] waits {
+    let (c, take hand) = provide.clock(0, 0)
+    let mut time = take hand
+    let mut cfg = default_server_config()
+    cfg.max_sessions = 3
+    let mut eng = engine_new(session_server, take cfg, c, random)
+    let mut open: List[String] = list.new()
+    for second in 0u64 .. 3 {
+        clock.advance_to(mut time, second * SECOND_NS)
+        let answer = handle_http_request(mut eng, session_request("POST", None, None, OPEN_SESSION))
+        list.push(mut open, expect_opened(answer, "under the limit"))
+    }
+    clock.advance_to(mut time, 100 * SECOND_NS)
+    let used = session_request("POST", Some(string.from(open[0])), None, SESSION_PING)
+    if handle_http_request(mut eng, used).status != 200 {
+        fail("an open session was refused")
+    }
+    // open[1] was last used at 1 s, so it qualifies at 301 s and not before.
+    clock.advance_to(mut time, 301 * SECOND_NS - 1)
+    let early = handle_http_request(mut eng, session_request("POST", None, None, OPEN_SESSION))
+    expect_full(early, "1", "just before five minutes")
+    clock.advance_to(mut time, 301 * SECOND_NS)
+    let fits = handle_http_request(mut eng, session_request("POST", None, None, OPEN_SESSION))
+    let _ = expect_opened(fits, "at five minutes")
+    for (at, want) in [(0u64, 200u16), (1u64, 404u16), (2u64, 200u16)] {
+        let ping = session_request("POST", Some(string.from(open[at])), None, SESSION_PING)
+        if handle_http_request(mut eng, ping).status != want {
+            fail("the wrong session was ended")
+        }
+    }
+    let full = handle_http_request(mut eng, session_request("POST", None, None, OPEN_SESSION))
+    expect_full(full, "300", "with every session just used")
+    Ok(())
+}
+
+fn ask_actor(to: Sender[EngineCommand], take req: HttpRequestData) -> EngineReply waits {
+    let (reply, answer): (Sender[EngineReply], Receiver[EngineReply]) = channel.new(1)
+    if let Error(_) = channel.send(to, Http(req: take req, reply: take reply)) {
+        fail("the engine stopped")
+    }
+    let Ok(take got) = channel.receive(answer) else {
+        fail("the engine dropped a request")
+    }
+    take got
+}
+
+fn whole_answer(to: Sender[EngineCommand], take req: HttpRequestData) -> HttpResponseData waits {
+    let Whole(take answer) = ask_actor(to, take req) else {
+        fail("expected a finished response")
+    }
+    take answer
+}
+
+fn live_call(to: Sender[EngineCommand], session: String, tool: String) -> LiveStream waits {
+    let req = session_request("POST", Some(string.from(session)), None, call_of(tool))
+    let Streamed(stream: take stream, ..) = ask_actor(to, take req) else {
+        fail("the call did not stream")
+    }
+    take stream
+}
+
+/// Everything the call sends. Returns once the call has ended.
+fn drain_events(events: Receiver[Bytes]) -> String waits {
+    let mut out: Bytes = list.new()
+    while let Ok(take event) = channel.receive(events) {
+        list.append(mut out, event)
+    }
+    result.unwrap(string.from_utf8(take out))
+}
+
+fn start_actor(
+    tasks: Tasks,
+    c: Clock,
+    random: Random,
+    take cfg: HttpServerConfig,
+) -> (Sender[EngineCommand], Task[()]) {
+    let (to, from): (Sender[EngineCommand], Receiver[EngineCommand]) = channel.new(8)
+    let job = ActorJob(
+        engine: engine_new(session_server, take cfg, c, random),
+        rx: take from,
+        done: channel.sender(to),
+        clock: c,
+        tasks,
+    )
+    let running = task.spawn(tasks, bytes ACTOR_BYTES, take job, run_engine_actor)
+    (take to, take running)
+}
+
+/// bug: a session that only looks idle is ended: one whose tool call has run for ten minutes,
+/// one whose stream is still being sent after its call ended, or one whose stream just closed.
+/// A session out on a call also must not free its place.
+/// oracle: the times at which this law ends the call and the stream.
+@test
+fn a_full_engine_keeps_a_session_in_use(tasks: Tasks, random: Random) -> Result[(), ()] waits {
+    let (c, take hand) = provide.clock(0, 0)
+    let mut time = take hand
+    let mut cfg = default_server_config()
+    cfg.max_sessions = 1
+    cfg.request_timeout_ms = 3600000
+    let (to, running) = start_actor(tasks, c, random, take cfg)
+    let sid = expect_opened(
+        whole_answer(to, session_request("POST", None, None, OPEN_SESSION)),
+        "on an empty engine",
+    )
+    let LiveStream(events: take events, open: take open) = live_call(to, sid, "ask")
+    clock.advance_to(mut time, TEN_MINUTES_NS)
+    expect_full(
+        whole_answer(to, session_request("POST", None, None, OPEN_SESSION)),
+        "300",
+        "during a call",
+    )
+    let Ok(take asked) = channel.receive(events) else {
+        fail("the tool sent no request")
+    }
+    let Some(
+        (_, after),
+    ) = std.string.split_once(option.unwrap(string.view_utf8(asked)), "\"id\":") else {
+        fail("the tool's request has no id")
+    }
+    let mut digits = 0u64
+    for b in string.as_bytes(after) {
+        if b < b'0' || b > b'9' {
+            break
+        }
+        digits += 1
+    }
+    let id = string.slice(after, 0, digits)
+    let reply = "{\"jsonrpc\":\"2.0\",\"id\":\(id),\"result\":{\"roots\":[]}}"
+    if whole_answer(to, session_request("POST", Some(string.from(sid)), None, reply)).status
+        != 202 {
+        fail("the running call did not get its answer")
+    }
+    if !std.string.contains(drain_events(events), "asked") {
+        fail("the call did not finish")
+    }
+    // A request on the session waits until the engine has it back.
+    if whole_answer(to, session_request("POST", Some(string.from(sid)), None, SESSION_PING)).status
+        != 200 {
+        fail("the session was lost after its call")
+    }
+    clock.advance_to(mut time, 2 * TEN_MINUTES_NS)
+    expect_full(
+        whole_answer(to, session_request("POST", None, None, OPEN_SESSION)),
+        "300",
+        "while the stream is open",
+    )
+    drop(take open)
+    expect_full(
+        whole_answer(to, session_request("POST", None, None, OPEN_SESSION)),
+        "300",
+        "when the stream has just closed",
+    )
+    clock.advance_to(mut time, 3 * TEN_MINUTES_NS)
+    let _ = expect_opened(
+        whole_answer(to, session_request("POST", None, None, OPEN_SESSION)),
+        "ten minutes after the stream closed",
+    )
+    if whole_answer(to, session_request("POST", Some(take sid), None, SESSION_PING)).status != 404 {
+        fail("the ended session still answers")
+    }
+    let _ = task.cancel_join(take running)
+    Ok(())
+}
+
+fn event_ids(sse: String) -> List[String] {
+    let mut ids: List[String] = list.new()
+    let mut rest = string.from(sse)
+    while let Some((line, after)) = std.string.split_once(rest, "\n") {
+        if let Some(id) = std.string.strip_prefix(line, "id: ") {
+            list.push(mut ids, string.from(id))
+        }
+        let next = string.from(after)
+        rest = take next
+    }
+    take ids
+}
+
+/// bug: the relay task that records a call's events dies and takes the session's history with
+/// it. The next stream then reuses ids the client has seen, so resuming from one of those
+/// replays another call's events.
+/// oracle: "Resumability and Redelivery": ids are unique within the session, and a replay only
+/// carries events of the stream its id belongs to.
+@test
+fn event_ids_stay_unique_after_a_relay_dies(
+    c: Clock,
+    tasks: Tasks,
+    random: Random,
+) -> Result[(), ()] waits {
+    let mut cfg = default_server_config()
+    cfg.enable_resumability = true
+    cfg.max_session_event_bytes = 4096
+    let (to, running) = start_actor(tasks, c, random, take cfg)
+    let sid = expect_opened(
+        whole_answer(to, session_request("POST", None, None, OPEN_SESSION)),
+        "on an empty engine",
+    )
+    let LiveStream(events: take events, ..) = live_call(to, sid, "flood")
+    let cut = drain_events(events)
+    let lost = event_ids(cut)
+    if list.len(lost) < 2 || std.string.contains(cut, "flooded") {
+        fail("the relay outlived an event it had no memory for")
+    }
+    let ping = session_request("POST", Some(string.from(sid)), None, SESSION_PING)
+    let next = result.unwrap(string.from_utf8(clone(whole_answer(to, take ping).body)))
+    let fresh = event_ids(next)
+    if list.len(fresh) != 2 {
+        fail("the session stopped numbering its events")
+    }
+    for id in fresh {
+        if list.contains(lost, id) {
+            fail("an event id was used twice")
+        }
+    }
+    for id in lost {
+        let resume = session_request("GET", Some(string.from(sid)), Some(string.from(id)), "")
+        if whole_answer(to, take resume).status != 400 {
+            fail("a lost event id was resumed")
+        }
+    }
+    let resume = session_request("GET", Some(string.from(sid)), Some(string.from(fresh[0])), "")
+    let again = whole_answer(to, take resume)
+    let Some((_, rest)) = std.string.split_once(next, "\n\n") else {
+        fail("the reply has no priming event")
+    }
+    if again.status != 200 || again.body != string.as_bytes(rest) {
+        fail("the session no longer replays its new events")
+    }
+    let _ = task.cancel_join(take running)
+    Ok(())
+}

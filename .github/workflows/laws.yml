@@ -53,6 +53,9 @@ jobs:
         hirsel.ai/mcp@1/laws/streamable_http_refuses_secret_bearer_over_plain_http
         hirsel.ai/mcp@1/laws/tool_context_reads_fixture
         hirsel.ai/mcp@1/sessions/session_find_cost_is_flat
+        hirsel.ai/mcp@1/streamable_http/a_full_engine_ends_the_session_idle_longest
+        hirsel.ai/mcp@1/streamable_http/a_full_engine_keeps_a_session_in_use
+        hirsel.ai/mcp@1/streamable_http/event_ids_stay_unique_after_a_relay_dies
         hirsel.ai/mcp@1/tests/a_busy_session_gives_up_its_own_events
         hirsel.ai/mcp@1/tests/a_cursor_replays_everything_after_it_or_is_refused
         hirsel.ai/mcp@1/tests/a_stateless_server_keeps_no_events
