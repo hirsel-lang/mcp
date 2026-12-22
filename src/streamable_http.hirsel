@@ -8,7 +8,15 @@ pub type HttpServerConfig: send {
     path: String,
     stateful: bool,
     enable_json_response: bool,
+    /// Keeps each session's SSE events so a client can resume with `Last-Event-ID`. A stateless
+    /// server has no session to keep them for and sends events without ids.
     enable_resumability: bool,
+    /// Event bytes kept for one session. Past it the oldest events go, and resuming from one of
+    /// them is refused with HTTP 400 instead of replayed with a gap.
+    max_session_event_bytes: u64,
+    /// Event bytes kept for all sessions together. Past it the session holding the most gives up
+    /// its oldest events.
+    max_event_bytes: u64,
     retry_interval_ms: Option[u64],
     max_request_body_size: u64,
     enable_dns_rebinding_protection: bool,
@@ -26,6 +34,8 @@ pub fn default_server_config() -> HttpServerConfig {
         stateful: true,
         enable_json_response: false,
         enable_resumability: false,
+        max_session_event_bytes: 1048576,
+        max_event_bytes: 4194304,
         retry_interval_ms: None,
         max_request_body_size: constants.DEFAULT_MAX_REQUEST_BODY_SIZE,
         enable_dns_rebinding_protection: false,
@@ -36,70 +46,92 @@ pub fn default_server_config() -> HttpServerConfig {
     )
 }
 
-pub type StoredEvent: send {
-    event_id: String,
-    stream_id: String,
-    message: Option[types.JsonRpcMessage],
+/// What a kept event costs beside its own bytes.
+const EVENT_BYTES: u64 = 128
+
+/// An event as it went out; empty for a priming event, which a replay skips.
+type StoredEvent: send {
+    stream: u64,
+    event: Bytes,
 }
 
-pub type InMemoryEventStore: send {
+/// One session's events. `events` holds exactly the sequence numbers from `oldest` up to
+/// `next_seq`, so a cursor that is still there has lost nothing after it.
+type EventStore: send {
+    events: Map[u64, StoredEvent],
+    oldest: u64,
     next_seq: u64,
-    events: List[StoredEvent],
+    bytes: u64,
+    /// `bytes` as last added to the engine's total.
+    counted: u64,
+    limit: u64,
 }
 
-pub fn event_store_new() -> InMemoryEventStore {
-    InMemoryEventStore(next_seq: 1, events: list.new())
+fn event_store_new(limit: u64) -> EventStore {
+    EventStore(events: map.new(), oldest: 1, next_seq: 1, bytes: 0, counted: 0, limit)
 }
 
-pub fn event_store_record(
-    mut store: InMemoryEventStore,
-    stream_id: String,
-    take msg: Option[types.JsonRpcMessage],
-) -> String {
+/// The id of the next event kept. It names the stream, whose number the engine never reuses, so
+/// ids stay unique in a session even when its store had to start over.
+fn next_event_id(store: EventStore, stream: u64) -> String {
+    string.from("\(stream)-\(store.next_seq)")
+}
+
+fn shed_events(mut store: EventStore, limit: u64) {
+    while store.bytes > limit {
+        if let Some(take gone) = map.remove(mut store.events, store.oldest) {
+            store.bytes -= EVENT_BYTES + list.len(gone.event)
+        }
+        store.oldest += 1
+    }
+}
+
+fn keep_event(mut store: EventStore, stream: u64, event: Bytes) {
     let seq = store.next_seq
     store.next_seq += 1
-    let mut eid = string.from("evt-")
-    string.push(mut eid, "\(seq)")
-    list.push(
-        mut store.events,
-        StoredEvent(
-            event_id: string.from(eid),
-            stream_id: string.from(stream_id),
-            message: take msg,
-        ),
-    )
-    take eid
+    let cost = EVENT_BYTES + list.len(event)
+    if cost > store.limit {
+        shed_events(mut store, 0)
+        store.oldest = store.next_seq
+        return
+    }
+    shed_events(mut store, store.limit - cost)
+    map.insert(mut store.events, seq, StoredEvent(stream, event: clone(event)))
+    store.bytes += cost
 }
 
-pub fn event_store_replay_after(
-    store: InMemoryEventStore,
-    last_event_id: String,
-) -> Option[(String, List[(String, types.JsonRpcMessage)])] {
-    let mut found_idx: Option[u64] = None
-    let mut target_stream = string.new()
-    let mut i: u64 = 0
-    while i < list.len(store.events) {
-        if store.events[i].event_id == last_event_id {
-            found_idx = Some(i)
-            target_stream = string.from(store.events[i].stream_id)
-            break
-        }
-        i += 1
+type Replay = Events(Bytes) | Dropped | Unknown
+
+fn replay_after(store: EventStore, last_event_id: String) -> Replay {
+    let Some((stream_text, seq_text)) = std.string.split_once(last_event_id, "-") else {
+        return Unknown
     }
-    let Some(idx) = found_idx else {
-        return None
+    let parsed_stream: Result[u64, ParseError] = int.parse(stream_text)
+    let parsed_seq: Result[u64, ParseError] = int.parse(seq_text)
+    let Ok(stream) = parsed_stream else {
+        return Unknown
     }
-    let mut out: List[(String, types.JsonRpcMessage)] = list.new()
-    let mut j = idx + 1
-    while j < list.len(store.events) {
-        if store.events[j].stream_id == target_stream {
-            if let Some(m) = view store.events[j].message {
-                list.push(mut out, (string.from(store.events[j].event_id), types.clone_message(m)))
+    let Ok(last) = parsed_seq else {
+        return Unknown
+    }
+    if last < store.oldest {
+        return Dropped
+    }
+    let Some(cursor) = map.get(store.events, last) else {
+        return Unknown
+    }
+    if cursor.stream != stream {
+        return Unknown
+    }
+    let mut out: Bytes = list.new()
+    for seq in last + 1 .. store.next_seq {
+        if let Some(kept) = map.get(store.events, seq) {
+            if kept.stream == stream {
+                list.append(mut out, kept.event)
             }
         }
-        j += 1
     }
-    Some((take target_stream, take out))
+    Events(take out)
 }
 
 // ============================================================================
@@ -210,7 +242,7 @@ pub type ServerFactory = own[send] fn() -> server.McpServer
 /// `Last-Event-ID` only ever replays this session's streams.
 type EngineSession: send {
     mcp_server: server.McpServer,
-    event_store: InMemoryEventStore,
+    event_store: EventStore,
 }
 
 pub type StreamableHttpEngine: send {
@@ -219,6 +251,8 @@ pub type StreamableHttpEngine: send {
     sessions: Map[String, EngineSession],
     stateless: Option[EngineSession],
     next_stream_seq: u64,
+    /// Event bytes counted for every session, lent ones included.
+    event_bytes: u64,
     rand_cap: Random,
 }
 
@@ -230,7 +264,7 @@ pub fn engine_new(
     let stateless = if config.stateful {
         None
     } else {
-        Some(EngineSession(mcp_server: factory(), event_store: event_store_new()))
+        Some(EngineSession(mcp_server: factory(), event_store: event_store_new(0)))
     }
     StreamableHttpEngine(
         config: take config,
@@ -238,6 +272,7 @@ pub fn engine_new(
         sessions: map.new(),
         stateless: take stateless,
         next_stream_seq: 1,
+        event_bytes: 0,
         rand_cap: rand_cap,
     )
 }
@@ -298,9 +333,49 @@ fn claim(
     Ok((Some(string.from(req_sid)), take sess))
 }
 
+fn keeps_events(cfg: HttpServerConfig) -> bool {
+    cfg.stateful && cfg.enable_resumability
+}
+
+fn session_event_limit(cfg: HttpServerConfig) -> u64 {
+    if keeps_events(cfg) {
+        order.min(cfg.max_session_event_bytes, cfg.max_event_bytes)
+    } else {
+        0
+    }
+}
+
+/// Puts a session back among the engine's, then brings the events kept for all of them under
+/// `max_event_bytes`.
+fn keep_session(mut eng: StreamableHttpEngine, take sid: String, take returned: EngineSession) {
+    let mut sess = take returned
+    eng.event_bytes = eng.event_bytes - sess.event_store.counted + sess.event_store.bytes
+    sess.event_store.counted = sess.event_store.bytes
+    map.insert(mut eng.sessions, take sid, take sess)
+    while eng.event_bytes > eng.config.max_event_bytes {
+        let mut most: u64 = 0
+        let mut holder = string.new()
+        for (id, held) in eng.sessions {
+            if held.event_store.bytes > most {
+                most = held.event_store.bytes
+                holder = string.from(id)
+            }
+        }
+        let Some(take found) = map.remove(mut eng.sessions, holder) else {
+            return
+        }
+        let mut largest = take found
+        let over = order.min(eng.event_bytes - eng.config.max_event_bytes, most)
+        shed_events(mut largest.event_store, most - over)
+        eng.event_bytes = eng.event_bytes - most + largest.event_store.bytes
+        largest.event_store.counted = largest.event_store.bytes
+        map.insert(mut eng.sessions, take holder, take largest)
+    }
+}
+
 fn restore(mut eng: StreamableHttpEngine, take sid: Option[String], take sess: EngineSession) {
     match take sid {
-        Some(take id) => map.insert(mut eng.sessions, take id, take sess),
+        Some(take id) => keep_session(mut eng, take id, take sess),
         None => {
             eng.stateless = Some(take sess)
         },
@@ -415,7 +490,7 @@ type LivePlan: send {
     session: EngineSession,
     messages: List[types.JsonRpcMessage],
     headers: List[(String, String)],
-    stream_id: String,
+    stream: u64,
     resumable: bool,
     priming: Option[String],
 }
@@ -442,12 +517,10 @@ fn sse_headers(sid: Option[String]) -> List[(String, String)] {
     take headers
 }
 
-fn next_stream_id(mut eng: StreamableHttpEngine) -> String {
-    let stream_seq = eng.next_stream_seq
+fn next_stream(mut eng: StreamableHttpEngine) -> u64 {
+    let stream = eng.next_stream_seq
     eng.next_stream_seq += 1
-    let mut stream_id = string.from("stream-")
-    string.push(mut stream_id, "\(stream_seq)")
-    take stream_id
+    stream
 }
 
 fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) -> Handled waits {
@@ -531,7 +604,10 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) 
         let new_sid = generate_session_id(eng.rand_cap)
         (
             Some(take new_sid),
-            EngineSession(mcp_server: (eng.factory)(), event_store: event_store_new()),
+            EngineSession(
+                mcp_server: (eng.factory)(),
+                event_store: event_store_new(session_event_limit(eng.config)),
+            ),
         )
     } else {
         if is_init && list.len(messages) > 1 {
@@ -564,10 +640,11 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) 
     }
     if live && !eng.config.enable_json_response && has_tool_call(messages) {
         if let Some(live_sid) = view sid {
-            let stream_id = next_stream_id(mut eng)
-            let resumable = eng.config.enable_resumability
+            let stream = next_stream(mut eng)
+            let resumable = keeps_events(eng.config)
             let priming = if resumable && supports_empty_sse_data(sess, client_pv) {
-                let priming_id = event_store_record(mut sess.event_store, stream_id, None)
+                let priming_id = next_event_id(sess.event_store, stream)
+                keep_event(mut sess.event_store, stream, b"")
                 Some(format_sse_priming(priming_id, eng.config.retry_interval_ms))
             } else {
                 None
@@ -577,7 +654,7 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) 
                 session: take sess,
                 messages: take messages,
                 headers: sse_headers(Some(string.from(live_sid))),
-                stream_id: take stream_id,
+                stream: stream,
                 resumable: resumable,
                 priming: take priming,
             ))
@@ -634,20 +711,25 @@ fn respond(
     }
     // SSE streaming response format
     let headers = sse_headers(sid)
-    let stream_id = next_stream_id(mut eng)
+    let stream = next_stream(mut eng)
     let mut sse_out = string.new()
-    if eng.config.enable_resumability && supports_empty_sse_data(sess, client_pv) {
-        let priming_id = event_store_record(mut sess.event_store, stream_id, None)
+    let resumable = keeps_events(eng.config)
+    if resumable && supports_empty_sse_data(sess, client_pv) {
+        let priming_id = next_event_id(sess.event_store, stream)
+        keep_event(mut sess.event_store, stream, b"")
         string.push(mut sse_out, format_sse_priming(priming_id, eng.config.retry_interval_ms))
     }
     for r in responses {
-        let eid: Option[String] = if eng.config.enable_resumability {
-            Some(event_store_record(mut sess.event_store, stream_id, Some(types.clone_message(r))))
+        let eid: Option[String] = if resumable {
+            Some(next_event_id(sess.event_store, stream))
         } else {
             None
         }
         let Some(event) = format_sse_message(r, eid) else {
             return json_error_response(500, -32603, "Invalid event data", list.new())
+        }
+        if resumable {
+            keep_event(mut sess.event_store, stream, string.as_bytes(event))
         }
         string.push(mut sse_out, event)
     }
@@ -686,30 +768,28 @@ fn stream_replay(
         return take pv_err
     }
     let headers = sse_headers(sid)
-    let mut sse_out = string.new()
-    if cfg.enable_resumability {
+    let mut body: Bytes = list.new()
+    if keeps_events(cfg) {
         if let Some(last_id) = view req.last_event_id {
-            match event_store_replay_after(sess.event_store, last_id) {
-                Some((_, take events)) => {
-                    for (eid, msg) in events {
-                        let Some(event) = format_sse_message(msg, Some(string.from(eid))) else {
-                            return json_error_response(
-                                500,
-                                -32603,
-                                "Invalid event data",
-                                list.new(),
-                            )
-                        }
-                        string.push(mut sse_out, event)
-                    }
+            match replay_after(sess.event_store, last_id) {
+                Events(take events) => {
+                    body = take events
                 },
-                None => {
+                Dropped => {
+                    return json_error_response(
+                        400,
+                        -32000,
+                        "Events after this event ID are no longer kept",
+                        list.new(),
+                    )
+                },
+                Unknown => {
                     return json_error_response(400, -32000, "Invalid event ID format", list.new())
                 },
             }
         }
     }
-    HttpResponseData(status: 200, headers: take headers, body: string.into_bytes(take sse_out))
+    HttpResponseData(status: 200, headers: take headers, body: take body)
 }
 
 fn handle_delete(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpResponseData {
@@ -727,6 +807,7 @@ fn handle_delete(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRes
         restore(mut eng, take sid, take sess)
         return json_error_response(405, -32000, "Method not allowed.", list.new())
     }
+    eng.event_bytes -= sess.event_store.counted
     drop(take sess)
     HttpResponseData(status: 200, headers: list.new(), body: list.new())
 }
@@ -834,7 +915,7 @@ fn run_engine_actor(take job: ActorJob) waits {
                     }
                     i += 1
                 }
-                map.insert(mut actor.engine.sessions, string.from(sid), take sess)
+                keep_session(mut actor.engine, string.from(sid), take sess)
                 if let Some(take held) = map.remove(mut actor.busy, sid) {
                     let Busy(queued: take queued, ..) = take held
                     let mut waiting = take queued
@@ -937,7 +1018,7 @@ fn start_live(
         session: take sess,
         messages: take messages,
         headers: take headers,
-        stream_id: take stream_id,
+        stream: stream,
         resumable: resumable,
         priming: take priming,
     ) = take plan
@@ -947,6 +1028,7 @@ fn start_live(
         inbox_rx,
     ): (Sender[types.JsonRpcMessage], Receiver[types.JsonRpcMessage]) = channel.new(LIVE_EVENTS)
     let can_close = option.is_some(priming)
+    let event_room = session_event_limit(actor.engine.config)
     if let Some(take first) = take priming {
         let _ = channel.try_send(events_tx, string.into_bytes(take first))
     }
@@ -956,7 +1038,7 @@ fn start_live(
         messages: take messages,
         inbox: take inbox_rx,
         events: take events_tx,
-        stream_id: take stream_id,
+        stream: stream,
         resumable: resumable,
         can_close: can_close,
         clock: actor.clock,
@@ -964,7 +1046,7 @@ fn start_live(
         tasks: actor.tasks,
         done: channel.sender(actor.done),
     )
-    match task.try_spawn(actor.tasks, bytes LIVE_BYTES, take job, run_live) {
+    match task.try_spawn(actor.tasks, bytes LIVE_BYTES + event_room, take job, run_live) {
         Ok(take worker) => {
             list.push(mut workers, (string.from(sid), take worker))
             map.insert(
@@ -976,7 +1058,7 @@ fn start_live(
         },
         Error((_, take refused)) => {
             let LiveJob(sid: take back_sid, session: take back, ..) = take refused
-            map.insert(mut actor.engine.sessions, take back_sid, take back)
+            keep_session(mut actor.engine, take back_sid, take back)
             let busy = json_error_response(503, -32000, "Server busy", list.new())
             let _ = channel.try_send(reply, Whole(take busy))
         },
@@ -989,7 +1071,7 @@ type LiveJob: send {
     messages: List[types.JsonRpcMessage],
     inbox: Receiver[types.JsonRpcMessage],
     events: Sender[Bytes],
-    stream_id: String,
+    stream: u64,
     resumable: bool,
     can_close: bool,
     clock: Clock,
@@ -1001,8 +1083,8 @@ type LiveJob: send {
 type RelayJob: send {
     outbound: Receiver[server.HttpStreamCommand],
     events: Sender[Bytes],
-    store: InMemoryEventStore,
-    stream_id: String,
+    store: EventStore,
+    stream: u64,
     resumable: bool,
 }
 
@@ -1016,7 +1098,7 @@ fn run_live(take job: LiveJob) waits {
         messages: take messages,
         inbox: take inbox,
         events: take events,
-        stream_id: take stream_id,
+        stream: stream,
         resumable: resumable,
         can_close: can_close,
         clock: clock_cap,
@@ -1033,14 +1115,21 @@ fn run_live(take job: LiveJob) waits {
         Sender[server.HttpStreamCommand],
         Receiver[server.HttpStreamCommand],
     ) = channel.new(LIVE_EVENTS)
+    let event_room = store.limit
+    let counted = store.counted
     let relay_job = RelayJob(
         outbound: take out_rx,
         events: take events,
         store: take store,
-        stream_id: take stream_id,
+        stream: stream,
         resumable: resumable,
     )
-    let relay = match task.try_spawn(tasks, bytes RELAY_BYTES, take relay_job, run_relay) {
+    let relay = match task.try_spawn(
+        tasks,
+        bytes RELAY_BYTES + event_room,
+        take relay_job,
+        run_relay,
+    ) {
         Ok(take t) => take t,
         Error((_, take refused)) => {
             let RelayJob(store: take back, ..) = take refused
@@ -1073,7 +1162,11 @@ fn run_live(take job: LiveJob) waits {
     drop(take link)
     let recorded = match task.join(take relay) {
         Ok(take st) => take st,
-        Error(_) => event_store_new(),
+        Error(_) => {
+            let mut fresh = event_store_new(event_room)
+            fresh.counted = counted
+            take fresh
+        },
     }
     let _ = channel.send(
         done,
@@ -1084,12 +1177,12 @@ fn run_live(take job: LiveJob) waits {
     )
 }
 
-fn run_relay(take job: RelayJob) -> InMemoryEventStore waits {
+fn run_relay(take job: RelayJob) -> EventStore waits {
     let RelayJob(
         outbound: take outbound,
         events: take events_tx,
         store: take store_init,
-        stream_id: take stream_id,
+        stream: stream,
         resumable: resumable,
     ) = take job
     let mut store = take store_init
@@ -1100,19 +1193,25 @@ fn run_relay(take job: RelayJob) -> InMemoryEventStore waits {
             continue
         }
         let eid: Option[String] = if resumable {
-            Some(event_store_record(mut store, stream_id, Some(types.clone_message(msg))))
+            Some(next_event_id(store, stream))
         } else {
             None
         }
+        if !resumable && option.is_none(events) {
+            continue
+        }
+        let Some(take text) = format_sse_message(msg, eid) else {
+            continue
+        }
+        let event = string.into_bytes(take text)
+        // A client that dropped the stream resumes it from the store with Last-Event-ID.
+        if resumable {
+            keep_event(mut store, stream, event)
+        }
         let disconnected = if let Some(tx) = view events {
-            if let Some(take event) = format_sse_message(msg, eid) {
-                // A client that dropped the stream resumes it from the store with Last-Event-ID.
-                match channel.send(tx, string.into_bytes(take event)) {
-                    Ok(()) => false,
-                    Error(_) => true,
-                }
-            } else {
-                false
+            match channel.send(tx, take event) {
+                Ok(()) => false,
+                Error(_) => true,
             }
         } else {
             false
@@ -1381,12 +1480,18 @@ pub fn start_server(
     let (take listener, addr) = host.listen(net_cap, bind_addr, 32)?
     let path = string.from(config.path)
     let max_body = config.max_request_body_size
+    let actor_bytes = ACTOR_BYTES
+        + if keeps_events(config) {
+            config.max_event_bytes
+        } else {
+            0
+        }
     let eng = engine_new(take factory, take config, rand_cap)
     let (actor_tx, actor_rx): (Sender[EngineCommand], Receiver[EngineCommand]) = channel.new(64)
     let actor_tx_for_srv = channel.sender(actor_tx)
     let actor_task = task.spawn(
         tasks_cap,
-        bytes ACTOR_BYTES,
+        bytes actor_bytes,
         ActorJob(
             engine: take eng,
             rx: take actor_rx,

@@ -53,6 +53,9 @@ jobs:
         hirsel.ai/mcp@1/laws/streamable_http_refuses_secret_bearer_over_plain_http
         hirsel.ai/mcp@1/laws/tool_context_reads_fixture
         hirsel.ai/mcp@1/sessions/session_find_cost_is_flat
+        hirsel.ai/mcp@1/tests/a_busy_session_gives_up_its_own_events
+        hirsel.ai/mcp@1/tests/a_cursor_replays_everything_after_it_or_is_refused
+        hirsel.ai/mcp@1/tests/a_stateless_server_keeps_no_events
         hirsel.ai/mcp@1/tests/test_bidirectional_roots_sampling_elicitation
         hirsel.ai/mcp@1/tests/test_full_client_server_roundtrip
         hirsel.ai/mcp@1/tests/test_jsonrpc_payload_retains_number_spelling

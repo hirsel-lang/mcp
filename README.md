@@ -315,7 +315,7 @@ hirsel pack -o /tmp/hirsel-mcp.hpkg
 10. **Router endpoint** — the official client and server at revision `2026-07-28` against `conformance/router_harness`: discovery, bearer admission, tool errors, refused dials, progress, cancellation, dropped calls, resources and subscriptions.
 11. **Specification examples** — reads each example in `conformance/spec-examples.json`, copied from the `2026-07-28` schema, with the library's codecs and compares what they write back with the example as JSON.
 
-The engine behind `streamable_http.start_server` takes a `ServerFactory` and builds one `McpServer` with its own event store per session, up to `HttpServerConfig.max_sessions` (an `initialize` past it gets HTTP 503).
+The engine behind `streamable_http.start_server` takes a `ServerFactory` and builds one `McpServer` with its own event store per session, up to `HttpServerConfig.max_sessions` (an `initialize` past it gets HTTP 503). With `enable_resumability`, a session keeps up to `max_session_event_bytes` of its events (1 MiB by default) and the server up to `max_event_bytes` in all (4 MiB), dropping the oldest first; `Last-Event-ID` replays everything after an event that is still kept, and gets HTTP 400 for one that is not. A stateless server keeps no events.
 
 Run both suites the way `.github/workflows/conformance.yml` does, with a package store built
 from `hirsel.lock`:
