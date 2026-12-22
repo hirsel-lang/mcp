@@ -12,16 +12,25 @@ pub type StdioError: send =
 
 pub type ReadBuffer: send {
     queue: bitpack.Queue,
+    capacity: u64,
     max_buffer_size: u64,
     scanned: u64,
 }
+
+const INITIAL_CAPACITY: u64 = 16384
 
 pub fn read_buffer_new() -> ReadBuffer {
     read_buffer_with_max_size(constants.STDIO_DEFAULT_MAX_BUFFER_SIZE)
 }
 
 pub fn read_buffer_with_max_size(max_size: u64) -> ReadBuffer {
-    ReadBuffer(queue: result.unwrap(bitpack.open(max_size)), max_buffer_size: max_size, scanned: 0)
+    let capacity = order.min(INITIAL_CAPACITY, max_size)
+    ReadBuffer(
+        queue: result.unwrap(bitpack.open(capacity)),
+        capacity: capacity,
+        max_buffer_size: max_size,
+        scanned: 0,
+    )
 }
 
 pub fn read_buffer_clear(mut rb: ReadBuffer) {
@@ -40,6 +49,17 @@ pub fn read_buffer_append(mut rb: ReadBuffer, chunk: Bytes) -> Result[(), StdioE
         let _ = bitpack.consume(mut rb.queue, unread)
         rb.scanned = 0
         return Error(BufferOverflow(rb.max_buffer_size))
+    }
+    let needed = unread + list.len(chunk)
+    if needed > rb.capacity {
+        let capacity = order.min(order.max(needed, rb.capacity * 2), rb.max_buffer_size)
+        let mut grown = match bitpack.open(capacity) {
+            Ok(take queue) => take queue,
+            Error(_) => return Error(ReadFailed(string.from("read buffer allocation failed"))),
+        }
+        let _ = bitpack.feed_prefix(mut grown, bitpack.unread(rb.queue))
+        rb.queue = take grown
+        rb.capacity = capacity
     }
     let _ = bitpack.feed_prefix(mut rb.queue, chunk)
     Ok(())

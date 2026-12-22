@@ -25,6 +25,27 @@ fn test_read_buffer_basic_and_newline() -> Result[(), String] {
         Ok(None) => {},
         _ => return Error(string.from("expected None after drain")),
     }
+    // A long message that starts behind a consumed one arrives whole.
+    let mut method = string.new()
+    for i in 0u64 .. 20000 {
+        string.push(mut method, "\(i),")
+    }
+    let mut wire = string.from(line)
+    string.push(mut wire, "\n{\"jsonrpc\":\"2.0\",\"method\":\"")
+    string.push(mut wire, method)
+    string.push(mut wire, "\"}\n")
+    let sent = string.as_bytes(wire)
+    let mut at: u64 = 0
+    let mut received: List[String] = list.new()
+    while at < list.len(sent) {
+        let end = order.min(at + 4096, list.len(sent))
+        let _ = result.unwrap(stdio.read_buffer_append(mut rb, list.slice(sent, at, end)))
+        at = end
+        while let Ok(Some(Notification(n))) = stdio.read_buffer_read_message(mut rb) {
+            list.push(mut received, string.from(n.method))
+        }
+    }
+    assert(received == [string.from("foobar"), take method])
     Ok(())
 }
 

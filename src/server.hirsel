@@ -614,6 +614,49 @@ fn handle_discover(
     Ok(types.discover_result_to_json(res))
 }
 
+// Encodes the requested page of the enabled entries, in registration order.
+fn list_page[T](
+    key: String,
+    order: List[String],
+    entries: Map[String, T],
+    params: Option[Map[String, json_value.JsonValue]],
+    page_size: Option[u64],
+    enabled: fn(T) -> bool,
+    encode: fn(T) -> json_value.JsonValue,
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
+    let offset = parse_cursor(params)?
+    let mut total: u64 = 0
+    for name in order {
+        if let Some(entry) = map.get(entries, name) {
+            if (enabled)(entry) {
+                total += 1
+            }
+        }
+    }
+    let (start, end, take next_cursor) = page_bounds(total, offset, page_size)
+    let mut page: List[json_value.JsonValue] = list.with_capacity(end - start)
+    let mut at: u64 = 0
+    for name in order {
+        if at == end {
+            break
+        }
+        if let Some(entry) = map.get(entries, name) {
+            if (enabled)(entry) {
+                if at >= start {
+                    list.push(mut page, (encode)(entry))
+                }
+                at += 1
+            }
+        }
+    }
+    let mut out: Map[String, json_value.JsonValue] = map.new()
+    json_value.obj_set(mut out, key, Array(take page))
+    if let Some(cursor) = next_cursor {
+        json_value.obj_set_str(mut out, "nextCursor", cursor)
+    }
+    Ok(take out)
+}
+
 fn handle_list_tools(
     srv: McpServer,
     params: Option[Map[String, json_value.JsonValue]],
@@ -621,29 +664,19 @@ fn handle_list_tools(
     if srv.capabilities.tools == None {
         return Error(errors.protocol_error(MethodNotFound, "Method not found"))
     }
-    let offset = parse_cursor(params)?
-    let mut enabled_tools: List[types.Tool] = list.new()
-    for name in srv.tool_order {
-        if let Some(entry) = map.get(srv.tools, name) {
-            if entry.enabled {
-                list.push(mut enabled_tools, clone(entry.tool))
-            }
-        }
-    }
-    let (start, end, take next_cursor) = page_bounds(list.len(enabled_tools), offset, srv.page_size)
-    let mut page: List[types.Tool] = list.with_capacity(end - start)
-    let mut i = start
-    while i < end {
-        list.push(mut page, clone(enabled_tools[i]))
-        i += 1
-    }
-    Ok(types
-        .list_tools_result_to_json(types.ListToolsResult(
-        tools: take page,
-        next_cursor: take next_cursor,
-        cache: types.no_cache(),
-        info: types.no_info(),
-    )))
+    list_page(
+        "tools",
+        srv.tool_order,
+        srv.tools,
+        params,
+        srv.page_size,
+        fn(entry: RegisteredTool) -> bool {
+            entry.enabled
+        },
+        fn(entry: RegisteredTool) -> json_value.JsonValue {
+            types.tool_to_json(entry.tool)
+        },
+    )
 }
 
 fn handle_call_tool(
@@ -726,29 +759,19 @@ fn handle_list_resources(
     if srv.capabilities.resources == None {
         return Error(errors.protocol_error(MethodNotFound, "Method not found"))
     }
-    let offset = parse_cursor(params)?
-    let mut enabled_res: List[types.Resource] = list.new()
-    for uri in srv.resource_order {
-        if let Some(entry) = map.get(srv.resources, uri) {
-            if entry.enabled {
-                list.push(mut enabled_res, clone(entry.resource_def))
-            }
-        }
-    }
-    let (start, end, take next_cursor) = page_bounds(list.len(enabled_res), offset, srv.page_size)
-    let mut page: List[types.Resource] = list.with_capacity(end - start)
-    let mut i = start
-    while i < end {
-        list.push(mut page, clone(enabled_res[i]))
-        i += 1
-    }
-    Ok(types
-        .list_resources_result_to_json(types.ListResourcesResult(
-        resources: take page,
-        next_cursor: take next_cursor,
-        cache: types.no_cache(),
-        info: types.no_info(),
-    )))
+    list_page(
+        "resources",
+        srv.resource_order,
+        srv.resources,
+        params,
+        srv.page_size,
+        fn(entry: RegisteredResource) -> bool {
+            entry.enabled
+        },
+        fn(entry: RegisteredResource) -> json_value.JsonValue {
+            types.resource_to_json(entry.resource_def)
+        },
+    )
 }
 
 fn handle_list_resource_templates(
@@ -758,29 +781,19 @@ fn handle_list_resource_templates(
     if srv.capabilities.resources == None {
         return Error(errors.protocol_error(MethodNotFound, "Method not found"))
     }
-    let offset = parse_cursor(params)?
-    let mut enabled_tpls: List[types.ResourceTemplate] = list.new()
-    for name in srv.template_order {
-        if let Some(entry) = map.get(srv.templates, name) {
-            if entry.enabled {
-                list.push(mut enabled_tpls, clone(entry.template_def))
-            }
-        }
-    }
-    let (start, end, take next_cursor) = page_bounds(list.len(enabled_tpls), offset, srv.page_size)
-    let mut page: List[types.ResourceTemplate] = list.with_capacity(end - start)
-    let mut i = start
-    while i < end {
-        list.push(mut page, clone(enabled_tpls[i]))
-        i += 1
-    }
-    Ok(types
-        .list_resource_templates_result_to_json(types.ListResourceTemplatesResult(
-        resource_templates: take page,
-        next_cursor: take next_cursor,
-        cache: types.no_cache(),
-        info: types.no_info(),
-    )))
+    list_page(
+        "resourceTemplates",
+        srv.template_order,
+        srv.templates,
+        params,
+        srv.page_size,
+        fn(entry: RegisteredResourceTemplate) -> bool {
+            entry.enabled
+        },
+        fn(entry: RegisteredResourceTemplate) -> json_value.JsonValue {
+            types.resource_template_to_json(entry.template_def)
+        },
+    )
 }
 
 fn handle_read_resource(
@@ -865,33 +878,19 @@ fn handle_list_prompts(
     if srv.capabilities.prompts == None {
         return Error(errors.protocol_error(MethodNotFound, "Method not found"))
     }
-    let offset = parse_cursor(params)?
-    let mut enabled_prompts: List[types.Prompt] = list.new()
-    for name in srv.prompt_order {
-        if let Some(entry) = map.get(srv.prompts, name) {
-            if entry.enabled {
-                list.push(mut enabled_prompts, clone(entry.prompt))
-            }
-        }
-    }
-    let (
-        start,
-        end,
-        take next_cursor,
-    ) = page_bounds(list.len(enabled_prompts), offset, srv.page_size)
-    let mut page: List[types.Prompt] = list.with_capacity(end - start)
-    let mut i = start
-    while i < end {
-        list.push(mut page, clone(enabled_prompts[i]))
-        i += 1
-    }
-    Ok(types
-        .list_prompts_result_to_json(types.ListPromptsResult(
-        prompts: take page,
-        next_cursor: take next_cursor,
-        cache: types.no_cache(),
-        info: types.no_info(),
-    )))
+    list_page(
+        "prompts",
+        srv.prompt_order,
+        srv.prompts,
+        params,
+        srv.page_size,
+        fn(entry: RegisteredPrompt) -> bool {
+            entry.enabled
+        },
+        fn(entry: RegisteredPrompt) -> json_value.JsonValue {
+            types.prompt_to_json(entry.prompt)
+        },
+    )
 }
 
 fn handle_get_prompt(

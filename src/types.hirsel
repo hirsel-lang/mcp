@@ -143,18 +143,36 @@ pub fn request_id_to_string(id: RequestId) -> String {
 }
 
 pub fn request_id_to_json(id: RequestId) -> json_value.JsonValue {
-    wire_value(id)
+    match id {
+        IntId(n) => json_value.from_i64(n),
+        StrId(s) => json_value.from_str(s),
+    }
 }
 
 pub fn request_id_from_json(v: json_value.JsonValue) -> Result[RequestId, WireDecodeError] {
+    if let String(s) = v {
+        return Ok(StrId(string.from(s)))
+    }
+    if let Some(n) = json_value.as_i64(v) {
+        return Ok(IntId(n))
+    }
     read_wire_id(v, "RequestId must be a string or integer", "RequestId number must be an integer")
 }
 
 pub fn progress_token_to_json(tok: ProgressToken) -> json_value.JsonValue {
-    wire_value(tok)
+    match tok {
+        IntToken(n) => json_value.from_i64(n),
+        StrToken(s) => json_value.from_str(s),
+    }
 }
 
 pub fn progress_token_from_json(v: json_value.JsonValue) -> Result[ProgressToken, WireDecodeError] {
+    if let String(s) = v {
+        return Ok(StrToken(string.from(s)))
+    }
+    if let Some(n) = json_value.as_i64(v) {
+        return Ok(IntToken(n))
+    }
     read_wire_id(
         v,
         "ProgressToken must be a string or integer",
@@ -280,89 +298,76 @@ pub fn message_to_json(msg: JsonRpcMessage) -> json_value.JsonValue {
 }
 
 pub fn encode_message(msg: JsonRpcMessage) -> String {
-    let mut b = std.json.builder()
-    if let Error(_) = append_message(mut b, msg) {
-        return json_value.stringify(message_to_json(msg))
-    }
-    std.json.finish_builder(take b)
+    let mut out = string.new()
+    append_message(mut out, msg)
+    take out
 }
 
-fn append_message(mut b: std.json.Builder, msg: JsonRpcMessage) -> Result[(), std.json.Error] {
-    std.json.begin_object(mut b)
-    // Keep the key order used by json_value.stringify.
-    if let ErrorResponse(err) = msg {
-        std.json.builder_key(mut b, "error")
-        std.json.begin_object(mut b)
-        std.json.builder_key(mut b, "code")
-        let mut code = string.new()
-        string.push(mut code, "\(err.error.code)")
-        std.json.builder_raw(mut b, code)?
-        if let Some(data) = err.error.data {
-            std.json.builder_key(mut b, "data")
-            std.json.builder_raw(mut b, json_value.stringify(data))?
-        }
-        std.json.builder_key(mut b, "message")
-        std.json.builder_string(mut b, err.error.message)
-        std.json.end_object(mut b)
-    }
+// Keeps the key order of json_value.stringify.
+fn append_message(mut out: String, msg: JsonRpcMessage) {
+    string.push(mut out, "{")
     match msg {
-        Request(r) => append_request_id(mut b, r.id)?,
-        ResultResponse(r) => append_request_id(mut b, r.id)?,
+        Request(r) => append_request_id(mut out, r.id),
+        ResultResponse(r) => append_request_id(mut out, r.id),
         ErrorResponse(r) => {
+            string.push(mut out, "\"error\":{\"code\":\(r.error.code)")
+            if let Some(data) = r.error.data {
+                string.push(mut out, ",\"data\":")
+                string.push(mut out, json_value.stringify(data))
+            }
+            string.push(mut out, ",\"message\":")
+            std.json.push_quoted(mut out, r.error.message)
+            string.push(mut out, "},")
             if let Some(id) = r.id {
-                append_request_id(mut b, id)?
+                append_request_id(mut out, id)
             }
         },
         Notification(_) => (),
     }
-    std.json.builder_key(mut b, "jsonrpc")
-    std.json.builder_string(mut b, constants.JSONRPC_VERSION)
+    string.push(mut out, "\"jsonrpc\":")
+    std.json.push_quoted(mut out, constants.JSONRPC_VERSION)
     match msg {
-        Request(r) => append_method(mut b, r.method, r.params)?,
-        Notification(n) => append_method(mut b, n.method, n.params)?,
+        Request(r) => append_method(mut out, r.method, r.params),
+        Notification(n) => append_method(mut out, n.method, n.params),
         ResultResponse(r) => {
-            std.json.builder_key(mut b, "result")
-            std.json.builder_raw(mut b, json_value.stringify_object(r.result))?
+            string.push(mut out, ",\"result\":")
+            string.push(mut out, json_value.stringify_object(r.result))
         },
         ErrorResponse(_) => (),
     }
-    std.json.end_object(mut b)
-    Ok(())
+    string.push(mut out, "}")
 }
 
-fn append_request_id(mut b: std.json.Builder, id: RequestId) -> Result[(), std.json.Error] {
-    std.json.builder_key(mut b, "id")
-    std.json.builder_raw(mut b, wire_text(id))
-}
-
-fn append_method(
-    mut b: std.json.Builder,
-    method: String,
-    params: Option[JsonObject],
-) -> Result[(), std.json.Error] {
-    std.json.builder_key(mut b, "method")
-    std.json.builder_string(mut b, method)
-    if let Some(obj) = params {
-        std.json.builder_key(mut b, "params")
-        std.json.builder_raw(mut b, json_value.stringify_object(obj))?
+fn append_request_id(mut out: String, id: RequestId) {
+    string.push(mut out, "\"id\":")
+    match id {
+        IntId(n) => string.push(mut out, "\(n)"),
+        StrId(s) => std.json.push_quoted(mut out, s),
     }
-    Ok(())
+    string.push(mut out, ",")
+}
+
+fn append_method(mut out: String, method: String, params: Option[JsonObject]) {
+    string.push(mut out, ",\"method\":")
+    std.json.push_quoted(mut out, method)
+    if let Some(obj) = params {
+        string.push(mut out, ",\"params\":")
+        string.push(mut out, json_value.stringify_object(obj))
+    }
 }
 
 pub fn encode_batch(messages: List[JsonRpcMessage]) -> String {
-    let mut b = std.json.builder()
-    std.json.begin_array(mut b)
+    let mut out = string.from("[")
+    let mut first = true
     for msg in messages {
-        if let Error(_) = append_message(mut b, msg) {
-            let mut values: List[json_value.JsonValue] = list.with_capacity(list.len(messages))
-            for message in messages {
-                list.push(mut values, message_to_json(message))
-            }
-            return json_value.stringify(Array(take values))
+        if !first {
+            string.push(mut out, ",")
         }
+        first = false
+        append_message(mut out, msg)
     }
-    std.json.end_array(mut b)
-    std.json.finish_builder(take b)
+    string.push(mut out, "]")
+    take out
 }
 
 pub fn decode_message_value(v: json_value.JsonValue) -> Result[JsonRpcMessage, WireDecodeError] {
