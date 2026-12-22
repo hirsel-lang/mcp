@@ -276,11 +276,16 @@ fn a_full_engine_keeps_a_session_in_use(tasks: Tasks, random: Random) -> Result[
 fn event_ids(sse: String) -> List[String] {
     let mut ids: List[String] = list.new()
     let mut rest = string.from(sse)
-    while let Some((line, after)) = std.string.split_once(rest, "\n") {
-        if let Some(id) = std.string.strip_prefix(line, "id: ") {
-            list.push(mut ids, string.from(id))
+    loop {
+        let next = match std.string.split_once(rest, "\n") {
+            Some((line, after)) => {
+                if let Some(id) = std.string.strip_prefix(line, "id: ") {
+                    list.push(mut ids, string.from(id))
+                }
+                string.from(after)
+            },
+            None => break,
         }
-        let next = string.from(after)
         rest = take next
     }
     take ids

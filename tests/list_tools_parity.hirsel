@@ -1,0 +1,200 @@
+fn dummy_tool_handler(
+    _args: Map[String, json_value.JsonValue],
+    mut _ctx: RequestContext,
+) -> Result[types.CallToolResult, errors.ProtocolError] waits {
+    Ok(types.call_tool_text("ok"))
+}
+
+fn assert_list_tools_parity(
+    mut srv: McpServer,
+    req: types.JsonRpcRequest,
+) -> Result[(), String] waits {
+    let fast = encode_list_tools_line(srv, req)
+    let Some(take reply) = handle_message(mut srv, Request(clone(req))) else {
+        return Error(string.from("handle_message returned None for tools/list"))
+    }
+    let slow = stdio.serialize_message(reply)
+    if fast != slow {
+        let mut msg = string.from("tools/list fast path mismatch:\nfast: ")
+        string.push(mut msg, fast)
+        string.push(mut msg, "slow: ")
+        string.push(mut msg, slow)
+        return Error(take msg)
+    }
+    Ok(())
+}
+
+@test
+fn list_tools_direct_encoding_matches_json_value_path() -> Result[(), String] waits {
+    // 1. No tools capability -> MethodNotFound error response parity.
+    let mut no_caps = new(types.implementation("s", "1"))
+    assert_list_tools_parity(
+        mut no_caps,
+        types.JsonRpcRequest(id: IntId(1), method: string.from("tools/list"), params: None),
+    )?
+
+    // 2. Populated server with full optional fields, all execution variants, icons, disabled tool, pagination.
+    let mut opts = default_options()
+    opts.page_size = Some(2)
+    let mut srv = with_options(types.implementation("s", "1"), take opts)
+
+    let mut meta: types.JsonObject = map.new()
+    json_value.obj_set_str(mut meta, "z", "last")
+    json_value.obj_set_bool(mut meta, "a", true)
+    let mut out_schema: types.JsonObject = map.new()
+    json_value.obj_set_str(mut out_schema, "type", "object")
+    let mut in_schema: types.JsonObject = map.new()
+    json_value.obj_set_str(mut in_schema, "type", "object")
+    let mut props: types.JsonObject = map.new()
+    let mut msg_prop: types.JsonObject = map.new()
+    json_value.obj_set_str(mut msg_prop, "type", "string")
+    json_value.obj_set(mut props, "message", Object(take msg_prop))
+    json_value.obj_set(mut in_schema, "properties", Object(take props))
+
+    let ic1 = types.Icon(
+        src: string.from("https://example.test/i.png"),
+        mime_type: Some(string.from("image/png")),
+        sizes: Some([string.from("16x16")]),
+        theme: Some(string.from("dark")),
+    )
+    let ic2 = types.Icon(
+        src: string.from("https://example.test/j.svg"),
+        mime_type: None,
+        sizes: None,
+        theme: None,
+    )
+    let ann = types.ToolAnnotations(
+        title: Some(string.from("Ann \"Title\"")),
+        read_only_hint: Some(true),
+        destructive_hint: Some(false),
+        idempotent_hint: Some(true),
+        open_world_hint: Some(false),
+    )
+
+    result
+        .unwrap(register_tool(
+        mut srv,
+        types.Tool(
+            name: string.from("full_tool"),
+            title: Some(string.from("Full\tTool")),
+            description: Some(string.from("Desc with \"quotes\" & \nnewline")),
+            input_schema: take in_schema,
+            output_schema: Some(take out_schema),
+            annotations: Some(take ann),
+            icons: Some([take ic1, take ic2]),
+            execution: Some(types.ToolExecution(task_support: Some(RequiredTask))),
+            meta: Some(take meta),
+        ),
+        dummy_tool_handler,
+    ))
+    result
+        .unwrap(register_tool(
+        mut srv,
+        types.Tool(
+            name: string.from("disabled_tool"),
+            title: None,
+            description: None,
+            input_schema: types.empty_input_schema(),
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            execution: Some(types.ToolExecution(task_support: Some(ForbiddenTask))),
+            meta: None,
+        ),
+        dummy_tool_handler,
+    ))
+    assert(set_tool_enabled(mut srv, "disabled_tool", false))
+    result
+        .unwrap(register_tool(
+        mut srv,
+        types.Tool(
+            name: string.from("opt_exec_empty_icons"),
+            title: None,
+            description: None,
+            input_schema: types.empty_input_schema(),
+            output_schema: None,
+            annotations: None,
+            icons: Some([]),
+            execution: Some(types.ToolExecution(task_support: Some(OptionalTask))),
+            meta: None,
+        ),
+        dummy_tool_handler,
+    ))
+    result
+        .unwrap(register_tool(
+        mut srv,
+        types.Tool(
+            name: string.from("none_exec_minimal"),
+            title: None,
+            description: None,
+            input_schema: types.empty_input_schema(),
+            output_schema: None,
+            annotations: None,
+            icons: None,
+            execution: Some(types.ToolExecution(task_support: None)),
+            meta: None,
+        ),
+        dummy_tool_handler,
+    ))
+
+    // Page 1 (nextCursor before tools) with StrId.
+    assert_list_tools_parity(
+        mut srv,
+        types.JsonRpcRequest(
+            id: StrId(string.from("req-\"1\"")),
+            method: string.from("tools/list"),
+            params: None,
+        ),
+    )?
+    // Page 2 (cursor="2") with IntId.
+    let mut p2: types.JsonObject = map.new()
+    json_value.obj_set_str(mut p2, "cursor", "2")
+    assert_list_tools_parity(
+        mut srv,
+        types.JsonRpcRequest(
+            id: IntId(2),
+            method: string.from("tools/list"),
+            params: Some(take p2),
+        ),
+    )?
+    // Out-of-range cursor.
+    let mut p3: types.JsonObject = map.new()
+    json_value.obj_set_str(mut p3, "cursor", "99")
+    assert_list_tools_parity(
+        mut srv,
+        types.JsonRpcRequest(
+            id: IntId(3),
+            method: string.from("tools/list"),
+            params: Some(take p3),
+        ),
+    )?
+    // Invalid cursor string -> error parity.
+    let mut p_bad: types.JsonObject = map.new()
+    json_value.obj_set_str(mut p_bad, "cursor", "not-a-number")
+    assert_list_tools_parity(
+        mut srv,
+        types.JsonRpcRequest(
+            id: IntId(4),
+            method: string.from("tools/list"),
+            params: Some(take p_bad),
+        ),
+    )?
+    // Non-string cursor -> error parity.
+    let mut p_non_str: types.JsonObject = map.new()
+    json_value.obj_set_i64(mut p_non_str, "cursor", 5)
+    assert_list_tools_parity(
+        mut srv,
+        types.JsonRpcRequest(
+            id: IntId(5),
+            method: string.from("tools/list"),
+            params: Some(take p_non_str),
+        ),
+    )?
+
+    // Unpaginated fast path (page_size == None, offset == 0).
+    srv.page_size = None
+    assert_list_tools_parity(
+        mut srv,
+        types.JsonRpcRequest(id: IntId(6), method: string.from("tools/list"), params: None),
+    )
+}

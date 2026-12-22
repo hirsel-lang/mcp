@@ -657,6 +657,146 @@ fn list_page[T](
     Ok(take out)
 }
 
+fn append_tool_json(mut out: String, t: types.Tool) {
+    string.push(mut out, "{")
+    if let Some(m) = t.meta {
+        string.push(mut out, "\"_meta\":")
+        string.push(mut out, json_value.stringify_object(m))
+        string.push(mut out, ",")
+    }
+    if let Some(ann) = t.annotations {
+        string.push(mut out, "\"annotations\":")
+        string.push(mut out, json_value.stringify(types.tool_annotations_to_json(ann)))
+        string.push(mut out, ",")
+    }
+    if let Some(d) = t.description {
+        string.push(mut out, "\"description\":")
+        std.json.push_quoted(mut out, d)
+        string.push(mut out, ",")
+    }
+    if let Some(ex) = t.execution {
+        match ex.task_support {
+            Some(
+                ForbiddenTask,
+            ) => string.push(mut out, "\"execution\":{\"taskSupport\":\"forbidden\"},"),
+            Some(
+                OptionalTask,
+            ) => string.push(mut out, "\"execution\":{\"taskSupport\":\"optional\"},"),
+            Some(
+                RequiredTask,
+            ) => string.push(mut out, "\"execution\":{\"taskSupport\":\"required\"},"),
+            None => string.push(mut out, "\"execution\":{},"),
+        }
+    }
+    if let Some(items) = t.icons {
+        string.push(mut out, "\"icons\":[")
+        let mut first_icon = true
+        for ic in items {
+            if !first_icon {
+                string.push(mut out, ",")
+            }
+            first_icon = false
+            string.push(mut out, json_value.stringify(types.icon_to_json(ic)))
+        }
+        string.push(mut out, "],")
+    }
+    string.push(mut out, "\"inputSchema\":")
+    string.push(mut out, json_value.stringify_object(t.input_schema))
+    string.push(mut out, ",\"name\":")
+    std.json.push_quoted(mut out, t.name)
+    if let Some(os) = t.output_schema {
+        string.push(mut out, ",\"outputSchema\":")
+        string.push(mut out, json_value.stringify_object(os))
+    }
+    if let Some(title) = t.title {
+        string.push(mut out, ",\"title\":")
+        std.json.push_quoted(mut out, title)
+    }
+    string.push(mut out, "}")
+}
+
+fn encode_list_tools_line(srv: McpServer, req: types.JsonRpcRequest) -> String {
+    if srv.capabilities.tools == None {
+        return stdio
+            .serialize_message(types.make_error_response(
+            Some(types.clone_request_id(req.id)),
+            errors.protocol_error(MethodNotFound, "Method not found"),
+        ))
+    }
+    let offset = match parse_cursor(req.params) {
+        Ok(n) => n,
+        Error(take err) => {
+            return stdio
+                .serialize_message(types.make_error_response(
+                Some(types.clone_request_id(req.id)),
+                take err,
+            ))
+        },
+    }
+    let mut out = string.with_capacity(64 + list.len(srv.tool_order) * 192)
+    string.push(mut out, "{\"id\":")
+    match req.id {
+        IntId(n) => string.push(mut out, "\(n)"),
+        StrId(s) => std.json.push_quoted(mut out, s),
+    }
+    string.push(mut out, ",\"jsonrpc\":")
+    std.json.push_quoted(mut out, constants.JSONRPC_VERSION)
+    string.push(mut out, ",\"result\":{")
+    if srv.page_size == None && offset == 0 {
+        string.push(mut out, "\"tools\":[")
+        let mut first = true
+        for name in srv.tool_order {
+            if let Some(entry) = map.get(srv.tools, name) {
+                if entry.enabled {
+                    if !first {
+                        string.push(mut out, ",")
+                    }
+                    first = false
+                    append_tool_json(mut out, entry.tool)
+                }
+            }
+        }
+        string.push(mut out, "]}}\n")
+        return take out
+    }
+    let mut total: u64 = 0
+    for name in srv.tool_order {
+        if let Some(entry) = map.get(srv.tools, name) {
+            if entry.enabled {
+                total += 1
+            }
+        }
+    }
+    let (start, end, take next_cursor) = page_bounds(total, offset, srv.page_size)
+    if let Some(cursor) = next_cursor {
+        string.push(mut out, "\"nextCursor\":")
+        std.json.push_quoted(mut out, cursor)
+        string.push(mut out, ",")
+    }
+    string.push(mut out, "\"tools\":[")
+    let mut at: u64 = 0
+    let mut first = true
+    for name in srv.tool_order {
+        if at == end {
+            break
+        }
+        if let Some(entry) = map.get(srv.tools, name) {
+            if entry.enabled {
+                if at >= start {
+                    if !first {
+                        string.push(mut out, ",")
+                    }
+                    first = false
+                    append_tool_json(mut out, entry.tool)
+                }
+                at += 1
+            }
+        }
+    }
+    string.push(mut out, "]}}\n")
+    take out
+}
+
 fn handle_list_tools(
     srv: McpServer,
     params: Option[Map[String, json_value.JsonValue]],
@@ -1139,6 +1279,17 @@ fn serve_link(mut srv: McpServer, mut link: Link) -> Result[(), errors.ProtocolE
             match link_receive(mut link, Never)? {
                 Some(take m) => take m,
                 None => return Ok(()),
+            }
+        }
+        if let Stdio(output: out_cap, ..) = link {
+            if let Request(r) = msg {
+                if r.method == "tools/list" {
+                    let line = encode_list_tools_line(srv, r)
+                    if let Error(_) = stdout.write(out_cap, line) {
+                        return Error(errors.protocol_error(InternalError, "Client link closed"))
+                    }
+                    continue
+                }
             }
         }
         if let Some(take reply) = handle_message_with(mut srv, msg, mut link, mut pending) {
