@@ -19,7 +19,7 @@ pkg_v1.Workspace(
     ]),
     root_package: Some(Package(
         name: "hirsel.ai/mcp",
-        version: "2.0.0",
+        version: "2.0.1",
         min_hirsel: "0.5.2",
         description: Some("Model Context Protocol clients and servers for Hirsel."),
         topics: Some(["mcp", "json-rpc", "ai", "agents", "protocol"]),

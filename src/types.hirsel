@@ -50,8 +50,7 @@ pub type WireDecodeError: send = InvalidJson(String) | InvalidSchema(String)
 fn wire_text[T: codec](value: T) -> String {
     let format: std.json.Format[T] = result.unwrap(std.json.interop_with(IgnoreUnknown, CamelCase))
     let mut out = string.new()
-    let mut scratch: Bytes = list.new()
-    result.unwrap(std.json.push_typed(mut out, format, value, mut scratch))
+    result.unwrap(std.json.push_typed(mut out, format, value))
     take out
 }
 
