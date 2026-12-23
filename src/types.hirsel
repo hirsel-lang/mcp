@@ -3,9 +3,6 @@
 // Complete MCP specification types and JSON-RPC 2.0 wire codecs.
 // Matches @modelcontextprotocol/core schemas.ts for both legacy (2024-10-07..2025-11-25)
 // and modern (2026-07-28) protocol revisions.
-// ============================================================================
-// JSON-RPC 2.0 Base Types
-// ============================================================================
 pub type RequestId: key + send + codec = @json(untagged) IntId(i64) | StrId(String)
 
 pub type ProgressToken: key + send + codec = @json(untagged) IntToken(i64) | StrToken(String)
@@ -74,7 +71,7 @@ fn read_wire_id[T: codec](
             let Some(spelling) = json_value.as_number_str(value) else {
                 fail("JSON number has no spelling")
             }
-            // The original integer parser accepts negative zero.
+            // JSON allows -0, which the integer decoder does not read.
             if spelling == "-0" {
                 return read_wire("0", number_error)
             }
@@ -84,7 +81,8 @@ fn read_wire_id[T: codec](
     }
 }
 
-// These fields preserve the legacy readers' optional scalar behavior.
+// An optional scalar of the wrong type reads as absent. An optional array of the wrong
+// type is an error.
 type WireField: key = Required | OptionalString | OptionalBool | OptionalArray | OptionalU64
 
 fn read_wire_record[T: codec](
@@ -514,9 +512,6 @@ pub fn make_error_response(id: Option[RequestId], err: errors.ProtocolError) -> 
     ))
 }
 
-// ============================================================================
-// Object members
-// ============================================================================
 fn required_str(obj: JsonObject, owner: String, key: String) -> Result[String, WireDecodeError] {
     let Some(take value) = json_value.obj_get_str(obj, key) else {
         return Error(InvalidSchema("\(owner).\(key) must be a string"))
@@ -632,9 +627,6 @@ fn string_to_json(s: String) -> json_value.JsonValue {
     json_value.from_str(s)
 }
 
-// ============================================================================
-// Members every result shares
-// ============================================================================
 /// `complete` is whether the result carries `resultType: "complete"`, which revision 2026-07-28
 /// requires and earlier revisions do not have. Reading any other `resultType` is refused; an
 /// `input_required` result is an `InputRequiredResult`. `other` holds the members the protocol
@@ -765,9 +757,6 @@ fn read_cache(obj: JsonObject, owner: String) -> Result[CacheHint, WireDecodeErr
     Ok(CacheHint(ttl_ms: json_value.obj_get_u64(obj, "ttlMs"), scope: scope))
 }
 
-// ============================================================================
-// Implementation, Icons, Capabilities, Lifecycle
-// ============================================================================
 pub type Icon: send + codec {
     src: String,
     mime_type: Option[String],
@@ -1205,9 +1194,6 @@ pub fn discover_result_from_json(obj: JsonObject) -> Result[DiscoverResult, Wire
     ))
 }
 
-// ============================================================================
-// Progress & Cancellation
-// ============================================================================
 pub type ProgressNotificationParams: send {
     progress_token: ProgressToken,
     progress: f64,
@@ -1276,9 +1262,6 @@ pub fn cancelled_params_from_json(
     ))
 }
 
-// ============================================================================
-// Content, Annotations, Resource Contents
-// ============================================================================
 pub type Role: key + send = User | Assistant
 
 pub fn role_to_str(r: Role) -> String {
@@ -1505,9 +1488,6 @@ pub fn content_block_from_json(v: json_value.JsonValue) -> Result[ContentBlock, 
     Error(InvalidSchema(string.from("Unknown ContentBlock.type")))
 }
 
-// ============================================================================
-// Tools
-// ============================================================================
 pub type ToolAnnotations: send + codec {
     title: Option[String],
     read_only_hint: Option[bool],
@@ -1764,9 +1744,6 @@ pub fn call_tool_result_from_json(obj: JsonObject) -> Result[CallToolResult, Wir
     ))
 }
 
-// ============================================================================
-// Resources & Resource Templates
-// ============================================================================
 pub type Resource: send {
     uri: String,
     name: String,
@@ -1954,9 +1931,6 @@ pub fn read_resource_result_from_json(
     ))
 }
 
-// ============================================================================
-// Prompts
-// ============================================================================
 pub type PromptArgument: send + codec {
     name: String,
     title: Option[String],
@@ -2104,9 +2078,6 @@ pub fn get_prompt_result_from_json(obj: JsonObject) -> Result[GetPromptResult, W
     ))
 }
 
-// ============================================================================
-// Completions
-// ============================================================================
 pub type CompletionRef: send =
     PromptRef(name: String, title: Option[String])
     | ResourceRef(uri: String)
@@ -2237,9 +2208,6 @@ pub fn complete_result_from_json(obj: JsonObject) -> Result[CompleteResult, Wire
     ))
 }
 
-// ============================================================================
-// Logging (RFC 5424 levels)
-// ============================================================================
 pub type LoggingLevel: key + send =
     Debug
     | Info
@@ -2327,9 +2295,6 @@ pub fn logging_message_from_json(obj: JsonObject) -> Result[LoggingMessageParams
     ))
 }
 
-// ============================================================================
-// Roots, Sampling, Elicitation
-// ============================================================================
 pub type Root: send {
     uri: String,
     name: Option[String],
@@ -2802,9 +2767,6 @@ pub fn elicit_result_from_json(obj: JsonObject) -> Result[ElicitResult, WireDeco
     ))
 }
 
-// ============================================================================
-// Tasks (2025-11-25)
-// ============================================================================
 /// Asks for a request to run as a task, kept for `ttl` milliseconds from its creation.
 pub type TaskMetadata: key + send {
     ttl: Option[u64],
@@ -3020,9 +2982,6 @@ pub fn task_status_params_from_json(obj: JsonObject) -> Result[TaskStatusParams,
     ))
 }
 
-// ============================================================================
-// Multi round-trip requests (2026-07-28)
-// ============================================================================
 pub type InputRequest: send =
     SamplingInput(CreateMessageParams)
     | ElicitationInput(ElicitRequestParams)

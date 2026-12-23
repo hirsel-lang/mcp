@@ -610,9 +610,6 @@ pub fn close(mut cl: Client) {
     let _ = replace(mut cl.transport_end, None)
 }
 
-// ============================================================================
-// High-Level Client MCP Operations
-// ============================================================================
 pub fn ping(mut cl: Client) -> Result[(), errors.McpError] waits {
     let _ = request_raw(mut cl, "ping", None)?
     Ok(())

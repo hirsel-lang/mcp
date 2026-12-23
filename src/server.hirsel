@@ -221,9 +221,6 @@ fn list_remove_string(mut xs: List[String], target: String) {
     }
 }
 
-// ============================================================================
-// Tool Registration & Management
-// ============================================================================
 pub fn register_tool(
     mut srv: McpServer,
     take definition: types.Tool,
@@ -269,9 +266,6 @@ pub fn remove_tool(mut srv: McpServer, name: String) -> bool {
     }
 }
 
-// ============================================================================
-// Resource & Resource Template Registration
-// ============================================================================
 pub fn register_resource(
     mut srv: McpServer,
     take res: types.Resource,
@@ -371,9 +365,6 @@ pub fn remove_resource_template(mut srv: McpServer, name: String) -> bool {
     }
 }
 
-// ============================================================================
-// Prompt & Completion Registration
-// ============================================================================
 pub fn register_prompt(
     mut srv: McpServer,
     take prompt: types.Prompt,
@@ -437,9 +428,6 @@ pub fn register_resource_completer(
     map.insert(mut srv.resource_completers, string.from(uri_template_str), take handler)
 }
 
-// ============================================================================
-// Logging & Notification Helpers
-// ============================================================================
 pub fn should_send_log(srv: McpServer, level: types.LoggingLevel) -> bool {
     match srv.min_log_level {
         None => true,
@@ -504,9 +492,6 @@ pub fn cancelled_notification(params: types.CancelledNotificationParams) -> type
     ))
 }
 
-// ============================================================================
-// Pagination Helper
-// ============================================================================
 fn parse_cursor(
     params: Option[Map[String, json_value.JsonValue]],
 ) -> Result[u64, errors.ProtocolError] {
@@ -551,9 +536,6 @@ fn page_bounds(total: u64, offset: u64, page_size: Option[u64]) -> (u64, u64, Op
     }
 }
 
-// ============================================================================
-// Core Request & Notification Dispatch
-// ============================================================================
 fn handle_initialize(
     mut srv: McpServer,
     params: Option[Map[String, json_value.JsonValue]],
@@ -1317,9 +1299,6 @@ pub fn serve_stdio(
     serve_link(mut srv, mut link)
 }
 
-// ============================================================================
-// Request Context
-// ============================================================================
 // Where a RequestContext sends its messages and reads the client's replies.
 // Detached: no client link (JSON-response HTTP mode, direct handle_message calls).
 pub type Link: send =

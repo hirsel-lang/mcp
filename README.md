@@ -59,7 +59,7 @@ To use a peer's tasks, send `task` in the params and `tasks/get`, `tasks/result`
 `CallToolParams.input_responses` and `request_state` answer. A sampling message holds
 a list of `SamplingBlock`: ordinary content, a tool use or a tool result.
 
-Use a Hirsel toolchain with package content v5 support. Add the package from GitHub with an explicit authority ceiling:
+Use Hirsel 0.6.0 or later. Add the package from GitHub with an explicit authority ceiling:
 
 ```sh
 hirsel add github:hirsel-lang/mcp --allow Net,Clock,Random,Stdout,Stdin,Tasks,Secret,Dir,Stderr

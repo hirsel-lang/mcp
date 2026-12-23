@@ -1,9 +1,6 @@
 // MCP Streamable HTTP Transport (Server + Client + SSE + EventStore + Session Management).
 // Mirrors @modelcontextprotocol/server WebStandardStreamableHTTPServerTransport and
 // @modelcontextprotocol/client StreamableHTTPClientTransport.
-// ============================================================================
-// Configuration & EventStore
-// ============================================================================
 pub type HttpServerConfig: send {
     path: String,
     stateful: bool,
@@ -136,9 +133,6 @@ fn replay_after(store: EventStore, last_event_id: String) -> Replay {
     Events(take out)
 }
 
-// ============================================================================
-// Pure HTTP Request/Response Representation (testable & used by std.http handler)
-// ============================================================================
 pub type HttpRequestData: send {
     method: String,
     accept: Option[String],
@@ -232,9 +226,6 @@ fn format_sse_priming(event_id: String, retry_ms: Option[u64]) -> String {
     take out
 }
 
-// ============================================================================
-// Streamable HTTP Transport Engine (Stateful & Stateless)
-// ============================================================================
 /// Builds the McpServer that serves one session. A stateful engine calls it once per
 /// `initialize`, so each client gets its own lifecycle, capabilities, log level and
 /// subscriptions; a stateless engine calls it once and serves every request with that server.
@@ -931,9 +922,6 @@ fn handle(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) -> Ha
     Done(json_error_response(405, -32000, "Method not allowed.", allow_hdrs))
 }
 
-// ============================================================================
-// Live HTTP Server Integration (via std.http + std.router)
-// ============================================================================
 /// What the actor answers an HTTP request with: a finished response, or the SSE stream of a
 /// live POST whose events arrive on the receiver as the tool runs.
 type EngineReply: send =
@@ -1643,9 +1631,6 @@ pub fn stop_server(take srv: RunningHttpServer) waits {
     let _ = task.cancel_join(take actor_task)
 }
 
-// ============================================================================
-// Streamable HTTP Client (via std.http_client + std.sse)
-// ============================================================================
 /// Not `send`: once connected with an elicitation handler it owns its responder tasks.
 pub type StreamableHttpClient {
     net_cap: Net,
@@ -2113,9 +2098,6 @@ fn build_post_headers(cl: StreamableHttpClient, include_version: bool) -> List[(
     take hdrs
 }
 
-// ----------------------------------------------------------------------------
-// Server-to-client requests
-// ----------------------------------------------------------------------------
 /// Answers the server's requests and keeps the standalone SSE stream, for a client with an
 /// elicitation handler. Requests from the client's own SSE responses and from the standalone
 /// stream go to one responder task, which POSTs each answer, so an answer never waits on the

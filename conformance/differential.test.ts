@@ -37,10 +37,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HARNESS_BIN = path.join(__dirname, 'hirsel_harness', 'hirsel-mcp-harness');
 const ROUTER_BIN = path.join(__dirname, 'router_harness', 'router-mcp-harness');
 
-// ============================================================================
-// Persistent Hirsel Oracle Helper
-// ============================================================================
-
 class HirselOracle {
     private proc: ChildProcess;
     private rl: readline.Interface;
@@ -70,10 +66,6 @@ class HirselOracle {
         this.proc.kill();
     }
 }
-
-// ============================================================================
-// Helper: Start Hirsel HTTP Server
-// ============================================================================
 
 async function startHirselHttpServer(
     mode: 'sse' | 'json' | 'stateless-json' | 'resumable' | 'live' | 'everything',
@@ -116,10 +108,6 @@ async function startHirselHttpServer(
         }
     };
 }
-
-// ============================================================================
-// Helper: Create Official TypeScript SDK Reference Server
-// ============================================================================
 
 function createReferenceTsServer(): McpServer {
     const server = new McpServer(
@@ -170,10 +158,6 @@ function createReferenceTsServer(): McpServer {
 
     return server;
 }
-
-// ============================================================================
-// Helper: Start Official TS SDK Streamable HTTP Server on Node http
-// ============================================================================
 
 // The SDK's EventStore contract over one ordered list, with the optional event-id lookup
 // (an unknown id is refused with 400): replay sends the events of the named event's stream
@@ -277,10 +261,6 @@ async function startReferenceTsHttpServer(
         }
     };
 }
-
-// ============================================================================
-// Specification examples
-// ============================================================================
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
@@ -420,10 +400,6 @@ describe('Specification examples', () => {
         assert.equal(failures.length, 0, `${failures.length} examples changed:\n${failures.join('\n')}`);
     });
 });
-
-// ============================================================================
-// Published 2025-11-25 schema
-// ============================================================================
 
 type Schema = { [key: string]: any };
 
@@ -567,10 +543,6 @@ describe('Published 2025-11-25 schema', () => {
         assert.equal(failures.length, 0, `${failures.length} values changed:\n${failures.join('\n')}`);
     });
 });
-
-// ============================================================================
-// Suite 1: Differential Oracle (Hirsel vs Official TS SDK)
-// ============================================================================
 
 describe('Differential Oracle: Hirsel vs Official TypeScript SDK', () => {
     let oracle: HirselOracle;
@@ -768,10 +740,6 @@ describe('Differential Oracle: Hirsel vs Official TypeScript SDK', () => {
     });
 });
 
-// ============================================================================
-// Suite 2: Live Stdio Interop — Official TS Client <-> Hirsel McpServer
-// ============================================================================
-
 describe('Live Stdio Interop: Official TS Client <-> Hirsel McpServer', () => {
     it('completes full MCP session over stdio', async () => {
         const transport = new StdioClientTransport({
@@ -873,10 +841,6 @@ describe('Live Stdio Interop: Official TS Client <-> Hirsel McpServer', () => {
     });
 });
 
-// ============================================================================
-// Suite 3: Live Stdio Interop (Reverse) — Hirsel Client <-> Official TS McpServer
-// ============================================================================
-
 describe('Live Stdio Interop (Reverse): Hirsel Client <-> Official TS McpServer', () => {
     it('Hirsel Client completes full MCP session against Official TS SDK McpServer over stdio', async () => {
         const tsServer = createReferenceTsServer();
@@ -910,10 +874,6 @@ describe('Live Stdio Interop (Reverse): Hirsel Client <-> Official TS McpServer'
         assert.equal(report.promptText, 'TS Summarize: Hirsel');
     });
 });
-
-// ============================================================================
-// Suite 4: Live Streamable HTTP — Official TS Client <-> Hirsel HTTP Server
-// ============================================================================
 
 describe('Live Streamable HTTP Interop: Official TS Client <-> Hirsel HTTP Server', () => {
     for (const mode of ['sse', 'json', 'resumable'] as const) {
@@ -1261,10 +1221,6 @@ describe('Tool-handler context over Streamable HTTP: Hirsel vs official TS serve
     });
 });
 
-// ============================================================================
-// Suite 5: Live Streamable HTTP (Reverse) — Hirsel HTTP Client <-> Official TS Server
-// ============================================================================
-
 describe('Live Streamable HTTP Interop (Reverse): Hirsel Client <-> Official TS HTTP Server', () => {
     for (const enableJsonResponse of [false, true]) {
         const label = enableJsonResponse ? 'JSON' : 'SSE';
@@ -1298,10 +1254,6 @@ describe('Live Streamable HTTP Interop (Reverse): Hirsel Client <-> Official TS 
         });
     }
 });
-
-// ============================================================================
-// Suite 6: Failures over the live transports
-// ============================================================================
 
 const JSON_RPC = { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' };
 const text = (value: string) => [{ type: 'text', text: value }];
@@ -1625,10 +1577,6 @@ describe('Failures over live transports: Hirsel clients <-> official TS server',
         });
     }
 });
-
-// ============================================================================
-// Suite 7: Router endpoint (per-request revision) <-> official TS peers
-// ============================================================================
 
 describe('Router endpoint <-> official TS SDK, revision 2026-07-28', () => {
     const origin = 'http://mcp.local';
