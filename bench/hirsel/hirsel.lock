@@ -23,16 +23,16 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/h2@4", LockRow(
             kind: Published(
-                version: "4.3.4",
-                root: "sha256:e7562599686e0cc09f5ef0371031f6899cd5af565ad78abb4a5ea19e2acdf6b8",
+                version: "4.4.2",
+                root: "sha256:afa834dfdf39719507c6a73c63a20b103f0738ba191b8878f94641df28894ef1",
                 source: Via("runner@1"),
             ),
             edges: ["hirsel.ai/http_wire@1", "std@1"],
         )),
         ("hirsel.ai/h3@1", LockRow(
             kind: Published(
-                version: "1.0.19",
-                root: "sha256:785d12173c4a3bfd9b65074739a0af60e6adb9887b6a79ecf0409f4589a1b018",
+                version: "1.0.25",
+                root: "sha256:a87cb4d06040e566db9ab43656efe999dce014583220c7dfca98f589c68b8da0",
                 source: Via("runner@1"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/http_wire@1", "hirsel.ai/quic@1", "std@1"],
@@ -57,7 +57,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "2.0.0",
                 root: "sha256:0a36b23c60ea39cf9f8a88f351a3154bf1fe5e055f389725b2d958a0296c27e5",
-                source: Git(url: "https://github.com/hirsel-lang/mcp", rev: "c3898c9bce0a9634e17b56875864b44e8511a053"),
+                source: Git(url: "https://github.com/hirsel-lang/mcp", rev: "dc1c7a412fc9dd8b2c8ebc6010fc037a9f0e7333"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/json_value@1", "jwtbind@1", "runner@1", "std@1", "store@1"],
         )),
@@ -79,8 +79,8 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/quic@1", LockRow(
             kind: Published(
-                version: "1.9.7",
-                root: "sha256:c6726f8be58bb3dc60c5ac2c55dc5edfebfae326fe592c4a27280f1d4e3a4db3",
+                version: "1.9.28",
+                root: "sha256:703ce27ec82303c6caddf20c0e508c5411d74fbee399862df82c605c5204666a",
                 source: Via("hirsel.ai/h3@1"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/multipath@1", "hirsel.ai/path_keys@1", "std@1"],
