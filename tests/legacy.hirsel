@@ -650,7 +650,7 @@ fn wire_request(
         peer.address,
         peer.authority,
         peer.clock,
-        take request,
+        request,
         peer.deadline,
     ))
     if payload != "" {

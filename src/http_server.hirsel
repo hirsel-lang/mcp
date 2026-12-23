@@ -1558,7 +1558,7 @@ pub fn handle_local[App: send, Ctx: send](
     ) = local_auth.precheck_unix_request(
         site.app.verifier,
         std.http.transport_peer(req),
-        take auth_header,
+        auth_header,
         has_duplicate_auth,
         has_query_token,
     ) else {

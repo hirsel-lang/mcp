@@ -94,7 +94,7 @@ fn make_https_fixture() -> (Bytes, std.https.Server) {
     std.https.push_roots(mut roots, ca)
     let mut sans: List[std.x509_build.San] = list.new()
     list.push(mut sans, Dns(string.from("mcp.test")))
-    let leaf = result.unwrap(std.https.issue(mut ca, v, "mcp.test", take sans))
+    let leaf = result.unwrap(std.https.issue(mut ca, v, "mcp.test", sans))
     let mut identities: List[std.https.Identity] = list.new()
     list.push(mut identities, take leaf)
     let tls = option.unwrap(std.https.server(take identities))

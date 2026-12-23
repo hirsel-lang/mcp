@@ -711,7 +711,7 @@ fn encode_list_tools_line(srv: McpServer, req: types.JsonRpcRequest) -> String {
             return stdio
                 .serialize_message(types.make_error_response(
                 Some(types.clone_request_id(req.id)),
-                take err,
+                err,
             ))
         },
     }

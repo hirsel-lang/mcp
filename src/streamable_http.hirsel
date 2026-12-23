@@ -1802,7 +1802,7 @@ fn open_endpoint(
         cl.addr,
         cl.authority,
         cl.clock_cap,
-        take req,
+        req,
         deadline,
     ) {
         Ok(take c) => take c,
