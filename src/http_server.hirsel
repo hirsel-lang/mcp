@@ -600,33 +600,13 @@ pub fn mount_local[S: send](
         S,
     ) -> Result[std.http.Outcome, std.http.HandlerError] waits,
 ) -> Result[(), std.router.AddError] {
-    let post_route: std.router.Route[
-        S,
-    ] = std.router.Route(
-        handler,
-        body_max: Some(body_max),
-        upgrade_bytes: None,
-        stream_bytes: Some(stream_bytes),
-        steps: None,
-    )
-    let get_route: std.router.Route[
-        S,
-    ] = std.router.Route(
-        handler,
-        body_max: Some(body_max),
-        upgrade_bytes: None,
-        stream_bytes: None,
-        steps: None,
-    )
-    let delete_route: std.router.Route[
-        S,
-    ] = std.router.Route(
-        handler,
-        body_max: Some(body_max),
-        upgrade_bytes: None,
-        stream_bytes: None,
-        steps: None,
-    )
+    let mut post_route = std.router.raw(handler)
+    post_route.body_max = Some(body_max)
+    post_route.stream_bytes = Some(stream_bytes)
+    let mut get_route = std.router.raw(handler)
+    get_route.body_max = Some(body_max)
+    let mut delete_route = std.router.raw(handler)
+    delete_route.body_max = Some(body_max)
     std.router.add(mut routes, "POST", path, take post_route)?
     std.router.add(mut routes, "GET", path, take get_route)?
     std.router.add(mut routes, "DELETE", path, take delete_route)?
@@ -1800,15 +1780,9 @@ pub fn mount[S: send](
         S,
     ) -> Result[std.http.Outcome, std.http.HandlerError] waits,
 ) -> Result[(), std.router.AddError] {
-    let route: std.router.Route[
-        S,
-    ] = std.router.Route(
-        handler,
-        body_max: Some(body_max),
-        upgrade_bytes: None,
-        stream_bytes: Some(stream_bytes),
-        steps: None,
-    )
+    let mut route = std.router.raw(handler)
+    route.body_max = Some(body_max)
+    route.stream_bytes = Some(stream_bytes)
     std.router.add(mut routes, "POST", path, take route)?
     std.router.add(mut routes, "GET", path, std.router.raw(handler))?
     std.router.add(mut routes, "DELETE", path, std.router.raw(handler))

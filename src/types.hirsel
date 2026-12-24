@@ -2469,7 +2469,7 @@ pub fn sampling_message_from_json(
 
 pub type IncludeContext: key + send = NoContext | ThisServer | AllServers
 
-fn include_context_to_str(c: IncludeContext) -> View[String] {
+fn include_context_to_str(c: IncludeContext) -> String {
     match c {
         NoContext => "none",
         ThisServer => "thisServer",

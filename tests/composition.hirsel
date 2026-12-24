@@ -137,19 +137,9 @@ fn serve_app(take job: (LiveServer, Sender[(Principal, u32)])) waits {
     let mut routes: std.router.Builder[AppConnection] = std.router.builder()
     result.unwrap(server.mount(mut routes, "/mcp", 8192, 262144, mcp_route))
     result.unwrap(std.router.add(mut routes, "GET", "/status", std.router.raw(app_route)))
-    result
-        .unwrap(std.router.add(
-        mut routes,
-        "GET",
-        "/socket",
-        std.router.Route(
-            handler: app_socket,
-            body_max: None,
-            upgrade_bytes: Some(4096),
-            stream_bytes: None,
-            steps: None,
-        ),
-    ))
+    let mut socket = std.router.raw(app_socket)
+    socket.upgrade_bytes = Some(4096)
+    result.unwrap(std.router.add(mut routes, "GET", "/socket", take socket))
     let make: scoped[view] fn() -> std.http.ConnectionPlan[
         AppConnection,
         Receiver[server.Invocation[DocumentContext]],

@@ -1489,18 +1489,9 @@ fn run_http_server(take job: ServeJob) waits {
     let mut listeners: List[Listener] = list.with_capacity(1)
     list.push(mut listeners, take listener)
     let mut b: std.router.Builder[RouteState] = std.router.builder()
-    let _ = std.router.add(
-        mut b,
-        "POST",
-        path,
-        std.router.Route(
-            handler: mcp_http_handler,
-            body_max: None,
-            upgrade_bytes: None,
-            stream_bytes: Some(STREAM_ROUTE_BYTES),
-            steps: None,
-        ),
-    )
+    let mut post = std.router.raw(mcp_http_handler)
+    post.stream_bytes = Some(STREAM_ROUTE_BYTES)
+    let _ = std.router.add(mut b, "POST", path, take post)
     let _ = std.router.add(mut b, "GET", path, std.router.raw(mcp_http_handler))
     let _ = std.router.add(mut b, "DELETE", path, std.router.raw(mcp_http_handler))
     let _ = std.router.add(mut b, "PUT", path, std.router.raw(mcp_http_handler))
