@@ -43,7 +43,7 @@
     [
       "bash",
       "-c",
-      "cd \"$1\" && exec \"$2\" fetch . --locked",
+      "cd \"$1\" && mv pinned.lock hirsel.lock && exec \"$2\" fetch . --locked",
       "fetch",
       "{setup}/source/hirsel",
       "{toolchain}/hirsel"
