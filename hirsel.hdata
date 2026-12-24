@@ -19,7 +19,7 @@ pkg_v1.Workspace(
     ]),
     root_package: Some(Package(
         name: "hirsel.ai/mcp",
-        version: "2.0.2",
+        version: "2.0.3",
         min_hirsel: "0.5.2",
         description: Some("Model Context Protocol clients and servers for Hirsel."),
         topics: Some(["mcp", "json-rpc", "ai", "agents", "protocol"]),
@@ -50,7 +50,7 @@ pkg_v1.Workspace(
                 Published(
                     package: "hirsel.ai/bitpack",
                     major: 1,
-                    root: "sha256:b6d1d3d7d874d5b52da18e06d1849a47140833cc071ba9ae295b9b292e9f1eb5",
+                    root: "sha256:e6b28211153315640fa2714d25e006781507a5a3558fdad70bd1ad792d6a1ef4",
                     locator: Store,
                     authority: [],
                 ),
