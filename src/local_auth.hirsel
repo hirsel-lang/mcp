@@ -301,19 +301,8 @@ pub fn share_verifier(v: Verifier) -> Verifier {
     )
 }
 
-fn push_u64_be(mut out: Bytes, value: u64) {
-    list.push(mut out, int.narrow((value >> 56u64) & 0xffu64))
-    list.push(mut out, int.narrow((value >> 48u64) & 0xffu64))
-    list.push(mut out, int.narrow((value >> 40u64) & 0xffu64))
-    list.push(mut out, int.narrow((value >> 32u64) & 0xffu64))
-    list.push(mut out, int.narrow((value >> 24u64) & 0xffu64))
-    list.push(mut out, int.narrow((value >> 16u64) & 0xffu64))
-    list.push(mut out, int.narrow((value >> 8u64) & 0xffu64))
-    list.push(mut out, int.narrow(value & 0xffu64))
-}
-
 fn push_field(mut out: Bytes, value: Bytes) {
-    push_u64_be(mut out, list.len(value))
+    list.put_word_be(mut out, list.len(value))
     list.append(mut out, value)
 }
 
@@ -346,7 +335,7 @@ pub fn canonical_input(
     push_opt_field(mut out, fields.mcp_name)
     push_field(mut out, string.as_bytes(id))
     push_field(mut out, string.as_bytes(nonce))
-    push_u64_be(mut out, timestamp_ms)
+    list.put_word_be(mut out, timestamp_ms)
     list.append(mut out, bytebuf.view_inline(fields.body_sha256, 0, 32))
     take out
 }
@@ -381,43 +370,15 @@ pub fn sign_header(
     Ok(take out)
 }
 
-fn find_bytes(haystack: Bytes, start: u64, needle: Bytes) -> Option[u64] noalloc {
-    let n = list.len(haystack)
-    let m = list.len(needle)
-    if m == 0 || start > n || m > n - start {
-        return None
-    }
-    let last = n - m
-    let mut i = start
-    while i <= last {
-        if list.slice(haystack, i, i + m) == needle {
-            return Some(i)
-        }
-        i += 1u64
-    }
-    None
-}
-
 fn parse_u64_strict(raw: Bytes) -> Option[u64] noalloc {
     let n = list.len(raw)
-    if n == 0 || n > 20 {
+    if n == 0 || (n > 1 && raw[0] == b'0') {
         return None
     }
-    if n > 1 && raw[0] == b'0' {
-        return None
+    match std.int.parse_decimal_span(raw, 0, n, 18446744073709551615u64) {
+        Ok(v) => Some(v),
+        Error(_) => None,
     }
-    let mut acc = 0u64
-    for b in raw {
-        if b < b'0' || b > b'9' {
-            return None
-        }
-        let d: u64 = int.widen(b - b'0')
-        if acc > (18446744073709551615u64 - d) / 10u64 {
-            return None
-        }
-        acc = acc * 10u64 + d
-    }
-    Some(acc)
 }
 
 pub fn parse_header(raw: Bytes) -> Option[Parsed] {
@@ -429,7 +390,7 @@ pub fn parse_header(raw: Bytes) -> Option[Parsed] {
     let ts_marker = b",ts="
     let nonce_marker = b",nonce="
     let mac_marker = b",mac="
-    let Some(ts_at) = find_bytes(raw, prefix_len, ts_marker) else {
+    let Some(ts_at) = std.list.find_bytes(raw, prefix_len, ts_marker) else {
         return None
     }
     let id_bytes = list.slice(raw, prefix_len, ts_at)
@@ -443,14 +404,14 @@ pub fn parse_header(raw: Bytes) -> Option[Parsed] {
         return None
     }
     let ts_start = ts_at + list.len(ts_marker)
-    let Some(nonce_at) = find_bytes(raw, ts_start, nonce_marker) else {
+    let Some(nonce_at) = std.list.find_bytes(raw, ts_start, nonce_marker) else {
         return None
     }
     let Some(timestamp_ms) = parse_u64_strict(list.slice(raw, ts_start, nonce_at)) else {
         return None
     }
     let nonce_start = nonce_at + list.len(nonce_marker)
-    let Some(mac_at) = find_bytes(raw, nonce_start, mac_marker) else {
+    let Some(mac_at) = std.list.find_bytes(raw, nonce_start, mac_marker) else {
         return None
     }
     let nonce_bytes = list.slice(raw, nonce_start, mac_at)
