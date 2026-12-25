@@ -35,8 +35,10 @@ jobs:
           PACKAGE_STORE: ${{ steps.store.outputs.path }}
         run: |
           hirsel build conformance/hirsel_harness --frozen --package-store "$PACKAGE_STORE" \
+            --approve sha256:9408ddf8b3a522c52297170b0d965ca8ff095711ab48546709beddcb483a9d00 \
             -o conformance/hirsel_harness/hirsel-mcp-harness
           hirsel build conformance/router_harness --frozen --package-store "$PACKAGE_STORE" \
+            --approve sha256:66c78bb1fc0c68ece1e96773f22e6bd38d56e6196b89b3cb28c479c8379ef495 \
             -o conformance/router_harness/router-mcp-harness
       - uses: pnpm/action-setup@v6
         with:
