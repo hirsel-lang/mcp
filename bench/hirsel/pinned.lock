@@ -31,7 +31,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/h3@2", LockRow(
             kind: Published(
-                version: "2.0.6",
+                version: "2.0.7",
                 root: "sha256:0e9d071900bd65bdc9890a46bd02cf6961c065b5f3d0553c83376684dd904078",
                 source: Via("runner@1"),
             ),
