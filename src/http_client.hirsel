@@ -178,7 +178,9 @@ fn open(
                 Error(Reset) => return Error(Transport(Connect(Reset))),
                 Error(Other(e)) => return Error(Transport(Connect(Other(e)))),
                 Error(Tls(e)) => return Error(Transport(Connect(Tls(e)))),
-                Error(BoundNotListening(code)) => return Error(Transport(Connect(BoundNotListening(code)))),
+                Error(
+                    BoundNotListening(code),
+                ) => return Error(Transport(Connect(BoundNotListening(code)))),
                 Error(Oversize(max)) => return Error(Transport(Connect(Oversize(max)))),
                 Error(Exhausted) => return Error(Transport(Connect(Exhausted))),
                 Error(NoSpace) => return Error(Transport(Connect(NoSpace))),
@@ -833,7 +835,14 @@ pub fn connect(
             }
             string.from(SESSION_FALLBACK)
         },
-        Error(Transport(..) | Event(..) | InvalidMessage | InvalidRequest | Disconnected | Cancelled | Remote(..) | SessionExpired | Unsupported(..)) => return Error(InvalidRequest),
+        Error(Transport(take e)) => return Error(Transport(take e)),
+        Error(Event(take e)) => return Error(Event(take e)),
+        Error(InvalidMessage) => return Error(InvalidMessage),
+        Error(InvalidRequest) => return Error(InvalidRequest),
+        Error(Disconnected) => return Error(Disconnected),
+        Error(Cancelled) => return Error(Cancelled),
+        Error(SessionExpired) => return Error(SessionExpired),
+        Error(Unsupported(take v)) => return Error(Unsupported(take v)),
     }
     let mut retried = false
     loop {
@@ -861,7 +870,6 @@ pub fn connect(
                 }
                 return Error(Remote(take fault))
             },
-            Error(Remote(take fault)) => return Error(Remote(take fault)),
             Error(Transport(e)) => return Error(Transport(take e)),
             Error(Http(code)) => return Error(Http(code)),
             Error(Event(e)) => return Error(Event(take e)),
