@@ -214,9 +214,10 @@ fn build_conformance_server() -> mcp.server.McpServer {
             uri: String,
             vars: Map[String, mcp.uri_template.VariableValue],
         ) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
-            let uid = match map.get(vars, "id") {
-                Some(Single(s)) => string.from(s),
-                _ => string.from(""),
+            let uid = if let Some(Single(s)) = map.get(vars, "id") {
+                string.from(s)
+            } else {
+                string.from("")
             }
             let mut body = string.from("{\"userId\":\"")
             string.push(mut body, uid)
@@ -495,9 +496,10 @@ fn run_stdio_client(in_cap: Stdin, out_cap: Stdout, err_cap: Stderr) -> Result[(
         },
     }
     let add_text = if list.len(add_res.content) > 0 {
-        match add_res.content[0] {
-            TextContent(text: t, ..) => string.from(t),
-            _ => string.new(),
+        if let TextContent(text: t, ..) = add_res.content[0] {
+            string.from(t)
+        } else {
+            string.new()
         }
     } else {
         string.new()
@@ -517,16 +519,20 @@ fn run_stdio_client(in_cap: Stdin, out_cap: Stdout, err_cap: Stderr) -> Result[(
         },
     }
     let res_text = if list.len(rr.contents) > 0 {
-        match rr.contents[0] {
-            TextResource(text: t, ..) => string.from(t),
-            _ => string.new(),
+        if let TextResource(text: t, ..) = rr.contents[0] {
+            string.from(t)
+        } else {
+            string.new()
         }
     } else {
         string.new()
     }
-    let missing_is_rnf = match mcp.client.read_resource(mut cl, "file:///does-not-exist.txt") {
-        Error(Protocol(perr)) => mcp.errors.is_resource_not_found(perr),
-        _ => false,
+    let missing_is_rnf = if let Error(
+        Protocol(perr),
+    ) = mcp.client.read_resource(mut cl, "file:///does-not-exist.txt") {
+        mcp.errors.is_resource_not_found(perr)
+    } else {
+        false
     }
     let pl = match mcp.client.list_prompts(mut cl, None) {
         Ok(take r) => take r,
@@ -545,9 +551,10 @@ fn run_stdio_client(in_cap: Stdin, out_cap: Stdout, err_cap: Stderr) -> Result[(
         },
     }
     let prompt_text = if list.len(gp.messages) > 0 {
-        match gp.messages[0].content {
-            TextContent(text: t, ..) => string.from(t),
-            _ => string.new(),
+        if let TextContent(text: t, ..) = gp.messages[0].content {
+            string.from(t)
+        } else {
+            string.new()
         }
     } else {
         string.new()
@@ -721,9 +728,10 @@ fn run_http_client_mode(
         },
     }
     let add_text = if list.len(add_res.content) > 0 {
-        match add_res.content[0] {
-            TextContent(text: t, ..) => string.from(t),
-            _ => string.new(),
+        if let TextContent(text: t, ..) = add_res.content[0] {
+            string.from(t)
+        } else {
+            string.new()
         }
     } else {
         string.new()
@@ -736,9 +744,10 @@ fn run_http_client_mode(
         },
     }
     let res_text = if list.len(rr.contents) > 0 {
-        match rr.contents[0] {
-            TextResource(text: t, ..) => string.from(t),
-            _ => string.new(),
+        if let TextResource(text: t, ..) = rr.contents[0] {
+            string.from(t)
+        } else {
+            string.new()
         }
     } else {
         string.new()
@@ -1017,7 +1026,7 @@ fn oracle_handle_query(line: String) -> String {
                             }
                             map.insert(mut vars, string.from(k), Multi(take sl))
                         },
-                        _ => {},
+                        Null | Bool(..) | Number(..) | Object(..) => {},
                     }
                 }
             }
@@ -1407,9 +1416,10 @@ const FIXTURE_ELICIT_INPUT: String =
     "{\"type\":\"object\",\"properties\":{\"message\":{\"type\":\"string\",\"description\":\"The message to show the user\"}},\"required\":[\"message\"]}"
 
 fn parsed_object(text: String) -> Map[String, json_value.JsonValue] {
-    match json_value.parse(text) {
-        Ok(Object(take m)) => take m,
-        _ => map.new(),
+    if let Ok(Object(take m)) = json_value.parse(text) {
+        take m
+    } else {
+        map.new()
     }
 }
 
@@ -1847,9 +1857,10 @@ fn build_everything_server() -> mcp.server.McpServer {
         },
     ))
     register_context_tools(mut srv)
-    let schema_2020_12 = match json_value.parse(FIXTURE_SCHEMA_2020_12) {
-        Ok(Object(take m)) => take m,
-        _ => mcp.types.empty_input_schema(),
+    let schema_2020_12 = if let Ok(Object(take m)) = json_value.parse(FIXTURE_SCHEMA_2020_12) {
+        take m
+    } else {
+        mcp.types.empty_input_schema()
     }
     let _ = result
         .unwrap(mcp.server.register_tool(
@@ -1937,9 +1948,10 @@ fn build_everything_server() -> mcp.server.McpServer {
             uri: String,
             vars: Map[String, mcp.uri_template.VariableValue],
         ) -> Result[mcp.types.ReadResourceResult, mcp.errors.ProtocolError] {
-            let id = match map.get(vars, "id") {
-                Some(Single(s)) => string.from(s),
-                _ => string.from(""),
+            let id = if let Some(Single(s)) = map.get(vars, "id") {
+                string.from(s)
+            } else {
+                string.from("")
             }
             let mut body = string.from("{\"id\":\"")
             string.push(mut body, id)

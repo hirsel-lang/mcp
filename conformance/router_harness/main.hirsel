@@ -56,10 +56,17 @@ fn dial(
         return ToolError("bad address")
     }
     let until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), 5000))
-    match host.connect(mcp.server.context(caller), Addr(ip: ip, port: arguments.port), until) {
-        Ok(_) => Text("connected"),
-        Error(Denied) => ToolError("denied"),
-        Error(_) => ToolError("failed"),
+    let dialled = host.connect(
+        mcp.server.context(caller),
+        Addr(ip: ip, port: arguments.port),
+        until,
+    )
+    if let Ok(_) = dialled {
+        Text("connected")
+    } else if let Error(Denied) = dialled {
+        ToolError("denied")
+    } else {
+        ToolError("failed")
     }
 }
 
@@ -392,10 +399,15 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
         Error(Transport(_)) => fail("transport failed before cancellation"),
         Error(Disconnected) => fail("stream closed before progress"),
         Error(InvalidMessage) => fail("invalid SSE message"),
-        _ => fail("SSE stream did not cancel"),
+        Ok(..)
+            | Error(
+                Http(..) | Event(..) | InvalidRequest | SessionExpired | Unsupported(..),
+            ) => fail("SSE stream did not cancel"),
     }
     let mut acknowledged = false
-    match invoke(
+    if let Error(
+        Cancelled,
+    ) = invoke(
         n,
         c,
         peer,
@@ -437,13 +449,22 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
             }
             false
         },
-    ) {
-        Error(Cancelled) => {},
-        _ => fail("subscription did not deliver a tools-list change"),
+    ) {} else {
+        fail("subscription did not deliver a tools-list change")
     }
-    match invoke(n, c, peer, session, "tools/call", "{\"name\":\"drop\"}", ignore_notice) {
-        Error(Disconnected) | Error(Transport(_)) => {},
-        _ => fail("a dropped connection did not end the call"),
+    if let Error(Disconnected)
+        | Error(
+            Transport(_),
+        ) = invoke(
+        n,
+        c,
+        peer,
+        session,
+        "tools/call",
+        "{\"name\":\"drop\"}",
+        ignore_notice,
+    ) {} else {
+        fail("a dropped connection did not end the call")
     }
     let outside = mcp.streamable_http.Endpoint(
         address: Addr(ip: result.unwrap(std.net.parse_ip("127.0.0.2")), port: port),
@@ -452,9 +473,10 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
         origin: string.from("http://mcp.local"),
         security: Plain,
     )
-    match invoke(n, c, outside, session, "server/discover", "{}", ignore_notice) {
-        Error(Transport(Connect(Denied))) => {},
-        _ => fail("dialled outside the network grant"),
+    if let Error(
+        Transport(Connect(Denied)),
+    ) = invoke(n, c, outside, session, "server/discover", "{}", ignore_notice) {} else {
+        fail("dialled outside the network grant")
     }
     let _ = result.unwrap(invoke(n, c, peer, session, "server/discover", "{}", ignore_notice))
 }
