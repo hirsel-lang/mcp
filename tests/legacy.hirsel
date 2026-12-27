@@ -283,7 +283,8 @@ fn legacy_session_handshake(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] wa
     let identity = rpc.Identity(name: string.from("hirsel-test"), version: string.from("1"))
     let connected = streamable_http.connect(n, c, peer, None, identity, SIM_MEMORY, 65536, end)
     let mut problem = string.new()
-    if let Ok(session) = connected {
+    if let Ok(take opened) = take connected {
+        let mut session = take opened
         if streamable_http.protocol_version(session) != "2025-06-18"
             || !session_is(streamable_http.session_id(session), SIM_SESSION) {
             problem = string.from("wrong negotiated session")
@@ -292,7 +293,7 @@ fn legacy_session_handshake(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] wa
                 n,
                 c,
                 peer,
-                session,
+                mut session,
                 None,
                 option.unwrap(rpc.id_value("2")),
                 "tools/list",
@@ -331,7 +332,7 @@ fn legacy_session_handshake(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] wa
                     n,
                     c,
                     peer,
-                    session,
+                    mut session,
                     None,
                     option.unwrap(rpc.id_value("3")),
                     "tools/list",

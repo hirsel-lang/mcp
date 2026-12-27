@@ -125,7 +125,7 @@ fn catalog_call(
     n: Net,
     c: Clock,
     peer: streamable_http.Endpoint,
-    session: streamable_http.Session,
+    mut session: streamable_http.Session,
     method: String,
     input: String,
 ) -> String waits {
@@ -134,7 +134,7 @@ fn catalog_call(
         n,
         c,
         peer,
-        session,
+        mut session,
         None,
         option.unwrap(rpc.id_value("1")),
         method,
@@ -227,18 +227,18 @@ fn dynamic_catalog_reloads_only_on_change(
     write_catalog(directory, CATALOG_FILE, "first")
     let (
         take peer,
-        take session,
+        mut session,
         stop,
         running,
         owner,
     ) = start_catalog(n, c, tasks, watched_catalog(directory))
     for _ in 0u64 .. 8 {
-        let body = catalog_call(n, c, peer, session, "tools/call", "{\"name\":\"first\"}")
+        let body = catalog_call(n, c, peer, mut session, "tools/call", "{\"name\":\"first\"}")
         if std.string.find(body, 0, "answered first") == None {
             fail("catalog law: tools/call did not run the listed tool")
         }
     }
-    let before = catalog_call(n, c, peer, session, "tools/list", "{}")
+    let before = catalog_call(n, c, peer, mut session, "tools/list", "{}")
     if !lists_tool(before, "first") || lists_tool(before, "second") {
         fail("catalog law: tools/list does not match the tool file")
     }
@@ -255,7 +255,7 @@ fn dynamic_catalog_reloads_only_on_change(
         n,
         c,
         peer,
-        session,
+        mut session,
         None,
         option.unwrap(rpc.id_value("2")),
         "subscriptions/listen",
@@ -295,11 +295,11 @@ fn dynamic_catalog_reloads_only_on_change(
     if changes != 1 {
         fail("catalog law: one rewrite fired list_changed more than once")
     }
-    let called = catalog_call(n, c, peer, session, "tools/call", "{\"name\":\"second\"}")
+    let called = catalog_call(n, c, peer, mut session, "tools/call", "{\"name\":\"second\"}")
     if std.string.find(called, 0, "answered second") == None {
         fail("catalog law: tools/call did not see the rewritten tool file")
     }
-    if !lists_tool(catalog_call(n, c, peer, session, "tools/list", "{}"), "second") {
+    if !lists_tool(catalog_call(n, c, peer, mut session, "tools/list", "{}"), "second") {
         fail("catalog law: tools/list did not see the rewritten tool file")
     }
     if load_count(directory, CATALOG_FILE) != 2 {
@@ -335,15 +335,15 @@ fn fixed_catalog_builds_once(
             counted_tools(directory, FIXED_FILE)
         },
     ))
-    let (take peer, take session, stop, running, owner) = start_catalog(n, c, tasks, take fixed)
-    let before = catalog_call(n, c, peer, session, "tools/list", "{}")
+    let (take peer, mut session, stop, running, owner) = start_catalog(n, c, tasks, take fixed)
+    let before = catalog_call(n, c, peer, mut session, "tools/list", "{}")
     assert(lists_tool(before, "first") && !lists_tool(before, "second"))
     assert(load_count(directory, FIXED_FILE) == 1)
     write_catalog(directory, FIXED_FILE, "first second")
     for _ in 0u64 .. 8 {
-        let body = catalog_call(n, c, peer, session, "tools/call", "{\"name\":\"first\"}")
+        let body = catalog_call(n, c, peer, mut session, "tools/call", "{\"name\":\"first\"}")
         assert(std.string.find(body, 0, "answered first") != None)
-        let listing = catalog_call(n, c, peer, session, "tools/list", "{}")
+        let listing = catalog_call(n, c, peer, mut session, "tools/list", "{}")
         assert(lists_tool(listing, "first") && !lists_tool(listing, "second"))
     }
     assert(load_count(directory, FIXED_FILE) == 1)
@@ -366,12 +366,12 @@ fn catalog_reloads_after_same_size_and_mtime_rename(
     write_catalog(directory, "replacement.txt", "first second")
     let (
         take peer,
-        take session,
+        mut session,
         stop,
         running,
         owner,
     ) = start_catalog(n, c, tasks, watched_catalog(directory))
-    let before = catalog_call(n, c, peer, session, "tools/list", "{}")
+    let before = catalog_call(n, c, peer, mut session, "tools/list", "{}")
     assert(lists_tool(before, "first") && !lists_tool(before, "second"))
     assert(load_count(directory, CATALOG_FILE) == 1)
     let old = result.unwrap(std.dir.stat(directory, CATALOG_FILE))
@@ -379,7 +379,7 @@ fn catalog_reloads_after_same_size_and_mtime_rename(
     let replaced = result.unwrap(std.dir.stat(directory, CATALOG_FILE))
     assert(old.size == replaced.size && old.modified_ns == replaced.modified_ns)
     assert(old.inode != replaced.inode)
-    let after = catalog_call(n, c, peer, session, "tools/list", "{}")
+    let after = catalog_call(n, c, peer, mut session, "tools/list", "{}")
     if !lists_tool(after, "first") || !lists_tool(after, "second") {
         fail("catalog law: rename over the tool file served the old listing")
     }

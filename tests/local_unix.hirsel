@@ -575,7 +575,7 @@ fn serve_unix_same_host_authenticated_round_trip(
         fail("Secret lacking mac use was not refused client-side before sending")
     }
     // 3. Valid same-host authenticated round trip for Alice (discover, ping, immediate tool, SSE tool).
-    let session = result
+    let mut session = result
         .unwrap(streamable_http.connect(
         n,
         c,
@@ -592,7 +592,7 @@ fn serve_unix_same_host_authenticated_round_trip(
         n,
         c,
         alice_peer,
-        session,
+        mut session,
         Some(secret.share(alice_mac)),
         option.unwrap(rpc.id_value("1")),
         "ping",
@@ -608,7 +608,7 @@ fn serve_unix_same_host_authenticated_round_trip(
         n,
         c,
         alice_peer,
-        session,
+        mut session,
         Some(secret.share(alice_mac)),
         option.unwrap(rpc.id_value("2")),
         "tools/call",
@@ -626,7 +626,7 @@ fn serve_unix_same_host_authenticated_round_trip(
         n,
         c,
         alice_peer,
-        session,
+        mut session,
         Some(secret.share(alice_mac)),
         option.unwrap(rpc.id_value("3")),
         "tools/call",
@@ -654,7 +654,7 @@ fn serve_unix_same_host_authenticated_round_trip(
         n,
         c,
         bob_peer,
-        session,
+        mut session,
         Some(secret.share(bob_mac)),
         option.unwrap(rpc.id_value("4")),
         "tools/call",

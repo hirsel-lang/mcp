@@ -283,6 +283,159 @@ fn redirects_keep_session_and_bearer_at_their_peer(
     Ok(())
 }
 
+type Hangup: send {
+    listener: Listener,
+    clock: Clock,
+    deadline: u64,
+    idle_closed: Sender[()],
+}
+
+/// Answers a request and closes the idle connection. On the next connection it answers a request,
+/// then reads another and closes without an answer. Returns the requests each connection carried.
+fn hang_up(take job: Hangup) -> String waits {
+    let Hangup(listener: take site, clock, deadline, idle_closed) = take job
+    let mut listener = take site
+    let until = At(clock, deadline)
+    let mut log = string.new()
+    for unanswered in [false, true] {
+        let Ok((sock, _)) = host.accept(mut listener, until) else {
+            return take log
+        }
+        string.push(mut log, "|")
+        let (rx, tx) = net.split(take sock)
+        let mut input = take rx
+        let mut output = take tx
+        let mut wire: Bytes = list.with_capacity(8192)
+        let mut h = std.http1.head()
+        let Some(take body) = sim_receive(mut input, until, mut wire, mut h) else {
+            return take log
+        }
+        string.push(mut log, "answered ")
+        let id = match rpc.request(body) {
+            Ok(rpc.Request(id: take named, ..)) => take named,
+            Error(_) => None,
+        }
+        let answer = with_id(
+            "{\"jsonrpc\":\"2.0\",\"id\":#,\"result\":{\"resultType\":\"complete\"}}",
+            id,
+        )
+        let mut reply = string.from("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
+        string.push(mut reply, "Content-Length: \(string.byte_len(answer))\r\n\r\n\(answer)")
+        if !sim_send(mut output, string.into_bytes(take reply), until) {
+            return take log
+        }
+        if unanswered {
+            let mut later: Bytes = list.with_capacity(8192)
+            let mut next = std.http1.head()
+            if option.is_some(sim_receive(mut input, until, mut later, mut next)) {
+                string.push(mut log, "unanswered ")
+            }
+        }
+        drop(take input)
+        drop(take output)
+        if !unanswered {
+            let _ = channel.send(idle_closed, ())
+        }
+    }
+    if let Ok(_) = host.accept(mut listener, At(clock, host.mono_ns(clock) + 250000000)) {
+        string.push(mut log, "|again")
+    }
+    take log
+}
+
+const KEPT_LOG: String = "|answered |answered unanswered "
+
+/// bug: a call fails because the server closed the kept connection while it was idle, or a call
+/// whose connection broke after it was sent is sent again and its tool runs twice.
+/// oracle: RFC 9112 section 9.3.1: a client MUST NOT automatically retry a request with a
+/// non-idempotent method unless it knows the request was never applied; POST is not idempotent.
+@test
+fn a_kept_connection_sends_each_request_once(
+    n: Net,
+    c: Clock,
+    tasks: Tasks,
+) -> Result[(), ()] waits {
+    let end = host.mono_ns(c) + 20000000000
+    let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
+    let (closing, closed): (Sender[()], Receiver[()]) = channel.new(1)
+    let peer = task.spawn(
+        tasks,
+        bytes 1048576,
+        Hangup(listener: take site, clock: c, deadline: end, idle_closed: take closing),
+        hang_up,
+    )
+    let mut cl = scripted_client(n, c, address)
+    demand(result.is_ok(streamable_http.http_client_ping(mut cl)), "the first ping")
+    result.unwrap(channel.receive(closed))
+    demand(result.is_ok(streamable_http.http_client_ping(mut cl)), "a ping after an idle close")
+    demand(
+        failed_with(streamable_http.http_client_ping(mut cl), ConnectionClosed),
+        "a ping whose connection broke did not report it",
+    )
+    demand(result.unwrap(task.join(take peer)) == KEPT_LOG, "the client's requests")
+
+    let (second_site, second) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
+    let (second_closing, second_closed): (Sender[()], Receiver[()]) = channel.new(1)
+    let second_peer = task.spawn(
+        tasks,
+        bytes 1048576,
+        Hangup(
+            listener: take second_site,
+            clock: c,
+            deadline: end,
+            idle_closed: take second_closing,
+        ),
+        hang_up,
+    )
+    let endpoint = streamable_http.Endpoint(
+        address: second,
+        authority: string.from("127.0.0.1"),
+        target: string.from("/mcp"),
+        origin: string.from("http://mcp.local"),
+        security: Plain,
+    )
+    let identity = rpc.Identity(name: string.from("scripted"), version: string.from("1"))
+    let Ok(
+        take opened,
+    ) = streamable_http.connect(n, c, endpoint, None, identity, SIM_MEMORY, 65536, end) else {
+        fail("connect")
+    }
+    let mut session = take opened
+    result.unwrap(channel.receive(second_closed))
+    demand(
+        result.is_ok(ping_session(n, c, endpoint, mut session, end)),
+        "a session ping after an idle close",
+    )
+    if let Error(Transport(_)) = ping_session(n, c, endpoint, mut session, end) {} else {
+        fail("a session ping whose connection broke did not report it")
+    }
+    demand(result.unwrap(task.join(take second_peer)) == KEPT_LOG, "the session's requests")
+    Ok(())
+}
+
+fn ping_session(
+    n: Net,
+    c: Clock,
+    endpoint: streamable_http.Endpoint,
+    mut session: streamable_http.Session,
+    end: u64,
+) -> Result[streamable_http.Reply, streamable_http.Error] waits {
+    streamable_http.call(
+        n,
+        c,
+        endpoint,
+        mut session,
+        None,
+        TextId(string.from("ping")),
+        "ping",
+        map.new(),
+        SIM_MEMORY,
+        65536,
+        end,
+        sim_notice,
+    )
+}
+
 type Held: send {
     net: Net,
     clock: Clock,
@@ -369,7 +522,7 @@ fn a_full_inbox_is_refused(n: Net, c: Clock, tasks: Tasks, random: Random) -> Re
     let end = host.mono_ns(c) + 20000000000
     let mut status: u16 = 202
     while status == 202 && host.mono_ns(c) < end {
-        match streamable_http.http_client_raw_exchange(cl, "POST", headers, reply) {
+        match streamable_http.http_client_raw_exchange(mut cl, "POST", headers, reply) {
             Ok((got, _, _, _)) => {
                 status = got
             },

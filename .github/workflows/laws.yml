@@ -37,6 +37,7 @@ jobs:
         hirsel.ai/mcp@2/laws/a_full_inbox_is_refused
         hirsel.ai/mcp@2/laws/a_refused_version_closes_the_transport
         hirsel.ai/mcp@2/laws/an_oversized_line_closes_the_pipe
+        hirsel.ai/mcp@2/laws/a_kept_connection_sends_each_request_once
         hirsel.ai/mcp@2/laws/redirects_keep_session_and_bearer_at_their_peer
         hirsel.ai/mcp@2/laws/resumption_keeps_the_request_deadline
         hirsel.ai/mcp@2/laws/session_client_follows_its_peer

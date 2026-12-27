@@ -73,12 +73,69 @@ fn session_version(version: String) -> bool {
 
 const SESSION_FALLBACK: String = rpc.preferred(InitializeSession)
 
+/// Everything that decides which peer a connection reaches and how it is trusted. `Tls` holds
+/// the certificate name and the roots, `None` for the system's.
+type Reach: key + send =
+    Tcp(Addr, String)
+    | Tls(Addr, String, String, Option[Bytes])
+    | Local(String, String, String)
+
+fn reach(target: Endpoint) -> Reach {
+    let authority = string.from(target.authority)
+    match target.security {
+        Plain => Tcp(target.address, take authority),
+        Https(
+            hostname,
+            trust,
+        ) => Tls(
+            target.address,
+            take authority,
+            string.from(hostname),
+            match trust {
+                System => None,
+                Roots(pem) => Some(clone(pem)),
+            },
+        ),
+        Unix(local) => Local(string.from(local.root), string.from(local.path), take authority),
+    }
+}
+
+/// The idle connection a client holds for its next request.
+type Kept: send {
+    reach: Reach,
+    connection: std.http_client.Connection
+}
+
+/// Takes the kept connection if it reaches the same peer and the server has neither closed it
+/// nor sent anything since its last response. Otherwise closes it.
+fn checkout(mut kept: Option[Kept], wanted: Reach) -> Option[std.http_client.Connection] waits {
+    let Some(Kept(reach: take held, connection: take idle)) = replace(mut kept, None) else {
+        return None
+    }
+    let mut connection = take idle
+    if held == wanted && std.http_client.checkout_idle(mut connection) {
+        return Some(take connection)
+    }
+    None
+}
+
+/// Keeps a connection whose response has been read to its end and closes any other.
+fn park(mut kept: Option[Kept], take wanted: Reach, take used: std.http_client.Connection) {
+    let mut connection = take used
+    let _ = std.http_client.end_empty(mut connection)
+    if std.http_client.drained(connection) {
+        kept = Some(Kept(reach: take wanted, connection: take connection))
+    }
+}
+
 /// The negotiated protocol version and, for an `initialize` session, the
-/// server's `Mcp-Session-Id`.
+/// server's `Mcp-Session-Id`. It also keeps one connection between requests,
+/// which the next request to the same peer and trust takes.
 pub opaque type Session: send {
     identity: rpc.Identity,
     version: String,
-    id: Option[String]
+    id: Option[String],
+    kept: Option[Kept]
 }
 
 fn per_request(identity: rpc.Identity) -> Session {
@@ -89,6 +146,7 @@ fn per_request(identity: rpc.Identity) -> Session {
         ),
         version: string.from(rpc.REVISION),
         id: None,
+        kept: None,
     )
 }
 
@@ -134,12 +192,20 @@ fn header(name: String, value: String) -> std.http_client.Header {
 }
 
 fn open(
+    mut kept: Option[Kept],
     n: Net,
     clock: Clock,
     target: Endpoint,
     request: std.http_client.Request,
     deadline: u64,
 ) -> Result[std.http_client.Connection, Error] waits {
+    if let Some(take idle) = checkout(mut kept, reach(target)) {
+        let mut connection = take idle
+        if let Error(e) = std.http_client.start(mut connection, request, deadline) {
+            return Error(Transport(e))
+        }
+        return Ok(take connection)
+    }
     let connection = match target.security {
         Plain => std.http_client.dial(
             n,
@@ -378,7 +444,7 @@ fn post(
     n: Net,
     clock: Clock,
     peer: Endpoint,
-    session: Session,
+    mut session: Session,
     take bearer: Option[Secret[Bytes]],
     take id: Option[rpc.Id],
     method: String,
@@ -435,7 +501,7 @@ fn post(
         n,
         clock,
         peer,
-        session,
+        mut session,
         take bearer,
         take id,
         method,
@@ -454,7 +520,7 @@ fn transmit(
     n: Net,
     clock: Clock,
     peer: Endpoint,
-    session: Session,
+    mut session: Session,
     take bearer: Option[Secret[Bytes]],
     take id: Option[rpc.Id],
     method: String,
@@ -557,7 +623,7 @@ fn transmit(
         headers: take headers,
         body: Fixed(string.byte_len(body)),
     )
-    let mut connection = open(n, clock, peer, request, deadline)?
+    let mut connection = open(mut session.kept, n, clock, peer, request, deadline)?
     if let Error(e) = std.http_client.write(mut connection, string.as_bytes(body)) {
         return Error(Transport(e))
     }
@@ -582,6 +648,7 @@ fn transmit(
     }
     let Some(call_id) = id else {
         if status == 202 {
+            park(mut session.kept, reach(peer), take connection)
             return Ok(Reply(status, headers: take fields, body: string.new()))
         }
         return Error(Http(status))
@@ -598,7 +665,7 @@ fn transmit(
                     n,
                     clock,
                     peer,
-                    session,
+                    mut session,
                     shared(answering),
                     None,
                     "",
@@ -625,6 +692,7 @@ fn transmit(
             break
         }
     }
+    park(mut session.kept, reach(peer), take connection)
     // A failure status whose body is no JSON-RPC message is an HTTP failure.
     let message = match response_message(body_bytes) {
         Ok(take parsed) => take parsed,
@@ -701,17 +769,19 @@ fn initialize(
     bearer: Option[Secret[Bytes]],
     identity: rpc.Identity,
     requested: String,
+    mut kept: Option[Kept],
     body_max: u64,
     event_max: u64,
     deadline: u64,
 ) -> Result[Session, Error] waits {
-    let opening = Session(
+    let mut opening = Session(
         identity: rpc.Identity(
             name: string.from(identity.name),
             version: string.from(identity.version),
         ),
         version: string.from(requested),
         id: None,
+        kept: replace(mut kept, None),
     )
     let mut params: rpc.Fields = map.new()
     rpc.put(mut params, "protocolVersion", rpc.typed_json(requested))
@@ -721,7 +791,7 @@ fn initialize(
         n,
         clock,
         peer,
-        opening,
+        mut opening,
         shared(bearer),
         Some(TextId(string.from("initialize"))),
         "initialize",
@@ -743,19 +813,20 @@ fn initialize(
         return Error(Unsupported(take chosen))
     }
     let sid = session_header(reply)?
-    let session = Session(
+    let mut session = Session(
         identity: rpc.Identity(
             name: string.from(identity.name),
             version: string.from(identity.version),
         ),
         version: take chosen,
         id: take sid,
+        kept: replace(mut opening.kept, None),
     )
     let _ = post(
         n,
         clock,
         peer,
-        session,
+        mut session,
         shared(bearer),
         None,
         "notifications/initialized",
@@ -786,11 +857,12 @@ pub fn connect(
     event_max: u64,
     deadline: u64,
 ) -> Result[Session, Error] waits {
+    let mut probing = per_request(identity)
     let probe = post(
         n,
         clock,
         peer,
-        per_request(identity),
+        mut probing,
         shared(bearer),
         Some(TextId(string.from("discover"))),
         "server/discover",
@@ -803,7 +875,7 @@ pub fn connect(
         ignore,
     )
     let mut requested = match take probe {
-        Ok(_) => return Ok(per_request(identity)),
+        Ok(_) => return Ok(take probing),
         Error(Remote(take fault)) => {
             if fault.code == -32022 {
                 match listed_version(fault.data, true) {
@@ -853,6 +925,7 @@ pub fn connect(
             bearer,
             identity,
             requested,
+            mut probing.kept,
             body_max,
             event_max,
             deadline,
@@ -888,7 +961,7 @@ pub fn call(
     n: Net,
     clock: Clock,
     peer: Endpoint,
-    session: Session,
+    mut session: Session,
     take bearer: Option[Secret[Bytes]],
     take id: rpc.Id,
     method: String,
@@ -902,7 +975,7 @@ pub fn call(
         n,
         clock,
         peer,
-        session,
+        mut session,
         take bearer,
         Some(take id),
         method,
@@ -922,7 +995,7 @@ pub fn call_tool(
     n: Net,
     clock: Clock,
     peer: Endpoint,
-    session: Session,
+    mut session: Session,
     take bearer: Option[Secret[Bytes]],
     take id: rpc.Id,
     tool: metadata.ToolDefinition,
@@ -949,7 +1022,7 @@ pub fn call_tool(
         n,
         clock,
         peer,
-        session,
+        mut session,
         take bearer,
         Some(take id),
         "tools/call",

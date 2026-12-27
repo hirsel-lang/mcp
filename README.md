@@ -292,6 +292,9 @@ such as `inputSchema.properties.q.x-mcp-header`. A bad definition never hides
 the valid ones, and it is never dropped silently.
 A notice callback can stop the current SSE stream by returning false.
 
+The `Session` keeps one connection open between requests, so pass it as `mut session` and reuse it
+for every request to that server. A request that fails after it was sent is never sent again.
+
 The router endpoint covers discovery, tool listing and calls, resource listing
 and reads, progress, cancellation, tool-list subscriptions and bearer
 admission as an OAuth protected resource. Use the SDK server for prompts,

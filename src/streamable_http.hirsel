@@ -1649,6 +1649,8 @@ pub type StreamableHttpClient {
     /// Set by `http_client_set_elicitation_handler`; moves into the responder at connect.
     elicitation: Option[(Tasks, client.ElicitationHandler)],
     responder: Option[Responder],
+    /// Carries the next request. A stream takes it for good.
+    kept: Option[Kept],
 }
 
 pub fn http_client_new(
@@ -1681,6 +1683,7 @@ pub fn http_client_new(
         notifications: list.new(),
         elicitation: None,
         responder: None,
+        kept: None,
     )
 }
 
@@ -1739,8 +1742,12 @@ fn post_target(cl: StreamableHttpClient, timeout_ms: u64) -> PostTarget {
     )
 }
 
+fn endpoint_reach(cl: PostTarget) -> Reach {
+    Tcp(cl.addr, string.from(cl.authority))
+}
+
 fn open_exchange(
-    cl: StreamableHttpClient,
+    mut cl: StreamableHttpClient,
     method: String,
     headers: List[(String, String)],
     body: Bytes,
@@ -1748,7 +1755,20 @@ fn open_exchange(
     (u16, Option[String], Option[String], std.http_client.Connection),
     errors.McpError,
 ] waits {
-    open_endpoint(post_target(cl, cl.timeout_ms), method, headers, body)
+    let target = post_target(cl, cl.timeout_ms)
+    open_endpoint(mut cl.kept, target, method, headers, body)
+}
+
+/// Reads the rest of a response and keeps its connection for the next request.
+fn finish_exchange(
+    mut cl: StreamableHttpClient,
+    take opened: std.http_client.Connection,
+) -> Result[Bytes, errors.McpError] waits {
+    let mut conn = take opened
+    let body = read_to_end(mut conn)?
+    let used = endpoint_reach(post_target(cl, cl.timeout_ms))
+    park(mut cl.kept, take used, take conn)
+    Ok(take body)
 }
 
 fn exchange_error(issue: std.http_client.Error, otherwise: String) -> errors.McpError {
@@ -1786,8 +1806,10 @@ fn exchange_error(issue: std.http_client.Error, otherwise: String) -> errors.Mcp
     Sdk(take sdk)
 }
 
-/// Sends one request; the endpoint's timeout bounds the whole exchange, body reads included.
+/// Sends one request, on the kept connection if the server left it open; the endpoint's timeout
+/// bounds the whole exchange, body reads included. A request that fails is never sent again.
 fn open_endpoint(
+    mut kept: Option[Kept],
     cl: PostTarget,
     method: String,
     headers: List[(String, String)],
@@ -1813,14 +1835,16 @@ fn open_endpoint(
         headers: take req_headers,
         body: Fixed(list.len(body)),
     )
-    let mut conn = match std.http_client.dial(
-        cl.net_cap,
-        cl.addr,
-        cl.authority,
-        cl.clock_cap,
-        req,
-        deadline,
-    ) {
+    let started = if let Some(take idle) = checkout(mut kept, endpoint_reach(cl)) {
+        let mut reused = take idle
+        match std.http_client.start(mut reused, req, deadline) {
+            Ok(()) => Ok(take reused),
+            Error(e) => Error(e),
+        }
+    } else {
+        std.http_client.dial(cl.net_cap, cl.addr, cl.authority, cl.clock_cap, req, deadline)
+    }
+    let mut conn = match take started {
         Ok(take c) => take c,
         Error(e) => return Error(exchange_error(e, "HTTP dial failed")),
     }
@@ -1841,9 +1865,8 @@ fn open_endpoint(
     Ok((status, take ct, take sid, take conn))
 }
 
-/// Reads the rest of a response body and closes the connection.
-fn read_to_end(take conn: std.http_client.Connection) -> Result[Bytes, errors.McpError] waits {
-    let mut c = take conn
+/// Reads the rest of a response body.
+fn read_to_end(mut c: std.http_client.Connection) -> Result[Bytes, errors.McpError] waits {
     let mut resp_body: Bytes = list.new()
     let mut chunk: Bytes = list.with_capacity(8192)
     loop {
@@ -1851,24 +1874,20 @@ fn read_to_end(take conn: std.http_client.Connection) -> Result[Bytes, errors.Mc
         match std.http_client.read(mut c, mut chunk) {
             Ok(0) => break,
             Ok(_) => list.append(mut resp_body, chunk),
-            Error(e) => {
-                std.http_client.close(take c)
-                return Error(exchange_error(e, "HTTP body read failed"))
-            },
+            Error(e) => return Error(exchange_error(e, "HTTP body read failed")),
         }
     }
-    std.http_client.close(take c)
     Ok(take resp_body)
 }
 
 pub fn http_client_raw_exchange(
-    cl: StreamableHttpClient,
+    mut cl: StreamableHttpClient,
     method: String,
     headers: List[(String, String)],
     body: Bytes,
 ) -> Result[(u16, Option[String], Option[String], Bytes), errors.McpError] waits {
-    let (status, take ct, take sid, take conn) = open_exchange(cl, method, headers, body)?
-    let resp_body = read_to_end(take conn)?
+    let (status, take ct, take sid, take conn) = open_exchange(mut cl, method, headers, body)?
+    let resp_body = finish_exchange(mut cl, take conn)?
     Ok((status, take ct, take sid, take resp_body))
 }
 
@@ -2085,18 +2104,19 @@ fn resume_sse_reply(
             list.push(mut hdrs, (string.from("MCP-Protocol-Version"), string.from(pv)))
         }
         list.push(mut hdrs, (string.from("Last-Event-ID"), string.from(lid)))
+        let target = post_target(cl, left_ms)
         let (
             status,
             take ct,
             _,
             take conn,
-        ) = open_endpoint(post_target(cl, left_ms), "GET", hdrs, list.new())?
+        ) = open_endpoint(mut cl.kept, target, "GET", hdrs, list.new())?
         let is_sse = match view ct {
             Some(c) => validation.is_event_stream_content_type(c),
             None => false,
         }
         if status != 200 || !is_sse {
-            let _ = read_to_end(take conn)
+            let _ = finish_exchange(mut cl, take conn)
             return Error(Sdk(errors.sdk_http_error(
                 ClientHttpUnexpectedContent,
                 "SSE resumption GET was refused",
@@ -2179,8 +2199,10 @@ fn plain_reply(req: types.JsonRpcRequest) -> types.JsonRpcMessage {
 /// A refused answer leaves the server's request to its own timeout.
 fn post_answer(ep: PostTarget, headers: List[(String, String)], reply: types.JsonRpcMessage) waits {
     let body = string.into_bytes(types.encode_message(reply))
-    if let Ok((_, _, _, take conn)) = open_endpoint(ep, "POST", headers, body) {
-        let _ = read_to_end(take conn)
+    let mut unshared: Option[Kept] = None
+    if let Ok((_, _, _, take opened)) = open_endpoint(mut unshared, ep, "POST", headers, body) {
+        let mut conn = take opened
+        let _ = read_to_end(mut conn)
     }
 }
 
@@ -2292,7 +2314,9 @@ fn start_responder(mut cl: StreamableHttpClient) -> Result[(), errors.McpError] 
     let mut listener: Option[Task[()]] = None
     if cl.session_id != None {
         let get_headers = session_headers(cl, "text/event-stream")
+        let mut unshared: Option[Kept] = None
         let opened = open_endpoint(
+            mut unshared,
             post_target(cl, STANDALONE_STREAM_MS),
             "GET",
             get_headers,
@@ -2382,7 +2406,7 @@ pub fn http_client_send_notification(
     ))
     let body = string.into_bytes(types.encode_message(msg))
     let hdrs = build_post_headers(cl, true)
-    let (status, _, _, _) = http_client_raw_exchange(cl, "POST", hdrs, body)?
+    let (status, _, _, _) = http_client_raw_exchange(mut cl, "POST", hdrs, body)?
     if status == 202 || status == 200 {
         return Ok(())
     }
@@ -2447,7 +2471,7 @@ fn request_reply(
     let include_ver = method != "initialize"
     let hdrs = build_post_headers(cl, include_ver)
     let deadline = clock.deadline_after_ms(host.mono_ns(cl.clock_cap), cl.timeout_ms)
-    let (status, take ct, take new_sid, take conn) = open_exchange(cl, "POST", hdrs, body)?
+    let (status, take ct, take new_sid, take conn) = open_exchange(mut cl, "POST", hdrs, body)?
     if method == "initialize" && status >= 200 && status < 300 {
         cl.session_id = take new_sid
     }
@@ -2465,7 +2489,7 @@ fn request_reply(
         std.http_client.close(take c)
         return resume_sse_reply(mut cl, first?, id, deadline)
     }
-    let resp_body = read_to_end(take conn)?
+    let resp_body = finish_exchange(mut cl, take conn)?
     if status == 401 {
         return Error(Sdk(errors.sdk_http_error(
             ClientHttpAuthentication,
@@ -2677,7 +2701,7 @@ pub fn http_client_terminate_session(
     if let Some(pv) = view cl.protocol_version {
         list.push(mut hdrs, (string.from("MCP-Protocol-Version"), string.from(pv)))
     }
-    let (status, _, _, _) = http_client_raw_exchange(cl, "DELETE", hdrs, list.new())?
+    let (status, _, _, _) = http_client_raw_exchange(mut cl, "DELETE", hdrs, list.new())?
     if status == 200 || status == 204 || status == 405 {
         cl.session_id = None
         return Ok(())

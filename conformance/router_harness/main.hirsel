@@ -259,7 +259,7 @@ fn invoke(
     n: Net,
     c: Clock,
     peer: mcp.streamable_http.Endpoint,
-    session: mcp.streamable_http.Session,
+    mut session: mcp.streamable_http.Session,
     method: String,
     input: String,
     notice: scoped fn(mcp.streamable_http.Notice) -> bool,
@@ -269,7 +269,7 @@ fn invoke(
         n,
         c,
         peer,
-        session,
+        mut session,
         None,
         take id,
         method,
@@ -306,7 +306,7 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
         security: Plain,
     )
     let identity = mcp.rpc.Identity(name: string.from("hirsel-test"), version: string.from("1"))
-    let session = result
+    let mut session = result
         .unwrap(mcp.streamable_http.connect(
         n,
         c,
@@ -321,12 +321,12 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
         fail("negotiated a session version with a per-request server")
     }
     let discover = result
-        .unwrap(invoke(n, c, peer, session, "server/discover", "{}", ignore_notice))
+        .unwrap(invoke(n, c, peer, mut session, "server/discover", "{}", ignore_notice))
     let discover_fields = result.unwrap(mcp.rpc.object(discover))
     if map.get(discover_fields, "supportedVersions") != Some("[\"2026-07-28\"]") {
         fail("discovery advertised revisions outside the per-request transport")
     }
-    let tools = result.unwrap(invoke(n, c, peer, session, "tools/list", "{}", ignore_notice))
+    let tools = result.unwrap(invoke(n, c, peer, mut session, "tools/list", "{}", ignore_notice))
     expect_content(tools, "tools", "echo")
     let listed = result.unwrap(mcp.metadata.tools(tools))
     let echo_tool = option.unwrap(list.get(listed.tools, 0))
@@ -345,7 +345,7 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
         n,
         c,
         peer,
-        session,
+        mut session,
         None,
         take request_id,
         echo_tool,
@@ -358,17 +358,25 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
     ))
     expect_content(echo_reply.body, "content", " café ")
     let failed_tool = result
-        .unwrap(invoke(n, c, peer, session, "tools/call", "{\"name\":\"failure\"}", ignore_notice))
+        .unwrap(invoke(
+        n,
+        c,
+        peer,
+        mut session,
+        "tools/call",
+        "{\"name\":\"failure\"}",
+        ignore_notice,
+    ))
     expect_content(failed_tool, "isError", "true")
     let resources = result
-        .unwrap(invoke(n, c, peer, session, "resources/list", "{}", ignore_notice))
+        .unwrap(invoke(n, c, peer, mut session, "resources/list", "{}", ignore_notice))
     expect_content(resources, "resources", "fixture://notes/readme")
     let note_result = result
         .unwrap(invoke(
         n,
         c,
         peer,
-        session,
+        mut session,
         "resources/read",
         "{\"uri\":\"fixture://notes/readme\"}",
         ignore_notice,
@@ -378,7 +386,7 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
         n,
         c,
         peer,
-        session,
+        mut session,
         "tools/call",
         "{\"name\":\"slow\",\"_meta\":{\"progressToken\":\"cancel-1\"}}",
         fn(notice: mcp.streamable_http.Notice) -> bool {
@@ -411,7 +419,7 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
         n,
         c,
         peer,
-        session,
+        mut session,
         "subscriptions/listen",
         "{\"notifications\":{\"toolsListChanged\":true}}",
         fn(notice: mcp.streamable_http.Notice) -> bool {
@@ -459,7 +467,7 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
         n,
         c,
         peer,
-        session,
+        mut session,
         "tools/call",
         "{\"name\":\"drop\"}",
         ignore_notice,
@@ -475,10 +483,10 @@ fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
     )
     if let Error(
         Transport(Connect(Denied)),
-    ) = invoke(n, c, outside, session, "server/discover", "{}", ignore_notice) {} else {
+    ) = invoke(n, c, outside, mut session, "server/discover", "{}", ignore_notice) {} else {
         fail("dialled outside the network grant")
     }
-    let _ = result.unwrap(invoke(n, c, peer, session, "server/discover", "{}", ignore_notice))
+    let _ = result.unwrap(invoke(n, c, peer, mut session, "server/discover", "{}", ignore_notice))
 }
 
 pub fn main(

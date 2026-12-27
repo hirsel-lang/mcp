@@ -348,7 +348,7 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         fail("mismatched server certificate name was not refused")
     }
     // 5. Valid Secret bearer completes full MCP round-trip over TLS 1.3.
-    let session = result
+    let mut session = result
         .unwrap(streamable_http.connect(
         n,
         c,
@@ -366,7 +366,7 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         n,
         c,
         peer,
-        session,
+        mut session,
         Some(secret.share(alice_secret)),
         option.unwrap(rpc.id_value("1")),
         "ping",
@@ -384,7 +384,7 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         n,
         c,
         peer,
-        session,
+        mut session,
         None,
         option.unwrap(rpc.id_value("2")),
         "ping",
@@ -402,7 +402,7 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         n,
         c,
         peer,
-        session,
+        mut session,
         Some(secret.share(wrong_secret)),
         option.unwrap(rpc.id_value("3")),
         "ping",
@@ -420,7 +420,7 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         n,
         c,
         peer,
-        session,
+        mut session,
         Some(secret.share(alice_secret)),
         option.unwrap(rpc.id_value("4")),
         "tools/call",
@@ -439,7 +439,7 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         n,
         c,
         peer,
-        session,
+        mut session,
         Some(secret.share(alice_secret)),
         option.unwrap(rpc.id_value("5")),
         "tools/call",
@@ -467,7 +467,7 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         n,
         c,
         peer,
-        session,
+        mut session,
         Some(secret.share(bob_secret)),
         option.unwrap(rpc.id_value("6")),
         "tools/call",
@@ -479,6 +479,34 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
     ))
     assert(bob_reply.status == 200)
     assert(std.string.find(bob_reply.body, 0, "whoami:bob:hi") != None)
+    // Bob's connection is still open here, but it was verified against other roots.
+    let mut other_roots = clone(roots)
+    list.push(mut other_roots, b'\n')
+    let other_trust = streamable_http.Endpoint(
+        address,
+        authority: string.from("mcp.test"),
+        target: string.from("/mcp"),
+        origin: string.from("https://mcp.test"),
+        security: Https(string.from("mcp.test"), Roots(take other_roots)),
+    )
+    if let Error(
+        Transport(Connect(_)),
+    ) = streamable_http.call(
+        n,
+        c,
+        other_trust,
+        mut session,
+        None,
+        option.unwrap(rpc.id_value("7")),
+        "tools/list",
+        map.new(),
+        SIM_MEMORY,
+        65536,
+        end,
+        ignore_https_notice,
+    ) {} else {
+        fail("a request under other roots took a connection verified against these")
+    }
     result.unwrap(channel.send(stop, end))
     result.unwrap(task.join(take running))
     result.unwrap(task.join(take owner))
@@ -538,7 +566,7 @@ fn streamable_http_refuses_secret_bearer_over_plain_http(
     }
     // 2. Anonymous connect over plaintext succeeds (proving server is live), then call()
     //    with a Secret bearer is still refused before any request reaches the server.
-    let session = result
+    let mut session = result
         .unwrap(streamable_http.connect(n, c, plain_peer, None, identity, SIM_MEMORY, 65536, end))
     assert(result.unwrap(channel.try_receive(seen_rx)) == false)
     if let Error(
@@ -547,7 +575,7 @@ fn streamable_http_refuses_secret_bearer_over_plain_http(
         n,
         c,
         plain_peer,
-        session,
+        mut session,
         Some(secret.share(token)),
         option.unwrap(rpc.id_value("1")),
         "ping",
