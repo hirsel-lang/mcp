@@ -151,7 +151,10 @@ fn build_demo_server() -> server.McpServer {
         ) -> Result[types.ReadResourceResult, errors.ProtocolError] {
             let uid = match map.get(vars, "id") {
                 Some(Single(s)) => string.from(s),
-                _ => string.from("unknown"),
+                None
+                    | Some(
+                        uri_template.Single(..) | uri_template.Multi(..),
+                    ) => string.from("unknown"),
             }
             let mut body = string.from("{\"id\":\"")
             string.push(mut body, uid)
@@ -294,7 +297,12 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
                 return Error(string.from("wrong echo text"))
             }
         },
-        _ => return Error(string.from("expected TextContent")),
+        types.ImageContent(..)
+            | types.AudioContent(..)
+            | types.ResourceLinkContent(..)
+            | types.EmbeddedResourceContent(
+                ..,
+            ) => return Error(string.from("expected TextContent")),
     }
     // Call structured tool (verifies synthesized JSON text block when content omitted)
     let struct_res = match client.call_tool(mut cl, "structured", None) {
@@ -310,7 +318,12 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
                 return Error(string.from("wrong synthesized structuredContent text"))
             }
         },
-        _ => return Error(string.from("expected TextContent")),
+        types.ImageContent(..)
+            | types.AudioContent(..)
+            | types.ResourceLinkContent(..)
+            | types.EmbeddedResourceContent(
+                ..,
+            ) => return Error(string.from("expected TextContent")),
     }
     // Disabled tool returns InvalidParams (-32602)
     match client.call_tool(mut cl, "disabled_tool", None) {
@@ -319,7 +332,10 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
                 return Error(string.from("expected -32602 for disabled tool"))
             }
         },
-        _ => return Error(string.from("disabled tool must fail with ProtocolError")),
+        Ok(..)
+            | Error(
+                errors.Protocol(..) | errors.Sdk(..),
+            ) => return Error(string.from("disabled tool must fail with ProtocolError")),
     }
     // Unknown tool returns InvalidParams (-32602)
     match client.call_tool(mut cl, "does_not_exist", None) {
@@ -328,7 +344,10 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
                 return Error(string.from("expected -32602 for unknown tool"))
             }
         },
-        _ => return Error(string.from("unknown tool must fail with ProtocolError")),
+        Ok(..)
+            | Error(
+                errors.Protocol(..) | errors.Sdk(..),
+            ) => return Error(string.from("unknown tool must fail with ProtocolError")),
     }
     // Resources list & read
     let rl = match client.list_resources(mut cl, None) {
@@ -348,7 +367,7 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
                 return Error(string.from("wrong resource text"))
             }
         },
-        _ => return Error(string.from("expected TextResource")),
+        types.BlobResource(..) => return Error(string.from("expected TextResource")),
     }
     // Resource template list & read with extracted variables
     let rtl = match client.list_resource_templates(mut cl, None) {
@@ -368,7 +387,7 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
                 return Error(string.from("wrong templated resource text"))
             }
         },
-        _ => return Error(string.from("expected TextResource for template")),
+        types.BlobResource(..) => return Error(string.from("expected TextResource for template")),
     }
     // Missing resource returns ResourceNotFound (-32602 with data: { uri })
     match client.read_resource(mut cl, "file:///nope.txt") {
@@ -377,7 +396,10 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
                 return Error(string.from("expected ResourceNotFoundError (-32602)"))
             }
         },
-        _ => return Error(string.from("missing resource must fail")),
+        Ok(..)
+            | Error(
+                errors.Protocol(..) | errors.Sdk(..),
+            ) => return Error(string.from("missing resource must fail")),
     }
     // Subscriptions
     if let Error(_) = client.subscribe_resource(mut cl, "file:///hello.txt") {
@@ -400,7 +422,10 @@ fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
                 return Error(string.from("expected -32602 for missing required prompt arg"))
             }
         },
-        _ => return Error(string.from("missing required prompt arg must fail")),
+        Ok(..)
+            | Error(
+                errors.Protocol(..) | errors.Sdk(..),
+            ) => return Error(string.from("missing required prompt arg must fail")),
     }
     let mut pargs: Map[String, String] = map.new()
     map.insert(mut pargs, string.from("topic"), string.from("MCP"))
@@ -469,7 +494,13 @@ fn test_max_tool_input_elements_and_logging_levels() -> Result[(), String] {
                 return Error(string.from("expected -32602 for maxToolInputElements overflow"))
             }
         },
-        _ => return Error(string.from("expected ErrorResponse for maxToolInputElements")),
+        None
+            | Some(
+                types.Request(..)
+                    | types.Notification(..)
+                    | types.ResultResponse(..)
+                    | types.ErrorResponse(..),
+            ) => return Error(string.from("expected ErrorResponse for maxToolInputElements")),
     }
     // Logging level filtering (RFC 5424)
     let mut set_params: Map[String, json_value.JsonValue] = map.new()
@@ -723,7 +754,10 @@ fn test_pagination_and_strict_capabilities(tasks: Tasks) -> Result[(), String] w
                 return Error(string.from("expected CapabilityNotSupported"))
             }
         },
-        _ => return Error(string.from("strict capabilities must reject undeclared prompts")),
+        Ok(..)
+            | Error(
+                errors.Protocol(..) | errors.Sdk(..),
+            ) => return Error(string.from("strict capabilities must reject undeclared prompts")),
     }
     client.close(mut cl)
     let _ = task.join(take srv_task)

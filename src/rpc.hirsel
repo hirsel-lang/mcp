@@ -142,11 +142,11 @@ pub fn same_id(a: Id, b: Id) -> bool {
     match a {
         TextId(x) => match b {
             TextId(y) => x == y,
-            _ => false,
+            IntegerId(..) => false,
         },
         IntegerId(x) => match b {
             IntegerId(y) => x == y || x == "-0" && y == "0" || x == "0" && y == "-0",
-            _ => false,
+            TextId(..) => false,
         },
     }
 }

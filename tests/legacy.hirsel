@@ -152,7 +152,7 @@ fn sim_receive(
         match std.http1.request(wire, mut h) {
             Complete => break,
             Partial => (),
-            _ => return None,
+            std.http1.Bad | std.http1.TooLarge => return None,
         }
         let room = 8192 - list.len(wire)
         let Ok(got) = host.recv_bounded(mut input, mut wire, room, until) else {
@@ -342,7 +342,19 @@ fn legacy_session_handshake(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] wa
                     sim_notice,
                 ) {
                     Error(SessionExpired) => (),
-                    _ => {
+                    Ok(..)
+                        | Error(
+                            streamable_http.Transport(..)
+                                | streamable_http.Http(..)
+                                | streamable_http.Event(..)
+                                | streamable_http.InvalidMessage
+                                | streamable_http.InvalidRequest
+                                | streamable_http.Disconnected
+                                | streamable_http.Cancelled
+                                | streamable_http.Remote(..)
+                                | streamable_http.SessionExpired
+                                | streamable_http.Unsupported(..),
+                        ) => {
                         problem = string.from("404 on the session was not SessionExpired")
                     },
                 }

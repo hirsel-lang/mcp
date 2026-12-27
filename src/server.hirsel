@@ -1446,7 +1446,7 @@ pub fn send_request(
         HttpStream(clock: c, request_timeout_ms: ms, ..) => {
             At(c, std.clock.deadline_after_ms(host.mono_ns(c), ms))
         },
-        _ => Never,
+        Detached | Channel(..) | Stdio(..) => Never,
     }
     loop {
         let received = match link_receive(mut ctx.link, until) {
@@ -1582,7 +1582,7 @@ fn drop_cancelled(mut deferred: List[types.JsonRpcMessage], n: types.JsonRpcNoti
     for i in 0u64 .. list.len(deferred) {
         let named = match deferred[i] {
             Request(r) => cancels(n, r.id),
-            _ => false,
+            types.Notification(..) | types.ResultResponse(..) | types.ErrorResponse(..) => false,
         }
         if named {
             let _ = list.remove(mut deferred, i)
@@ -1681,7 +1681,9 @@ fn link_receive(
                     string.push(mut text, "-byte read buffer")
                     return Error(errors.protocol_error(InternalError, text))
                 },
-                Error(_) => return Ok(None),
+                Error(
+                    stdio.ReadFailed(..) | stdio.WriteFailed(..) | stdio.TimedOut | stdio.Eof,
+                ) => return Ok(None),
             }
         },
     }

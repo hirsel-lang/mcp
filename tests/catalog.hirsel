@@ -277,7 +277,19 @@ fn dynamic_catalog_reloads_only_on_change(
     )
     match listen {
         Error(Cancelled) => {},
-        _ => fail("catalog law: the rewrite did not fire list_changed"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(..)
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("catalog law: the rewrite did not fire list_changed"),
     }
     result.unwrap(task.join(take rewriting))
     if changes != 1 {

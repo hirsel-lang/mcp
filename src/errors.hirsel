@@ -237,7 +237,10 @@ pub fn clone_protocol_error(err: ProtocolError) -> ProtocolError {
 pub fn is_resource_not_found(err: ProtocolError) -> bool {
     match err.detail {
         ResourceNotFoundDetail(uri: _) => true,
-        _ => false,
+        Generic
+            | UrlElicitationRequiredDetail(..)
+            | UnsupportedProtocolVersionDetail(..)
+            | MissingRequiredClientCapabilityDetail(..) => false,
     }
 }
 

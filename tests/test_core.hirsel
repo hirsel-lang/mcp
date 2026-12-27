@@ -73,7 +73,12 @@ fn test_protocol_error_classification() -> Result[(), String] {
                 return Error(string.from("wrong UnsupportedProtocolVersionDetail"))
             }
         },
-        _ => return Error(string.from("expected UnsupportedProtocolVersionDetail")),
+        errors.Generic
+            | errors.ResourceNotFoundDetail(..)
+            | errors.UrlElicitationRequiredDetail(..)
+            | errors.MissingRequiredClientCapabilityDetail(
+                ..,
+            ) => return Error(string.from("expected UnsupportedProtocolVersionDetail")),
     }
     // UrlElicitationRequired (-32042)
     let mut elicit_list: List[json_value.JsonValue] = list.new()
@@ -85,7 +90,12 @@ fn test_protocol_error_classification() -> Result[(), String] {
                 return Error(string.from("expected 1 elicitation"))
             }
         },
-        _ => return Error(string.from("expected UrlElicitationRequiredDetail")),
+        errors.Generic
+            | errors.ResourceNotFoundDetail(..)
+            | errors.UnsupportedProtocolVersionDetail(..)
+            | errors.MissingRequiredClientCapabilityDetail(
+                ..,
+            ) => return Error(string.from("expected UrlElicitationRequiredDetail")),
     }
     Ok(())
 }

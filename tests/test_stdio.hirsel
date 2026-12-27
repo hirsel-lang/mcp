@@ -4,13 +4,15 @@ fn test_read_buffer_basic_and_newline() -> Result[(), String] {
     let mut rb = stdio.read_buffer_new()
     match stdio.read_buffer_read_message(mut rb) {
         Ok(None) => {},
-        _ => return Error(string.from("new buffer should yield None")),
+        Ok(None | Some(..))
+            | Error(..) => return Error(string.from("new buffer should yield None")),
     }
     let line = "{\"jsonrpc\":\"2.0\",\"method\":\"foobar\"}"
     let _ = result.unwrap(stdio.read_buffer_append(mut rb, string.as_bytes(line)))
     match stdio.read_buffer_read_message(mut rb) {
         Ok(None) => {},
-        _ => return Error(string.from("buffer without newline should yield None")),
+        Ok(None | Some(..))
+            | Error(..) => return Error(string.from("buffer without newline should yield None")),
     }
     let _ = result.unwrap(stdio.read_buffer_append(mut rb, b"\r\n"))
     match stdio.read_buffer_read_message(mut rb) {
@@ -19,11 +21,20 @@ fn test_read_buffer_basic_and_newline() -> Result[(), String] {
                 return Error(string.from("wrong method"))
             }
         },
-        _ => return Error(string.from("expected Notification(foobar)")),
+        Ok(
+            None
+                | Some(
+                    types.Request(..)
+                        | types.Notification(..)
+                        | types.ResultResponse(..)
+                        | types.ErrorResponse(..),
+                ),
+        )
+            | Error(..) => return Error(string.from("expected Notification(foobar)")),
     }
     match stdio.read_buffer_read_message(mut rb) {
         Ok(None) => {},
-        _ => return Error(string.from("expected None after drain")),
+        Ok(None | Some(..)) | Error(..) => return Error(string.from("expected None after drain")),
     }
     // A long message that starts behind a consumed one arrives whole.
     let mut method = string.new()
@@ -61,7 +72,16 @@ fn test_read_buffer_non_json_filtering_and_schema_error() -> Result[(), String] 
                 return Error(string.from("expected m1"))
             }
         },
-        _ => return Error(string.from("failed to read m1")),
+        Ok(
+            None
+                | Some(
+                    types.Request(..)
+                        | types.Notification(..)
+                        | types.ResultResponse(..)
+                        | types.ErrorResponse(..),
+                ),
+        )
+            | Error(..) => return Error(string.from("failed to read m1")),
     }
     match stdio.read_buffer_read_message(mut rb) {
         Ok(Some(Notification(n))) => {
@@ -69,17 +89,34 @@ fn test_read_buffer_non_json_filtering_and_schema_error() -> Result[(), String] 
                 return Error(string.from("expected m2"))
             }
         },
-        _ => return Error(string.from("failed to read m2")),
+        Ok(
+            None
+                | Some(
+                    types.Request(..)
+                        | types.Notification(..)
+                        | types.ResultResponse(..)
+                        | types.ErrorResponse(..),
+                ),
+        )
+            | Error(..) => return Error(string.from("failed to read m2")),
     }
     match stdio.read_buffer_read_message(mut rb) {
         Ok(None) => {},
-        _ => return Error(string.from("expected None after m2")),
+        Ok(None | Some(..)) | Error(..) => return Error(string.from("expected None after m2")),
     }
     // Valid JSON that fails JSON-RPC schema MUST return SchemaError (not silently skipped)
     let _ = result.unwrap(stdio.read_buffer_append(mut rb, b"{\"not\":\"a jsonrpc message\"}\n"))
     match stdio.read_buffer_read_message(mut rb) {
         Error(SchemaError(_)) => Ok(()),
-        _ => Error(string.from("expected SchemaError for invalid JSON-RPC")),
+        Ok(..)
+            | Error(
+                stdio.BufferOverflow(..)
+                    | stdio.SchemaError(..)
+                    | stdio.ReadFailed(..)
+                    | stdio.WriteFailed(..)
+                    | stdio.TimedOut
+                    | stdio.Eof,
+            ) => Error(string.from("expected SchemaError for invalid JSON-RPC")),
     }
 }
 
@@ -103,7 +140,15 @@ fn test_read_buffer_size_limit_and_recovery() -> Result[(), String] {
     list.push(mut fifty_one, b'b')
     match stdio.read_buffer_append(mut rb, fifty_one) {
         Error(BufferOverflow(100)) => {},
-        _ => return Error(string.from("expected BufferOverflow(100)")),
+        Ok(..)
+            | Error(
+                stdio.BufferOverflow(..)
+                    | stdio.SchemaError(..)
+                    | stdio.ReadFailed(..)
+                    | stdio.WriteFailed(..)
+                    | stdio.TimedOut
+                    | stdio.Eof,
+            ) => return Error(string.from("expected BufferOverflow(100)")),
     }
     if stdio.read_buffer_len(rb) != 0 {
         return Error(string.from("buffer must be cleared on overflow"))
@@ -118,6 +163,15 @@ fn test_read_buffer_size_limit_and_recovery() -> Result[(), String] {
             }
             Ok(())
         },
-        _ => Error(string.from("expected message after overflow recovery")),
+        Ok(
+            None
+                | Some(
+                    types.Request(..)
+                        | types.Notification(..)
+                        | types.ResultResponse(..)
+                        | types.ErrorResponse(..),
+                ),
+        )
+            | Error(..) => Error(string.from("expected message after overflow recovery")),
     }
 }

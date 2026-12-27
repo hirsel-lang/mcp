@@ -77,7 +77,10 @@ fn read_wire_id[T: codec](
             }
             read_wire(spelling, number_error)
         },
-        _ => Error(InvalidSchema(string.from(type_error))),
+        json_value.Null
+            | json_value.Bool(..)
+            | json_value.Array(..)
+            | json_value.Object(..) => Error(InvalidSchema(string.from(type_error))),
     }
 }
 
@@ -218,14 +221,14 @@ pub fn clone_message(msg: JsonRpcMessage) -> JsonRpcMessage {
 pub fn is_request(msg: JsonRpcMessage) -> bool {
     match msg {
         Request(_) => true,
-        _ => false,
+        Notification(..) | ResultResponse(..) | ErrorResponse(..) => false,
     }
 }
 
 pub fn is_notification(msg: JsonRpcMessage) -> bool {
     match msg {
         Notification(_) => true,
-        _ => false,
+        Request(..) | ResultResponse(..) | ErrorResponse(..) => false,
     }
 }
 
@@ -233,7 +236,7 @@ pub fn is_response(msg: JsonRpcMessage) -> bool {
     match msg {
         ResultResponse(_) => true,
         ErrorResponse(_) => true,
-        _ => false,
+        Request(..) | Notification(..) => false,
     }
 }
 
@@ -253,7 +256,7 @@ pub fn is_initialize_request(msg: JsonRpcMessage) -> bool {
                 None => false,
             }
         },
-        _ => false,
+        Notification(..) | ResultResponse(..) | ErrorResponse(..) => false,
     }
 }
 
@@ -2862,7 +2865,13 @@ fn read_task_fields(obj: JsonObject) -> Result[Task, WireDecodeError] {
     let ttl: Option[u64] = match map.get(obj, "ttl") {
         None => return Error(InvalidSchema(string.from("Task.ttl required"))),
         Some(Null) => None,
-        Some(_) => optional_millis(obj, "Task", "ttl")?,
+        Some(
+            json_value.Bool(..)
+                | json_value.Number(..)
+                | json_value.String(..)
+                | json_value.Array(..)
+                | json_value.Object(..),
+        ) => optional_millis(obj, "Task", "ttl")?,
     }
     Ok(Task(
         task_id: required_str(obj, "Task", "taskId")?,

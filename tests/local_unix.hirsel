@@ -347,33 +347,87 @@ fn serve_unix_same_host_authenticated_round_trip(
     let wrong_mac = result.unwrap(secret.seal(clone(b"wrong-local-secret-4548"), "mac"))
     match local_auth.key("", secret.share(alice_mac)) {
         Error(InvalidId) => {},
-        _ => fail("empty key id was not refused"),
+        Ok(..)
+            | Error(
+                local_auth.InvalidId
+                    | local_auth.DuplicateId
+                    | local_auth.InvalidKey
+                    | local_auth.EmptyKeys
+                    | local_auth.InvalidSkew
+                    | local_auth.InvalidLimit
+                    | local_auth.Budget(..),
+            ) => fail("empty key id was not refused"),
     }
     match local_auth.key("bad,id", secret.share(alice_mac)) {
         Error(InvalidId) => {},
-        _ => fail("comma in key id was not refused"),
+        Ok(..)
+            | Error(
+                local_auth.InvalidId
+                    | local_auth.DuplicateId
+                    | local_auth.InvalidKey
+                    | local_auth.EmptyKeys
+                    | local_auth.InvalidSkew
+                    | local_auth.InvalidLimit
+                    | local_auth.Budget(..),
+            ) => fail("comma in key id was not refused"),
     }
     match local_auth.key("alice", secret.share(tls_only_secret)) {
         Error(InvalidKey) => {},
-        _ => fail("tls_send-only Secret was not refused for local_auth.key"),
+        Ok(..)
+            | Error(
+                local_auth.InvalidId
+                    | local_auth.DuplicateId
+                    | local_auth.InvalidKey
+                    | local_auth.EmptyKeys
+                    | local_auth.InvalidSkew
+                    | local_auth.InvalidLimit
+                    | local_auth.Budget(..),
+            ) => fail("tls_send-only Secret was not refused for local_auth.key"),
     }
     let empty_keys: List[local_auth.Key] = list.new()
     match local_auth.start_verifier(tasks, c, take empty_keys, local_auth.DEFAULT_MAX_SKEW_MS, 64) {
         Error(EmptyKeys) => {},
-        _ => fail("empty local verifier key list was not refused"),
+        Ok(..)
+            | Error(
+                local_auth.InvalidId
+                    | local_auth.DuplicateId
+                    | local_auth.InvalidKey
+                    | local_auth.EmptyKeys
+                    | local_auth.InvalidSkew
+                    | local_auth.InvalidLimit
+                    | local_auth.Budget(..),
+            ) => fail("empty local verifier key list was not refused"),
     }
     let mut dup_keys: List[local_auth.Key] = list.new()
     list.push(mut dup_keys, result.unwrap(local_auth.key("alice", secret.share(alice_mac))))
     list.push(mut dup_keys, result.unwrap(local_auth.key("alice", secret.share(bob_mac))))
     match local_auth.start_verifier(tasks, c, take dup_keys, local_auth.DEFAULT_MAX_SKEW_MS, 64) {
         Error(DuplicateId) => {},
-        _ => fail("duplicate key id was not refused"),
+        Ok(..)
+            | Error(
+                local_auth.InvalidId
+                    | local_auth.DuplicateId
+                    | local_auth.InvalidKey
+                    | local_auth.EmptyKeys
+                    | local_auth.InvalidSkew
+                    | local_auth.InvalidLimit
+                    | local_auth.Budget(..),
+            ) => fail("duplicate key id was not refused"),
     }
     let mut bad_skew_keys: List[local_auth.Key] = list.new()
     list.push(mut bad_skew_keys, result.unwrap(local_auth.key("alice", secret.share(alice_mac))))
     match local_auth.start_verifier(tasks, c, take bad_skew_keys, 0, 64) {
         Error(InvalidSkew) => {},
-        _ => fail("zero max_skew_ms was not refused"),
+        Ok(..)
+            | Error(
+                local_auth.InvalidId
+                    | local_auth.DuplicateId
+                    | local_auth.InvalidKey
+                    | local_auth.EmptyKeys
+                    | local_auth.InvalidSkew
+                    | local_auth.InvalidLimit
+                    | local_auth.Budget(..),
+            ) => fail("zero max_skew_ms was not refused"),
     }
     let mut bad_limit_keys: List[local_auth.Key] = list.new()
     list.push(mut bad_limit_keys, result.unwrap(local_auth.key("alice", secret.share(alice_mac))))
@@ -385,7 +439,16 @@ fn serve_unix_same_host_authenticated_round_trip(
         0,
     ) {
         Error(InvalidLimit) => {},
-        _ => fail("zero replay_limit was not refused"),
+        Ok(..)
+            | Error(
+                local_auth.InvalidId
+                    | local_auth.DuplicateId
+                    | local_auth.InvalidKey
+                    | local_auth.EmptyKeys
+                    | local_auth.InvalidSkew
+                    | local_auth.InvalidLimit
+                    | local_auth.Budget(..),
+            ) => fail("zero replay_limit was not refused"),
     }
     // Start the same-host Unix MCP server.
     let mut keys: List[local_auth.Key] = list.new()
@@ -478,7 +541,49 @@ fn serve_unix_same_host_authenticated_round_trip(
         end,
     ) {
         Error(Transport(Connect(Denied))) => {},
-        _ => fail("unrelated peer without UnixConnect grant was not denied"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(
+                    std.http_client.InvalidRequest
+                        | std.http_client.State
+                        | std.http_client.NoSpace
+                        | std.http_client.Connect(
+                            Denied
+                                | Refused
+                                | Unreachable
+                                | InUse
+                                | Reset
+                                | TimedOut
+                                | Aborted
+                                | Other(..)
+                                | Tls(..)
+                                | BoundNotListening(..)
+                                | Oversize(..)
+                                | Exhausted
+                                | NoSpace,
+                        )
+                        | std.http_client.Write(..)
+                        | std.http_client.Receive(..)
+                        | std.http_client.MalformedHead
+                        | std.http_client.UnsupportedSwitch
+                        | std.http_client.BodyFraming
+                        | std.http_client.TooLarge
+                        | std.http_client.TargetTooLarge
+                        | std.http_client.FieldsTooLarge
+                        | std.http_client.Deadline
+                        | std.http_client.Cancelled
+                        | std.http_client.PrematureEof,
+                )
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("unrelated peer without UnixConnect grant was not denied"),
     }
     let mut other_unix_rules: List[Rule] = list.new()
     list.push(mut other_unix_rules, Unix(dir: UnixConnect, root: "mcp", path: "other.sock"))
@@ -494,13 +599,67 @@ fn serve_unix_same_host_authenticated_round_trip(
         end,
     ) {
         Error(Transport(Connect(Denied))) => {},
-        _ => fail("peer with UnixConnect only for other.sock was not denied"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(
+                    std.http_client.InvalidRequest
+                        | std.http_client.State
+                        | std.http_client.NoSpace
+                        | std.http_client.Connect(
+                            Denied
+                                | Refused
+                                | Unreachable
+                                | InUse
+                                | Reset
+                                | TimedOut
+                                | Aborted
+                                | Other(..)
+                                | Tls(..)
+                                | BoundNotListening(..)
+                                | Oversize(..)
+                                | Exhausted
+                                | NoSpace,
+                        )
+                        | std.http_client.Write(..)
+                        | std.http_client.Receive(..)
+                        | std.http_client.MalformedHead
+                        | std.http_client.UnsupportedSwitch
+                        | std.http_client.BodyFraming
+                        | std.http_client.TooLarge
+                        | std.http_client.TargetTooLarge
+                        | std.http_client.FieldsTooLarge
+                        | std.http_client.Deadline
+                        | std.http_client.Cancelled
+                        | std.http_client.PrematureEof,
+                )
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("peer with UnixConnect only for other.sock was not denied"),
     }
     // 2. Peer with UnixConnect but missing credential, unknown key_id, wrong Secret, revoked key_id,
     //    or wrong Secret policy are all denied.
     match streamable_http.connect(n, c, alice_peer, None, identity, SIM_MEMORY, 65536, end) {
         Error(Http(401)) => {},
-        _ => fail("unauthenticated Unix peer was not rejected with 401"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(..)
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("unauthenticated Unix peer was not rejected with 401"),
     }
     match streamable_http.connect(
         n,
@@ -513,7 +672,19 @@ fn serve_unix_same_host_authenticated_round_trip(
         end,
     ) {
         Error(Http(401)) => {},
-        _ => fail("unknown key_id over Unix was not rejected with 401"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(..)
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("unknown key_id over Unix was not rejected with 401"),
     }
     match streamable_http.connect(
         n,
@@ -526,7 +697,19 @@ fn serve_unix_same_host_authenticated_round_trip(
         end,
     ) {
         Error(Http(401)) => {},
-        _ => fail("wrong Secret bytes over Unix were not rejected with 401"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(..)
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("wrong Secret bytes over Unix were not rejected with 401"),
     }
     match streamable_http.connect(
         n,
@@ -539,7 +722,19 @@ fn serve_unix_same_host_authenticated_round_trip(
         end,
     ) {
         Error(Http(401)) => {},
-        _ => fail("revoked key_id over Unix was not rejected with 401"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(..)
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("revoked key_id over Unix was not rejected with 401"),
     }
     match streamable_http.connect(
         n,
@@ -552,7 +747,49 @@ fn serve_unix_same_host_authenticated_round_trip(
         end,
     ) {
         Error(Transport(Write(Denied))) => {},
-        _ => fail("Secret lacking mac use was not refused client-side before sending"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(
+                    std.http_client.InvalidRequest
+                        | std.http_client.State
+                        | std.http_client.NoSpace
+                        | std.http_client.Connect(..)
+                        | std.http_client.Write(
+                            Denied
+                                | Refused
+                                | Unreachable
+                                | InUse
+                                | Reset
+                                | TimedOut
+                                | Aborted
+                                | Other(..)
+                                | Tls(..)
+                                | BoundNotListening(..)
+                                | Oversize(..)
+                                | Exhausted
+                                | NoSpace,
+                        )
+                        | std.http_client.Receive(..)
+                        | std.http_client.MalformedHead
+                        | std.http_client.UnsupportedSwitch
+                        | std.http_client.BodyFraming
+                        | std.http_client.TooLarge
+                        | std.http_client.TargetTooLarge
+                        | std.http_client.FieldsTooLarge
+                        | std.http_client.Deadline
+                        | std.http_client.Cancelled
+                        | std.http_client.PrematureEof,
+                )
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("Secret lacking mac use was not refused client-side before sending"),
     }
     // 3. Valid same-host authenticated round trip for Alice (discover, ping, immediate tool, SSE tool).
     let session = result
@@ -933,7 +1170,49 @@ fn plain_tcp_still_refuses_mac_and_tls_secrets(
         end,
     ) {
         Error(Transport(Write(Denied))) => {},
-        _ => fail("Plain TCP connect did not refuse mac Secret with Write(Denied)"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(
+                    std.http_client.InvalidRequest
+                        | std.http_client.State
+                        | std.http_client.NoSpace
+                        | std.http_client.Connect(..)
+                        | std.http_client.Write(
+                            Denied
+                                | Refused
+                                | Unreachable
+                                | InUse
+                                | Reset
+                                | TimedOut
+                                | Aborted
+                                | Other(..)
+                                | Tls(..)
+                                | BoundNotListening(..)
+                                | Oversize(..)
+                                | Exhausted
+                                | NoSpace,
+                        )
+                        | std.http_client.Receive(..)
+                        | std.http_client.MalformedHead
+                        | std.http_client.UnsupportedSwitch
+                        | std.http_client.BodyFraming
+                        | std.http_client.TooLarge
+                        | std.http_client.TargetTooLarge
+                        | std.http_client.FieldsTooLarge
+                        | std.http_client.Deadline
+                        | std.http_client.Cancelled
+                        | std.http_client.PrematureEof,
+                )
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("Plain TCP connect did not refuse mac Secret with Write(Denied)"),
     }
     // Plain TCP with a tls_send Secret still refuses with Write(Denied) before sending any bytes.
     match streamable_http.connect(
@@ -947,7 +1226,49 @@ fn plain_tcp_still_refuses_mac_and_tls_secrets(
         end,
     ) {
         Error(Transport(Write(Denied))) => {},
-        _ => fail("Plain TCP connect did not refuse tls_send Secret with Write(Denied)"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(
+                    std.http_client.InvalidRequest
+                        | std.http_client.State
+                        | std.http_client.NoSpace
+                        | std.http_client.Connect(..)
+                        | std.http_client.Write(
+                            Denied
+                                | Refused
+                                | Unreachable
+                                | InUse
+                                | Reset
+                                | TimedOut
+                                | Aborted
+                                | Other(..)
+                                | Tls(..)
+                                | BoundNotListening(..)
+                                | Oversize(..)
+                                | Exhausted
+                                | NoSpace,
+                        )
+                        | std.http_client.Receive(..)
+                        | std.http_client.MalformedHead
+                        | std.http_client.UnsupportedSwitch
+                        | std.http_client.BodyFraming
+                        | std.http_client.TooLarge
+                        | std.http_client.TargetTooLarge
+                        | std.http_client.FieldsTooLarge
+                        | std.http_client.Deadline
+                        | std.http_client.Cancelled
+                        | std.http_client.PrematureEof,
+                )
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("Plain TCP connect did not refuse tls_send Secret with Write(Denied)"),
     }
     if let Ok(_) = channel.try_receive(seen_rx) {
         fail("plain TCP server received bytes from refused Secret attempts")
@@ -1315,7 +1636,10 @@ fn serve_unix_refuses_slow_body_replay_rollback_header_presence_and_sweep_oom(
         ))
         match local_auth.finish_unix_verify(sweep_verifier, take pre, fields) {
             Admitted(_) => {},
-            _ => fail("failed to populate 512 worst-case replay entries"),
+            local_auth.Unauthorized
+                | local_auth.Unavailable => fail(
+                "failed to populate 512 worst-case replay entries",
+            ),
         }
     }
     clock.set_wall(mut sweep_hand, 1767225630001u64)
@@ -1331,7 +1655,10 @@ fn serve_unix_refuses_slow_body_replay_rollback_header_presence_and_sweep_oom(
     ))
     match local_auth.finish_unix_verify(sweep_verifier, take after_pre, fields) {
         Admitted(_) => {},
-        _ => fail("replay guard failed/OOMed during full worst-case sweep"),
+        local_auth.Unauthorized
+            | local_auth.Unavailable => fail(
+            "replay guard failed/OOMed during full worst-case sweep",
+        ),
     }
     drop(take sweep_verifier)
     result.unwrap(task.join(take sweep_owner))

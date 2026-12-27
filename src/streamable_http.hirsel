@@ -536,7 +536,11 @@ fn parse_messages(body: Bytes) -> Result[(List[types.JsonRpcMessage], bool), Htt
                 }
             }
         },
-        _ => {
+        json_value.Null
+            | json_value.Bool(..)
+            | json_value.Number(..)
+            | json_value.String(..)
+            | json_value.Object(..) => {
             match types.decode_message_value(raw_json) {
                 Ok(take m) => list.push(mut messages, take m),
                 Error(_) => {
@@ -646,7 +650,7 @@ fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) 
                         }
                     }
                 },
-                _ => {},
+                types.Notification(..) | types.ResultResponse(..) | types.ErrorResponse(..) => {},
             }
         }
     }
@@ -1751,12 +1755,33 @@ fn exchange_error(issue: std.http_client.Error, otherwise: String) -> errors.Mcp
     let sdk = match issue {
         Deadline => errors.sdk_error(RequestTimeout, "Request timed out"),
         Connect(Denied) => errors.sdk_error(SendFailed, "Network grant refuses the connection"),
-        Connect(_) => errors.sdk_error(SendFailed, "HTTP dial failed"),
+        Connect(
+            Refused
+                | Unreachable
+                | InUse
+                | Reset
+                | TimedOut
+                | Aborted
+                | Other(..)
+                | Tls(..)
+                | BoundNotListening(..)
+                | Oversize(..)
+                | Exhausted
+                | NoSpace,
+        ) => errors.sdk_error(SendFailed, "HTTP dial failed"),
         PrematureEof
             | MalformedHead
             | Receive(_)
             | Write(_) => errors.sdk_error(ConnectionClosed, "Connection closed"),
-        _ => errors.sdk_error(SendFailed, otherwise),
+        std.http_client.InvalidRequest
+            | std.http_client.State
+            | std.http_client.NoSpace
+            | std.http_client.UnsupportedSwitch
+            | std.http_client.BodyFraming
+            | std.http_client.TooLarge
+            | std.http_client.TargetTooLarge
+            | std.http_client.FieldsTooLarge
+            | std.http_client.Cancelled => errors.sdk_error(SendFailed, otherwise),
     }
     Sdk(take sdk)
 }
@@ -1969,7 +1994,22 @@ fn read_sse_reply(
             Ok(_) => {},
             Error(Deadline) => return Error(exchange_error(Deadline, "SSE read failed")),
             // A dropped stream is resumable like a closed one.
-            Error(_) => break,
+            Error(
+                std.http_client.InvalidRequest
+                    | std.http_client.State
+                    | std.http_client.NoSpace
+                    | std.http_client.Connect(..)
+                    | std.http_client.Write(..)
+                    | std.http_client.Receive(..)
+                    | std.http_client.MalformedHead
+                    | std.http_client.UnsupportedSwitch
+                    | std.http_client.BodyFraming
+                    | std.http_client.TooLarge
+                    | std.http_client.TargetTooLarge
+                    | std.http_client.FieldsTooLarge
+                    | std.http_client.Cancelled
+                    | std.http_client.PrematureEof,
+            ) => break,
         }
         let msgs = decode_events(mut dec, chunk)?
         for m in msgs {
@@ -2196,7 +2236,7 @@ fn run_listener(take job: ListenerJob) waits {
                         types.JsonRpcNotification(method: string.from(n.method), params: take np),
                     )
                 },
-                _ => {},
+                types.ResultResponse(..) | types.ErrorResponse(..) => {},
             }
         }
     }

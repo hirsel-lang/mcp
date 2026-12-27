@@ -604,7 +604,12 @@ fn test_live_streamable_http_sse_and_json_modes(
                 return Error(string.from("expected 42 from add tool"))
             }
         },
-        _ => return Error(string.from("expected TextContent")),
+        types.ImageContent(..)
+            | types.AudioContent(..)
+            | types.ResourceLinkContent(..)
+            | types.EmbeddedResourceContent(
+                ..,
+            ) => return Error(string.from("expected TextContent")),
     }
     if let Error(_) = streamable_http.http_client_terminate_session(mut cl) {
         return Error(string.from("terminate_session failed"))
@@ -651,7 +656,7 @@ fn test_live_streamable_http_sse_and_json_modes(
                 return Error(string.from("wrong resource text over HTTP JSON"))
             }
         },
-        _ => return Error(string.from("expected TextResource")),
+        types.BlobResource(..) => return Error(string.from("expected TextResource")),
     }
     streamable_http.stop_server(take running_json)
     Ok(())

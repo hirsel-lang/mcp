@@ -958,7 +958,8 @@ fn immediate_tool[Ctx: send](
     }
     match take answered {
         Ok(Ok(reply)) => take reply,
-        _ => failure(400, id, -32602, "Tool request exceeds its budget"),
+        Ok(Ok(..) | Error(..))
+            | Error(..) => failure(400, id, -32602, "Tool request exceeds its budget"),
     }
 }
 
@@ -1292,7 +1293,7 @@ fn subscription[Ctx: send](
     }
     let (owner, poll_ms): (Option[Sender[Ask[Ctx]]], u64) = match tools.poll_ms {
         Some(poll_ms) if enabled => (Some(channel.sender(tools.owner)), poll_ms),
-        _ => (None, 0),
+        None | Some(..) => (None, 0),
     }
     let watch = Watch(
         clock: None,
@@ -1571,7 +1572,7 @@ pub fn handle_local[App: send, Ctx: send](
     let need_read = match std.http.request_framing(req) {
         Empty => false,
         ContentLength(0) => false,
-        _ => true,
+        std.http.ContentLength(..) | std.http.Chunked | std.http.CloseDelimited => true,
     }
     if need_read {
         if let Error(e) = std.http.read_body(mut responder, mut data) {
@@ -1854,7 +1855,18 @@ fn handle_place(
         Error(BindingRefused(ReservedIssuer)) => return unauthorized(site.state),
         Error(BindingRefused(SubjectTooLong(_, _))) => return std.http.empty_reply(400, false),
         Error(BindingDeadline) => return std.http.empty_reply(408, false),
-        Error(_) => return std.http.empty_reply(503, false),
+        Error(
+            runner.BindingRefused(
+                runner.Rejected
+                    | runner.Unavailable
+                    | runner.SubjectTooLong(..)
+                    | runner.Underfunded(..)
+                    | runner.ReservedIssuer,
+            )
+                | runner.BindingDeadline
+                | runner.BindingCapacity
+                | runner.BindMintFailed(..),
+        ) => return std.http.empty_reply(503, false),
     }
     let mut principal: Bytes = list.new()
     store.caller_key(identity.binding.caller, mut principal) ?=> Allocation

@@ -280,7 +280,7 @@ fn encode_for_op(value: String, op: TemplateOperator) -> String {
     match op {
         Reserved => percent_encode(value, true),
         Fragment => percent_encode(value, true),
-        _ => percent_encode(value, false),
+        Simple | Label | Path | Query | Continuation => percent_encode(value, false),
     }
 }
 
@@ -288,7 +288,7 @@ fn expand_part(e: TemplateExpr, vars: Map[String, VariableValue]) -> String {
     match e.operator {
         Query => expand_query_part(e, vars, "?"),
         Continuation => expand_query_part(e, vars, "&"),
-        _ => expand_non_query_part(e, vars),
+        Simple | Reserved | Fragment | Label | Path => expand_non_query_part(e, vars),
     }
 }
 
@@ -376,7 +376,7 @@ fn expand_non_query_part(e: TemplateExpr, vars: Map[String, VariableValue]) -> S
         Fragment => ("#", ","),
         Label => (".", "."),
         Path => ("/", "/"),
-        _ => ("", ","),
+        Query | Continuation => ("", ","),
     }
     let mut out = string.from(prefix)
     let mut idx: u64 = 0
@@ -404,7 +404,7 @@ pub fn expand(t: UriTemplate, vars: Map[String, VariableValue]) -> String {
                 let is_q = match e.operator {
                     Query => true,
                     Continuation => true,
-                    _ => false,
+                    Simple | Reserved | Fragment | Label | Path => false,
                 }
                 if is_q && has_query_param && std.string.starts_with(expanded, "?") {
                     string.push(mut out, "&")

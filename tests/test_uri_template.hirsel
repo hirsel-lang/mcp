@@ -122,7 +122,10 @@ fn test_uri_template_matching() -> Result[(), String] {
                 return Error(string.from("wrong username"))
             }
         },
-        _ => return Error(string.from("missing username")),
+        None
+            | Some(
+                uri_template.Single(..) | uri_template.Multi(..),
+            ) => return Error(string.from("missing username")),
     }
     // Multiple variables
     let t2 = result.unwrap(uri_template.parse("/users/{username}/posts/{postId}"))
@@ -135,7 +138,10 @@ fn test_uri_template_matching() -> Result[(), String] {
                 return Error(string.from("wrong multi-var captures"))
             }
         },
-        _ => return Error(string.from("missing multi-var captures")),
+        (
+            None | Some(uri_template.Single(..) | uri_template.Multi(..)),
+            None | Some(uri_template.Single(..) | uri_template.Multi(..))
+        ) => return Error(string.from("missing multi-var captures")),
     }
     // Non-matching & partial matches return None
     let t3 = result.unwrap(uri_template.parse("/users/{id}"))
@@ -159,7 +165,10 @@ fn test_uri_template_matching() -> Result[(), String] {
                 return Error(string.from("wrong exploded array values"))
             }
         },
-        _ => return Error(string.from("expected Multi for exploded array")),
+        None
+            | Some(
+                uri_template.Single(..) | uri_template.Multi(..),
+            ) => return Error(string.from("expected Multi for exploded array")),
     }
     // Multiple query parameters
     let t5 = result.unwrap(uri_template.parse("/search{?q,page}"))
@@ -172,7 +181,10 @@ fn test_uri_template_matching() -> Result[(), String] {
                 return Error(string.from("wrong query captures"))
             }
         },
-        _ => return Error(string.from("missing query captures")),
+        (
+            None | Some(uri_template.Single(..) | uri_template.Multi(..)),
+            None | Some(uri_template.Single(..) | uri_template.Multi(..))
+        ) => return Error(string.from("missing query captures")),
     }
     Ok(())
 }

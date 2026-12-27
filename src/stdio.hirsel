@@ -146,7 +146,9 @@ pub fn read_stdin_message(
             Ok(0) => return Ok(None),
             Ok(_) => read_buffer_append(mut rb, chunk)?,
             Error(TimedOut) => return Error(TimedOut),
-            Error(_) => return Error(ReadFailed(string.from("stdin read failed"))),
+            Error(
+                Aborted | Other(..) | NoSpace,
+            ) => return Error(ReadFailed(string.from("stdin read failed"))),
         }
     }
 }
@@ -188,7 +190,20 @@ pub fn read_pipe_message(
             Ok(0) => return Ok(None),
             Ok(_) => read_buffer_append(mut rb, chunk)?,
             Error(TimedOut) => return Error(TimedOut),
-            Error(_) => return Error(ReadFailed(string.from("pipe read failed"))),
+            Error(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Reset
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            ) => return Error(ReadFailed(string.from("pipe read failed"))),
         }
     }
 }

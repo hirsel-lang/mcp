@@ -205,7 +205,7 @@ fn recv_raw(mut cl: Client, until: Until) -> Result[types.JsonRpcMessage, errors
                     close(mut cl)
                     Error(oversized(limit))
                 },
-                Error(_) => {
+                Error(stdio.ReadFailed(..) | stdio.WriteFailed(..) | stdio.Eof) => {
                     Error(Sdk(errors.sdk_error(ConnectionClosed, "Failed to read from pipe")))
                 },
             }
@@ -229,7 +229,7 @@ fn recv_raw(mut cl: Client, until: Until) -> Result[types.JsonRpcMessage, errors
                     close(mut cl)
                     Error(oversized(limit))
                 },
-                Error(_) => {
+                Error(stdio.ReadFailed(..) | stdio.WriteFailed(..) | stdio.Eof) => {
                     Error(Sdk(errors.sdk_error(ConnectionClosed, "Failed to read from stdin")))
                 },
             }

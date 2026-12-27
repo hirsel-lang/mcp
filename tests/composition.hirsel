@@ -221,7 +221,7 @@ fn expect_upgrade(peer: WirePeer) waits {
                     fail("upgrade response closed")
                 }
             },
-            _ => fail("invalid upgrade response"),
+            std.http1.Bad | std.http1.TooLarge => fail("invalid upgrade response"),
         }
     }
     if head.status != 101

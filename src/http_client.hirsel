@@ -171,7 +171,17 @@ fn open(
                 Ok(take s) => take s,
                 Error(TimedOut) => return Error(Transport(Deadline)),
                 Error(Aborted) => return Error(Transport(Cancelled)),
-                Error(e) => return Error(Transport(Connect(e))),
+                Error(Denied) => return Error(Transport(Connect(Denied))),
+                Error(Refused) => return Error(Transport(Connect(Refused))),
+                Error(Unreachable) => return Error(Transport(Connect(Unreachable))),
+                Error(InUse) => return Error(Transport(Connect(InUse))),
+                Error(Reset) => return Error(Transport(Connect(Reset))),
+                Error(Other(e)) => return Error(Transport(Connect(Other(e)))),
+                Error(Tls(e)) => return Error(Transport(Connect(Tls(e)))),
+                Error(BoundNotListening(code)) => return Error(Transport(Connect(BoundNotListening(code)))),
+                Error(Oversize(max)) => return Error(Transport(Connect(Oversize(max)))),
+                Error(Exhausted) => return Error(Transport(Connect(Exhausted))),
+                Error(NoSpace) => return Error(Transport(Connect(NoSpace))),
             }
             std.http_client.attach(take socket, target.authority, clock, request, deadline)
         },
@@ -324,6 +334,7 @@ fn read_events(
                         Error(take issue) => Fail(take issue),
                     },
                     Error(take issue) => Fail(take issue),
+                    Ok(Reply(..) | Rejected(..)) => Fail(InvalidMessage),
                 }
             },
         )
@@ -822,7 +833,7 @@ pub fn connect(
             }
             string.from(SESSION_FALLBACK)
         },
-        Error(take issue) => return Error(take issue),
+        Error(Transport(..) | Event(..) | InvalidMessage | InvalidRequest | Disconnected | Cancelled | Remote(..) | SessionExpired | Unsupported(..)) => return Error(InvalidRequest),
     }
     let mut retried = false
     loop {
@@ -850,7 +861,16 @@ pub fn connect(
                 }
                 return Error(Remote(take fault))
             },
-            Error(take issue) => return Error(take issue),
+            Error(Remote(take fault)) => return Error(Remote(take fault)),
+            Error(Transport(e)) => return Error(Transport(take e)),
+            Error(Http(code)) => return Error(Http(code)),
+            Error(Event(e)) => return Error(Event(take e)),
+            Error(InvalidMessage) => return Error(InvalidMessage),
+            Error(InvalidRequest) => return Error(InvalidRequest),
+            Error(Disconnected) => return Error(Disconnected),
+            Error(Cancelled) => return Error(Cancelled),
+            Error(SessionExpired) => return Error(SessionExpired),
+            Error(Unsupported(v)) => return Error(Unsupported(take v)),
         }
     }
 }

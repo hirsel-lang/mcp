@@ -252,7 +252,13 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
             None,
         ) {
             Error(TlsConfiguration(message)) if message == "HTTPS requires refuse_max = 0" => {},
-            _ => fail("serve_https did not refuse nonzero refuse_max with TlsConfiguration"),
+            Ok(..)
+                | Error(
+                    std.http.Configuration
+                        | std.http.TlsConfiguration(..)
+                        | std.http.Capacity(..)
+                        | std.http.Network(..),
+                ) => fail("serve_https did not refuse nonzero refuse_max with TlsConfiguration"),
         }
         let _ = task.cancel_join(take bad_owner)
     }
@@ -286,7 +292,19 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
     // 1. Missing bearer is rejected with 401.
     match streamable_http.connect(n, c, peer, None, identity, SIM_MEMORY, 65536, end) {
         Error(Http(401)) => {},
-        _ => fail("missing bearer over HTTPS was not rejected with 401"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(..)
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("missing bearer over HTTPS was not rejected with 401"),
     }
     // 2. Wrong bearer is rejected with 401.
     match streamable_http.connect(
@@ -300,7 +318,19 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         end,
     ) {
         Error(Http(401)) => {},
-        _ => fail("wrong bearer over HTTPS was not rejected with 401"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(..)
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("wrong bearer over HTTPS was not rejected with 401"),
     }
     // 3. Secret sealed for another host is refused by TLS-5 policy before transmission.
     match streamable_http.connect(
@@ -314,7 +344,49 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         end,
     ) {
         Error(Transport(Write(Denied))) => {},
-        _ => fail("secret sealed for other.test was not refused for mcp.test"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(
+                    std.http_client.InvalidRequest
+                        | std.http_client.State
+                        | std.http_client.NoSpace
+                        | std.http_client.Connect(..)
+                        | std.http_client.Write(
+                            Denied
+                                | Refused
+                                | Unreachable
+                                | InUse
+                                | Reset
+                                | TimedOut
+                                | Aborted
+                                | Other(..)
+                                | Tls(..)
+                                | BoundNotListening(..)
+                                | Oversize(..)
+                                | Exhausted
+                                | NoSpace,
+                        )
+                        | std.http_client.Receive(..)
+                        | std.http_client.MalformedHead
+                        | std.http_client.UnsupportedSwitch
+                        | std.http_client.BodyFraming
+                        | std.http_client.TooLarge
+                        | std.http_client.TargetTooLarge
+                        | std.http_client.FieldsTooLarge
+                        | std.http_client.Deadline
+                        | std.http_client.Cancelled
+                        | std.http_client.PrematureEof,
+                )
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("secret sealed for other.test was not refused for mcp.test"),
     }
     // 4. Certificate hostname mismatch is refused by TLS verification.
     let wrong_name_peer = streamable_http.Endpoint(
@@ -335,7 +407,69 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         end,
     ) {
         Error(Transport(Connect(Tls(Certificate(NameMismatch))))) => {},
-        _ => fail("mismatched server certificate name was not refused"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(
+                    std.http_client.InvalidRequest
+                        | std.http_client.State
+                        | std.http_client.NoSpace
+                        | std.http_client.Connect(
+                            Denied
+                                | Refused
+                                | Unreachable
+                                | InUse
+                                | Reset
+                                | TimedOut
+                                | Aborted
+                                | Other(..)
+                                | Tls(
+                                    Certificate(
+                                        UnknownIssuer
+                                            | NameMismatch
+                                            | Expired
+                                            | NotYetValid
+                                            | Invalid
+                                            | Absent,
+                                    )
+                                        | Name
+                                        | Alpn
+                                        | Roots
+                                        | Protocol(..)
+                                        | Closed
+                                        | Truncated
+                                        | Chain
+                                        | Key
+                                        | Settings(..)
+                                        | Unrequested
+                                        | UnsupportedProfile,
+                                )
+                                | BoundNotListening(..)
+                                | Oversize(..)
+                                | Exhausted
+                                | NoSpace,
+                        )
+                        | std.http_client.Write(..)
+                        | std.http_client.Receive(..)
+                        | std.http_client.MalformedHead
+                        | std.http_client.UnsupportedSwitch
+                        | std.http_client.BodyFraming
+                        | std.http_client.TooLarge
+                        | std.http_client.TargetTooLarge
+                        | std.http_client.FieldsTooLarge
+                        | std.http_client.Deadline
+                        | std.http_client.Cancelled
+                        | std.http_client.PrematureEof,
+                )
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("mismatched server certificate name was not refused"),
     }
     // 5. Valid Secret bearer completes full MCP round-trip over TLS 1.3.
     let session = result
@@ -383,7 +517,19 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         ignore_https_notice,
     ) {
         Error(Http(401)) => {},
-        _ => fail("call without bearer over HTTPS was not rejected with 401"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(..)
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("call without bearer over HTTPS was not rejected with 401"),
     }
     match streamable_http.call(
         n,
@@ -400,7 +546,19 @@ fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Resul
         ignore_https_notice,
     ) {
         Error(Http(401)) => {},
-        _ => fail("call with wrong bearer over HTTPS was not rejected with 401"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(..)
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("call with wrong bearer over HTTPS was not rejected with 401"),
     }
     // Immediate tool call receives Alice's verified caller context.
     let immediate = result
@@ -518,7 +676,49 @@ fn streamable_http_refuses_secret_bearer_over_plain_http(
         end,
     ) {
         Error(Transport(Write(Denied))) => {},
-        _ => fail("streamable_http.connect allowed Secret bearer over plaintext HTTP"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(
+                    std.http_client.InvalidRequest
+                        | std.http_client.State
+                        | std.http_client.NoSpace
+                        | std.http_client.Connect(..)
+                        | std.http_client.Write(
+                            Denied
+                                | Refused
+                                | Unreachable
+                                | InUse
+                                | Reset
+                                | TimedOut
+                                | Aborted
+                                | Other(..)
+                                | Tls(..)
+                                | BoundNotListening(..)
+                                | Oversize(..)
+                                | Exhausted
+                                | NoSpace,
+                        )
+                        | std.http_client.Receive(..)
+                        | std.http_client.MalformedHead
+                        | std.http_client.UnsupportedSwitch
+                        | std.http_client.BodyFraming
+                        | std.http_client.TooLarge
+                        | std.http_client.TargetTooLarge
+                        | std.http_client.FieldsTooLarge
+                        | std.http_client.Deadline
+                        | std.http_client.Cancelled
+                        | std.http_client.PrematureEof,
+                )
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("streamable_http.connect allowed Secret bearer over plaintext HTTP"),
     }
     if let Ok(_) = channel.try_receive(seen_rx) {
         fail("plaintext server verifier ran on refused Secret bearer connect")
@@ -543,7 +743,49 @@ fn streamable_http_refuses_secret_bearer_over_plain_http(
         ignore_https_notice,
     ) {
         Error(Transport(Write(Denied))) => {},
-        _ => fail("streamable_http.call allowed Secret bearer over plaintext HTTP"),
+        Ok(..)
+            | Error(
+                streamable_http.Transport(
+                    std.http_client.InvalidRequest
+                        | std.http_client.State
+                        | std.http_client.NoSpace
+                        | std.http_client.Connect(..)
+                        | std.http_client.Write(
+                            Denied
+                                | Refused
+                                | Unreachable
+                                | InUse
+                                | Reset
+                                | TimedOut
+                                | Aborted
+                                | Other(..)
+                                | Tls(..)
+                                | BoundNotListening(..)
+                                | Oversize(..)
+                                | Exhausted
+                                | NoSpace,
+                        )
+                        | std.http_client.Receive(..)
+                        | std.http_client.MalformedHead
+                        | std.http_client.UnsupportedSwitch
+                        | std.http_client.BodyFraming
+                        | std.http_client.TooLarge
+                        | std.http_client.TargetTooLarge
+                        | std.http_client.FieldsTooLarge
+                        | std.http_client.Deadline
+                        | std.http_client.Cancelled
+                        | std.http_client.PrematureEof,
+                )
+                    | streamable_http.Http(..)
+                    | streamable_http.Event(..)
+                    | streamable_http.InvalidMessage
+                    | streamable_http.InvalidRequest
+                    | streamable_http.Disconnected
+                    | streamable_http.Cancelled
+                    | streamable_http.Remote(..)
+                    | streamable_http.SessionExpired
+                    | streamable_http.Unsupported(..),
+            ) => fail("streamable_http.call allowed Secret bearer over plaintext HTTP"),
     }
     if let Ok(_) = channel.try_receive(seen_rx) {
         fail("plaintext server verifier ran on refused Secret bearer call")

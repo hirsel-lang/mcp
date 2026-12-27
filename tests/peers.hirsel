@@ -125,7 +125,7 @@ fn scripted_client(n: Net, c: Clock, address: Addr) -> streamable_http.Streamabl
 fn failed_with[T](outcome: Result[T, errors.McpError], code: errors.SdkErrorCode) -> bool {
     match outcome {
         Error(Sdk(e)) => e.code == code,
-        _ => false,
+        Ok(..) | Error(errors.Protocol(..) | errors.Sdk(..)) => false,
     }
 }
 
@@ -399,7 +399,7 @@ fn refuse_version(take job: Refuser) -> bool waits {
     }
     match transport.receive_until(job.end, At(job.clock, host.mono_ns(job.clock) + 10000000000)) {
         Error(Closed) => true,
-        _ => false,
+        Ok(..) | Error(transport.Closed | transport.Timeout) => false,
     }
 }
 
@@ -449,7 +449,20 @@ fn flood(take job: Script) -> bool waits {
     match host.recv_bounded(mut input, mut asked, 8192, until) {
         Ok(got) => got == 0,
         Error(TimedOut) => false,
-        Error(_) => true,
+        Error(
+            Denied
+                | Refused
+                | Unreachable
+                | InUse
+                | Reset
+                | Aborted
+                | Other(..)
+                | Tls(..)
+                | BoundNotListening(..)
+                | Oversize(..)
+                | Exhausted
+                | NoSpace,
+        ) => true,
     }
 }
 
@@ -476,7 +489,8 @@ fn an_oversized_line_closes_the_pipe(n: Net, c: Clock, tasks: Tasks) -> Result[(
                 "wrong error message",
             )
         },
-        _ => fail("an oversized line was accepted"),
+        Ok(..)
+            | Error(errors.Protocol(..) | errors.Sdk(..)) => fail("an oversized line was accepted"),
     }
     demand(result.unwrap(task.join(take peer)), "the peer still holds an open transport")
     Ok(())
