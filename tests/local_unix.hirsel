@@ -476,7 +476,7 @@ fn serve_unix_same_host_authenticated_round_trip(
             prefix: std.net.LOCALHOST_V4,
             bits: 32u8,
             ports: (1u16, 65535u16),
-            reach: Any,
+            except: [],
         ),
     )
     let tcp_only_net = result.unwrap(net.narrow(n, take tcp_only_rules))

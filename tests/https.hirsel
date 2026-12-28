@@ -1,6 +1,6 @@
 // HTTPS serving (`server.serve_https`) and `Secret` bearer parity laws.
-// Proves TLS 1.3 round-trip with `Secret` bearer tokens, bearer admission enforcement,
-// `refuse_max == 0` TLS configuration refusal, and plaintext `Secret` bearer refusal.
+// Proves TLS 1.3 round-trip with `Secret` bearer tokens, bearer admission enforcement
+// and plaintext `Secret` bearer refusal.
 type HttpsEchoInput: codec + send {
     text: String
 }
@@ -79,12 +79,6 @@ fn https_tools() -> List[server.Tool[String]] {
     take tools
 }
 
-fn https_live_config() -> std.http.Config {
-    let mut cfg = live_config()
-    cfg.refuse_max = 0
-    take cfg
-}
-
 fn make_https_fixture() -> (Bytes, std.https.Server) {
     let v = provide.random(6455)
     let not_before = option.unwrap(std.time.from_unix_ms(0))
@@ -132,7 +126,7 @@ fn serve_https_endpoint(take job: (LiveServer, std.https.Server)) waits {
         clock,
         tasks,
         discard_diagnostics(),
-        https_live_config(),
+        live_config(),
         result.unwrap(std.router.build(take routes)),
         take state,
         take source,
@@ -212,56 +206,6 @@ fn serve_plain_spy(take job: (LiveServer, Sender[bool])) waits {
 fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     let (take roots, take tls) = make_https_fixture()
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
-    // Nonzero refuse_max under TLS must be refused with TlsConfiguration (no plaintext 503).
-    {
-        let (closed, _) = result.unwrap(host.listen(n, std.net.localhost(0), 1))
-        let mut unserved: List[Listener] = list.new()
-        list.push(mut unserved, take closed)
-        let (
-            take bad_reg,
-            bad_owner,
-        ) = result.unwrap(sessions.start(tasks, c, provide.random(17), 1, 60000))
-        let bad_state = server.Server(
-            identity: rpc.Identity(name: "Bad", version: "1"),
-            origins: list.new(),
-            resources: list.new(),
-            event_max: 4096,
-            producer_bytes: 65536,
-            producer_steps: 1000000,
-            challenge: string.from("Bearer"),
-        )
-        let bad_source = result.unwrap(server.fixed(SIM_MEMORY, SIM_MEMORY, https_tools))
-        let mut bad_routes: std.router.Builder[server.Endpoint[(), String]] = std.router.builder()
-        result.unwrap(server.mount(mut bad_routes, "/mcp", 8192, 262144, server.handle))
-        let mut bad_cfg = live_config()
-        bad_cfg.refuse_max = 1
-        match server.serve_https(
-            take unserved,
-            c,
-            tasks,
-            discard_diagnostics(),
-            take bad_cfg,
-            result.unwrap(std.router.build(take bad_routes)),
-            take bad_state,
-            take bad_source,
-            take bad_reg,
-            4096,
-            fn() {},
-            https_verify,
-            std.https.share(tls),
-            None,
-        ) {
-            Error(TlsConfiguration(message)) if message == "HTTPS requires refuse_max = 0" => {},
-            Ok(..)
-                | Error(
-                    std.http.Configuration
-                        | std.http.TlsConfiguration(..)
-                        | std.http.Capacity(..)
-                        | std.http.Network(..),
-                ) => fail("serve_https did not refuse nonzero refuse_max with TlsConfiguration"),
-        }
-        let _ = task.cancel_join(take bad_owner)
-    }
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 8))
     let (
         take registry,

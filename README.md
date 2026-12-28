@@ -253,7 +253,7 @@ Pass it and the admitted stream work to `server.drive`. Other routes may
 supply their own stream context and driver. HTTP owns stream admission,
 cancellation and backpressure. MCP-only listeners can pass the same routes
 and verifier to `server.serve` (plaintext HTTP), `server.serve_https`
-(TLS 1.3 with a `std.https.Server` and `cfg.refuse_max == 0`), or
+(TLS 1.3 with a `std.https.Server`), or
 `server.serve_unix` (same-host Unix domain socket via `std.http.UnixIngress`), which install
 these hooks. Use `server.serve_https` with `streamable_http` `Https` endpoints
 when authenticating with `Secret` bearer tokens over TLS, or `server.serve_unix`

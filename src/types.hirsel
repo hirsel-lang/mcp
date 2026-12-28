@@ -2248,24 +2248,16 @@ pub fn logging_level_to_str(level: LoggingLevel) -> String {
 }
 
 pub fn logging_level_from_str(s: String) -> Result[LoggingLevel, WireDecodeError] {
-    if s == "debug" {
-        Ok(Debug)
-    } else if s == "info" {
-        Ok(Info)
-    } else if s == "notice" {
-        Ok(Notice)
-    } else if s == "warning" {
-        Ok(Warning)
-    } else if s == "error" {
-        Ok(ErrorLevel)
-    } else if s == "critical" {
-        Ok(Critical)
-    } else if s == "alert" {
-        Ok(Alert)
-    } else if s == "emergency" {
-        Ok(Emergency)
-    } else {
-        Error(InvalidSchema(string.from("Invalid logging level")))
+    match s {
+        "debug" => Ok(Debug),
+        "info" => Ok(Info),
+        "notice" => Ok(Notice),
+        "warning" => Ok(Warning),
+        "error" => Ok(ErrorLevel),
+        "critical" => Ok(Critical),
+        "alert" => Ok(Alert),
+        "emergency" => Ok(Emergency),
+        _ => Error(InvalidSchema(string.from("Invalid logging level"))),
     }
 }
 

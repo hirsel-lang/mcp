@@ -665,7 +665,7 @@ pub fn serve_unix[App: send, Ctx: send](
 }
 
 /// Serves an MCP endpoint over TLS 1.3 (`std.http.TlsListeners`). A socket over a
-/// cap is closed with no plaintext refusal, so `cfg.refuse_max` must be zero.
+/// cap is closed silently, whatever `cfg.refuse_max` says.
 pub fn serve_https[App: send, Ctx: send](
     take listeners: List[Listener],
     clock: Clock,
@@ -1318,12 +1318,12 @@ fn dispatch[Ctx: send](
 ) -> Result[std.http.Outcome, std.http.HandlerError] waits {
     let mut body: rpc.Fields = map.new()
     rpc.put(mut body, "_meta", server_info(state))
-    if method == "server/discover"
-        || method == "tools/list"
-        || method == "resources/list"
-        || method == "resources/read" {
-        rpc.put(mut body, "ttlMs", string.from("0"))
-        rpc.put(mut body, "cacheScope", string.from("\"private\""))
+    match method {
+        "server/discover" | "tools/list" | "resources/list" | "resources/read" => {
+            rpc.put(mut body, "ttlMs", string.from("0"))
+            rpc.put(mut body, "cacheScope", string.from("\"private\""))
+        },
+        _ => {},
     }
     if method == "server/discover" {
         rpc.put(mut body, "supportedVersions", supported_versions())

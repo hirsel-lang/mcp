@@ -1141,45 +1141,24 @@ fn dispatch_request(
     req: types.JsonRpcRequest,
 ) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
     let method = view req.method
-    if method == "initialize" {
-        return handle_initialize(mut srv, req.params)
-    }
-    if method == "server/discover" {
-        return handle_discover(srv)
-    }
-    if method == "ping" {
-        let empty: Map[String, json_value.JsonValue] = map.new()
-        return Ok(take empty)
-    }
-    if method == "tools/list" {
-        return handle_list_tools(srv, req.params)
-    }
-    if method == "resources/list" {
-        return handle_list_resources(srv, req.params)
-    }
-    if method == "resources/templates/list" {
-        return handle_list_resource_templates(srv, req.params)
-    }
-    if method == "resources/read" {
-        return handle_read_resource(srv, req.params)
-    }
-    if method == "resources/subscribe" {
-        return handle_subscribe(mut srv, req.params)
-    }
-    if method == "resources/unsubscribe" {
-        return handle_unsubscribe(mut srv, req.params)
-    }
-    if method == "prompts/list" {
-        return handle_list_prompts(srv, req.params)
-    }
-    if method == "prompts/get" {
-        return handle_get_prompt(srv, req.params)
-    }
-    if method == "completion/complete" {
-        return handle_complete(srv, req.params)
-    }
-    if method == "logging/setLevel" {
-        return handle_set_log_level(mut srv, req.params)
+    match method {
+        "initialize" => return handle_initialize(mut srv, req.params),
+        "server/discover" => return handle_discover(srv),
+        "ping" => {
+            let empty: Map[String, json_value.JsonValue] = map.new()
+            return Ok(take empty)
+        },
+        "tools/list" => return handle_list_tools(srv, req.params),
+        "resources/list" => return handle_list_resources(srv, req.params),
+        "resources/templates/list" => return handle_list_resource_templates(srv, req.params),
+        "resources/read" => return handle_read_resource(srv, req.params),
+        "resources/subscribe" => return handle_subscribe(mut srv, req.params),
+        "resources/unsubscribe" => return handle_unsubscribe(mut srv, req.params),
+        "prompts/list" => return handle_list_prompts(srv, req.params),
+        "prompts/get" => return handle_get_prompt(srv, req.params),
+        "completion/complete" => return handle_complete(srv, req.params),
+        "logging/setLevel" => return handle_set_log_level(mut srv, req.params),
+        _ => {},
     }
     let req_params: Option[Map[String, json_value.JsonValue]] = clone(req.params)
     if let Some(handler) = map.get(srv.custom_requests, method) {
