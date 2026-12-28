@@ -19,8 +19,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-e53f1099
-      seed-sha256: 923385bab5cdf76405d241393de6a2aa6586e42a5abf4c587daec54620f95083
+      seed: bootstrap-15d029cf
+      seed-sha256: 908083ef29f6982d37c65180c7ca2d0b187898b5a567b7300ca5e38f551295a7
       paths: |
         .
         conformance/hirsel_harness
