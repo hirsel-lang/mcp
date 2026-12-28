@@ -422,7 +422,7 @@ pub fn expand(t: UriTemplate, vars: Map[String, VariableValue]) -> String {
 }
 
 // Matching engine: compiles template parts into a flat sequence of literal & capture steps
-// and performs greedy backtracking matching identical to TS SDK's regex matcher.
+// and finds the same greedy match as TS SDK's regex matcher, without backtracking.
 type MatchStep: send =
     LitStep(String)
     | CaptureStep(name: String, exploded: bool, kind: CaptureKind)
@@ -541,134 +541,155 @@ fn compile_match_steps(t: UriTemplate) -> List[MatchStep] {
     take steps
 }
 
-fn valid_capture_span(raw: Bytes, lo: u64, hi: u64, kind: CaptureKind) -> bool {
-    if hi <= lo {
-        return false
-    }
-    match kind {
-        GreedyAny => true,
-        NoAmp => {
-            let mut i = lo
-            while i < hi {
-                if raw[i] == b'&' {
-                    return false
-                }
-                i += 1
-            }
-            true
-        },
-        NoSlashComma => {
-            let mut i = lo
-            while i < hi {
-                if raw[i] == b'/' || raw[i] == b',' {
-                    return false
-                }
-                i += 1
-            }
-            true
-        },
-        ExplodedComma => {
-            // [^/,]+(?:,[^/,]+)* : no '/', no leading/trailing ',', no ',,'
-            if raw[lo] == b',' || raw[hi - 1] == b',' {
-                return false
-            }
-            let mut prev_comma = false
-            let mut i = lo
-            while i < hi {
-                if raw[i] == b'/' {
-                    return false
-                }
-                if raw[i] == b',' {
-                    if prev_comma {
-                        return false
-                    }
-                    prev_comma = true
-                } else {
-                    prev_comma = false
-                }
-                i += 1
-            }
-            true
-        },
-    }
-}
-
-fn max_capture_end(raw: Bytes, lo: u64, kind: CaptureKind) -> u64 {
+// The furthest end the kind allows a capture from lo, or lo when it allows none.
+fn longest_capture(raw: Bytes, lo: u64, kind: CaptureKind) -> u64 noalloc {
     let len = list.len(raw)
     match kind {
         GreedyAny => len,
-        NoAmp => {
-            let mut i = lo
-            while i < len && raw[i] != b'&' {
-                i += 1
-            }
-            i
-        },
-        NoSlashComma => {
-            let mut i = lo
-            while i < len && raw[i] != b'/' && raw[i] != b',' {
-                i += 1
-            }
-            i
-        },
+        NoAmp => option.unwrap_or(std.list.find_byte(raw, lo, len, b'&'), len),
+        NoSlashComma => option.unwrap_or(std.list.find_byte2(raw, lo, len, b'/', b','), len),
         ExplodedComma => {
             let mut i = lo
             while i < len && raw[i] != b'/' {
+                if raw[i] == b',' && (i == lo || (i + 1 < len && raw[i + 1] == b',')) {
+                    break
+                }
                 i += 1
             }
-            i
+            if i > lo && raw[i - 1] == b',' {
+                i - 1
+            } else {
+                i
+            }
         },
     }
 }
 
-fn match_from(
-    steps: List[MatchStep],
-    step_idx: u64,
-    uri: String,
-    pos: u64,
-    mut captures: List[(String, bool, String)],
-) -> bool {
+fn may_end(uri: String, at: u64, kind: CaptureKind) -> bool noalloc {
+    string.is_boundary(uri, at)
+        && (kind != ExplodedComma || at == 0 || string.as_bytes(uri)[at - 1] != b',')
+}
+
+// Which positions a capture may start from, given the positions the later steps match from.
+fn capture_starts(uri: String, after: List[bool], kind: CaptureKind) -> List[bool] {
     let raw = string.as_bytes(uri)
-    let uri_len = list.len(raw)
-    if step_idx == list.len(steps) {
-        return pos == uri_len
+    let len = list.len(raw)
+    let mut starts: List[bool] = list.filled(len + 1, false)
+    // Whether a capture reaching past p can end where the later steps match.
+    let mut ends = after[len] && may_end(uri, len, kind)
+    let mut p = len
+    while p > 0 {
+        p -= 1
+        let b = raw[p]
+        let here = after[p] && may_end(uri, p, kind)
+        let stops = match kind {
+            GreedyAny => false,
+            NoAmp => b == b'&',
+            NoSlashComma => b == b'/' || b == b',',
+            ExplodedComma => b == b'/' || (b == b',' && p + 1 < len && raw[p + 1] == b','),
+        }
+        if stops {
+            ends = here
+        } else {
+            starts[p] = ends && (kind != ExplodedComma || b != b',')
+            ends = ends || here
+        }
     }
-    match steps[step_idx] {
-        LitStep(lit) => {
-            let lit_bytes = string.as_bytes(lit)
-            let lit_len = list.len(lit_bytes)
-            if pos + lit_len > uri_len {
-                return false
-            }
-            let mut j: u64 = 0
-            while j < lit_len {
-                if raw[pos + j] != lit_bytes[j] {
-                    return false
+    take starts
+}
+
+fn literal_at(raw: Bytes, at: u64, lit: String) -> bool noalloc {
+    let n = string.byte_len(lit)
+    n <= list.len(raw) - at && list.slice(raw, at, at + n) == string.as_bytes(lit)
+}
+
+// Where each step ends when every capture takes all it can, or None if that does not match.
+fn longest_ends(steps: List[MatchStep], raw: Bytes) -> Option[List[u64]] {
+    let mut ends: List[u64] = list.with_capacity(list.len(steps))
+    let mut at = 0u64
+    for step in steps {
+        match step {
+            LitStep(lit) => {
+                if !literal_at(raw, at, lit) {
+                    return None
                 }
-                j += 1
-            }
-            match_from(steps, step_idx + 1, uri, pos + lit_len, mut captures)
-        },
-        CaptureStep(name: nm, exploded: exp, kind: k) => {
-            let hi_max = max_capture_end(raw, pos, k)
-            let mut end = hi_max
-            while end > pos {
-                if string.is_boundary(uri, end) && valid_capture_span(raw, pos, end, k) {
-                    let val = string.from(string.slice(uri, pos, end))
-                    let saved_len = list.len(captures)
-                    list.push(mut captures, (string.from(nm), exp, take val))
-                    if match_from(steps, step_idx + 1, uri, end, mut captures) {
-                        return true
-                    }
-                    while list.len(captures) > saved_len {
-                        let _ = list.pop(mut captures)
-                    }
+                at += string.byte_len(lit)
+            },
+            CaptureStep(kind, ..) => {
+                let end = longest_capture(raw, at, kind)
+                if end == at {
+                    return None
                 }
-                end -= 1
-            }
-            false
-        },
+                at = end
+            },
+        }
+        list.push(mut ends, at)
     }
+    if at != list.len(raw) {
+        return None
+    }
+    Some(take ends)
+}
+
+// Where each step ends, earlier captures taking as much as still lets the rest match. Works
+// back from the end of uri, so the cost is O(steps * byte_len(uri)) whatever uri holds.
+fn step_ends(steps: List[MatchStep], uri: String) -> Option[List[u64]] {
+    let raw = string.as_bytes(uri)
+    let len = list.len(raw)
+    let count = list.len(steps)
+    let mut least = 0u64
+    for step in steps {
+        least += if let LitStep(lit) = step {
+            string.byte_len(lit)
+        } else {
+            1
+        }
+    }
+    if least > len {
+        return None
+    }
+    let mut now: List[bool] = list.filled(len + 1, false)
+    now[len] = true
+    // The positions the steps after each capture match from, last capture first.
+    let mut later: List[List[bool]] = list.new()
+    let mut s = count
+    while s > 0 {
+        s -= 1
+        match steps[s] {
+            LitStep(lit) => {
+                let n = string.byte_len(lit)
+                for p in 0u64 .. len + 1 {
+                    now[p] = n <= len - p && now[p + n] && literal_at(raw, p, lit)
+                }
+            },
+            CaptureStep(kind, ..) => {
+                let starts = capture_starts(uri, now, kind)
+                list.push(mut later, replace(mut now, take starts))
+            },
+        }
+    }
+    if !now[0] {
+        return None
+    }
+    let mut ends: List[u64] = list.with_capacity(count)
+    let mut at = 0u64
+    for step in steps {
+        match step {
+            LitStep(lit) => {
+                at += string.byte_len(lit)
+            },
+            CaptureStep(kind, ..) => {
+                let after = option.unwrap(list.pop(mut later))
+                let mut end = longest_capture(raw, at, kind)
+                while !after[end] || !may_end(uri, end, kind) {
+                    end -= 1
+                }
+                at = end
+            },
+        }
+        list.push(mut ends, at)
+    }
+    Some(take ends)
 }
 
 // Matches a URI against this template, returning captured variables or None.
@@ -676,24 +697,37 @@ pub fn match_uri(t: UriTemplate, uri: String) -> Option[Map[String, VariableValu
     if string.byte_len(uri) > MAX_TEMPLATE_LENGTH {
         return None
     }
+    let raw = string.as_bytes(uri)
+    if let Some(Literal(lit)) = list.get(t.parts, 0) {
+        if !literal_at(raw, 0, lit) {
+            return None
+        }
+    }
     let steps = compile_match_steps(t)
-    let mut captures: List[(String, bool, String)] = list.new()
-    if !match_from(steps, 0, uri, 0, mut captures) {
-        return None
+    let ends = if let Some(take longest) = longest_ends(steps, raw) {
+        take longest
+    } else {
+        step_ends(steps, uri)?
     }
     let mut out: Map[String, VariableValue] = map.new()
-    for (nm, exp, val) in captures {
-        if exp && std.string.find(val, 0, ",") != None {
-            let mut parts: List[String] = list.new()
-            let mut at: u64 = 0
-            while let Some((piece, next_at)) = std.string.next_split(val, at, ",") {
-                list.push(mut parts, string.from(piece))
-                at = next_at
+    let mut start = 0u64
+    for i in 0u64 .. list.len(steps) {
+        let end = ends[i]
+        if let CaptureStep(name: nm, exploded: exp, ..) = steps[i] {
+            let val = string.slice(uri, start, end)
+            if exp && std.string.find(val, 0, ",") != None {
+                let mut parts: List[String] = list.new()
+                let mut at: u64 = 0
+                while let Some((piece, next_at)) = std.string.next_split(val, at, ",") {
+                    list.push(mut parts, string.from(piece))
+                    at = next_at
+                }
+                map.insert(mut out, string.from(nm), Multi(take parts))
+            } else {
+                map.insert(mut out, string.from(nm), Single(string.from(val)))
             }
-            map.insert(mut out, string.from(nm), Multi(take parts))
-        } else {
-            map.insert(mut out, string.from(nm), Single(string.from(val)))
         }
+        start = end
     }
     Some(take out)
 }

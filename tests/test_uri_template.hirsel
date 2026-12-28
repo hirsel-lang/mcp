@@ -170,6 +170,27 @@ fn test_uri_template_matching() -> Result[(), String] {
                 uri_template.Single(..) | uri_template.Multi(..),
             ) => return Error(string.from("expected Multi for exploded array")),
     }
+    // A long URI with many ways to split it, where only the last few bytes decide
+    let t6 = result.unwrap(uri_template.parse("{+dir}/{+name}/end"))
+    let mut long = string.new()
+    std.string.push_repeat(mut long, "a/", 50000)
+    if let Some(_) = uri_template.match_uri(t6, long) {
+        return Error(string.from("a URI without the final literal must return None"))
+    }
+    string.push(mut long, "end/b")
+    if let Some(_) = uri_template.match_uri(t6, long) {
+        return Error(string.from("text after the final literal must return None"))
+    }
+    string.push(mut long, "/end")
+    let Some(m6) = uri_template.match_uri(t6, long) else {
+        return Error(string.from("expected long match"))
+    }
+    let Some(Single(last)) = map.get(m6, "name") else {
+        return Error(string.from("missing last capture"))
+    }
+    if last != "b" {
+        return Error(string.from("the first capture must take as much as it can"))
+    }
     // Multiple query parameters
     let t5 = result.unwrap(uri_template.parse("/search{?q,page}"))
     let Some(m5) = uri_template.match_uri(t5, "/search?q=test&page=1") else {
