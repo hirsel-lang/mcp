@@ -427,12 +427,12 @@ pub fn encode_fault(error: Fault) -> String {
     take out
 }
 
-pub type Identity: codec + shareable + send {
+pub type Identity: codec + readable + shareable + send {
     name: String,
     version: String
 }
 
-pub fn typed_json[T: codec](value: T) -> String {
+pub fn typed_json[T: codec + readable](value: T) -> String {
     let format: std.json.Format[T] = result.unwrap(std.json.interop(IgnoreUnknown))
     let mut json_text = string.new()
     result.unwrap(std.json.push_typed(mut json_text, format, value))

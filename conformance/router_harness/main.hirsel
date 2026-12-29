@@ -1,19 +1,19 @@
 const MEMORY: u64 = 1048576
 
-type EchoInput: codec + send {
+type EchoInput: codec + buildable + send {
     text: Option[String]
 }
 
-type ProgressInput: codec + send {
+type ProgressInput: codec + buildable + send {
     cancel: Option[bool]
 }
 
-type DialInput: codec + send {
+type DialInput: codec + buildable + send {
     ip: String,
     port: u16
 }
 
-type EmptyInput: codec + send {}
+type EmptyInput: codec + buildable + send {}
 
 fn echo(
     _name: String,

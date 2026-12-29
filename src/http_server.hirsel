@@ -25,7 +25,7 @@ pub type ToolReply: send = Value(String) | Failed(String) | Refused(String)
 pub type SchemaError = Encode(runner.json_schema_export.SchemaWriteError) | Shape
 
 /// Uses one format to advertise the tool's input schema and decode calls.
-pub fn tool[A: codec + send, Ctx: send](
+pub fn tool[A: codec + buildable + send, Ctx: send](
     name: String,
     description: String,
     take format: std.json.Format[A],
@@ -84,7 +84,7 @@ pub type Call: send {
 
 pub type Step: send = Progress(u64, Option[u64], Option[String]) | Text(String) | ToolError(String)
 
-pub type Resource: codec + shareable + send {
+pub type Resource: codec + readable + shareable + send {
     uri: String,
     name: String,
     mimeType: String
@@ -699,7 +699,7 @@ pub fn serve_https[App: send, Ctx: send](
     )
 }
 
-type ResourceText: codec {
+type ResourceText: codec + readable {
     uri: String,
     mimeType: String,
     text: String

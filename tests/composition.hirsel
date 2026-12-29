@@ -1,6 +1,6 @@
 type Principal: key + send = North | South
 
-type ReadDocument: codec + send {
+type ReadDocument: codec + buildable + send {
     account: String,
     page: u32
 }

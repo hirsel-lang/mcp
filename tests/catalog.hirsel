@@ -10,7 +10,7 @@ fn loads_file(path: String) -> String {
 
 const CATALOG_MEMORY: u64 = 1048576
 
-type NoArguments: codec + send {}
+type NoArguments: codec + buildable + send {}
 
 fn answer(name: String, _arguments: NoArguments, _caller: server.Caller[()]) -> server.ToolReply {
     let mut text = string.from("answered ")

@@ -389,7 +389,7 @@ const MODERN_WEATHER: String =
 const WEATHER_TEXT: String =
     "Current weather in New York:\nTemperature: 72°F\nConditions: Partly cloudy"
 
-type WeatherInput: codec + send {
+type WeatherInput: codec + buildable + send {
     location: String
 }
 

@@ -3,9 +3,13 @@
 // Complete MCP specification types and JSON-RPC 2.0 wire codecs.
 // Matches @modelcontextprotocol/core schemas.ts for both legacy (2024-10-07..2025-11-25)
 // and modern (2026-07-28) protocol revisions.
-pub type RequestId: key + send + codec = @json(untagged) IntId(i64) | StrId(String)
+pub type RequestId: key + send + codec + readable + buildable = @json(untagged)
+    IntId(i64)
+    | StrId(String)
 
-pub type ProgressToken: key + send + codec = @json(untagged) IntToken(i64) | StrToken(String)
+pub type ProgressToken: key + send + codec + readable + buildable = @json(untagged)
+    IntToken(i64)
+    | StrToken(String)
 
 pub type JsonObject: send = Map[String, json_value.JsonValue]
 
@@ -44,23 +48,23 @@ pub type JsonRpcMessage: send =
 
 pub type WireDecodeError: send = InvalidJson(String) | InvalidSchema(String)
 
-fn wire_text[T: codec](value: T) -> String {
+fn wire_text[T: codec + readable](value: T) -> String {
     let format: std.json.Format[T] = result.unwrap(std.json.interop_with(IgnoreUnknown, CamelCase))
     let mut out = string.new()
     result.unwrap(std.json.push_typed(mut out, format, value))
     take out
 }
 
-fn wire_value[T: codec](value: T) -> json_value.JsonValue {
+fn wire_value[T: codec + readable](value: T) -> json_value.JsonValue {
     result.unwrap(json_value.parse(wire_text(value)))
 }
 
-fn read_wire[T: codec](raw: String, error: String) -> Result[T, WireDecodeError] {
+fn read_wire[T: codec + buildable](raw: String, error: String) -> Result[T, WireDecodeError] {
     let format: std.json.Format[T] = result.unwrap(std.json.interop_with(IgnoreUnknown, CamelCase))
     Ok(std.json.from_string_in_scope(format, raw) ?=> |_| InvalidSchema(string.from(error)))
 }
 
-fn read_wire_id[T: codec](
+fn read_wire_id[T: codec + buildable](
     value: json_value.JsonValue,
     type_error: String,
     number_error: String,
@@ -88,7 +92,7 @@ fn read_wire_id[T: codec](
 // type is an error.
 type WireField: key = Required | OptionalString | OptionalBool | OptionalArray | OptionalU64
 
-fn read_wire_record[T: codec](
+fn read_wire_record[T: codec + buildable](
     value: json_value.JsonValue,
     fields: List[(String, WireField)],
     error: String,
@@ -760,7 +764,7 @@ fn read_cache(obj: JsonObject, owner: String) -> Result[CacheHint, WireDecodeErr
     Ok(CacheHint(ttl_ms: json_value.obj_get_u64(obj, "ttlMs"), scope: scope))
 }
 
-pub type Icon: send + codec {
+pub type Icon: send + codec + readable + buildable {
     src: String,
     mime_type: Option[String],
     sizes: Option[List[String]],
@@ -1491,7 +1495,7 @@ pub fn content_block_from_json(v: json_value.JsonValue) -> Result[ContentBlock, 
     Error(InvalidSchema(string.from("Unknown ContentBlock.type")))
 }
 
-pub type ToolAnnotations: send + codec {
+pub type ToolAnnotations: send + codec + readable + buildable {
     title: Option[String],
     read_only_hint: Option[bool],
     destructive_hint: Option[bool],
@@ -1934,7 +1938,7 @@ pub fn read_resource_result_from_json(
     ))
 }
 
-pub type PromptArgument: send + codec {
+pub type PromptArgument: send + codec + readable + buildable {
     name: String,
     title: Option[String],
     description: Option[String],
@@ -2173,7 +2177,7 @@ pub fn complete_result(
     CompleteResult(values: take values, total: total, has_more: has_more, info: no_info())
 }
 
-type Completion: send + codec {
+type Completion: send + codec + readable + buildable {
     values: List[String],
     total: Option[u64],
     has_more: Option[bool],
