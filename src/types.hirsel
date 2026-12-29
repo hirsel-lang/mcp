@@ -3,13 +3,9 @@
 // Complete MCP specification types and JSON-RPC 2.0 wire codecs.
 // Matches @modelcontextprotocol/core schemas.ts for both legacy (2024-10-07..2025-11-25)
 // and modern (2026-07-28) protocol revisions.
-pub type RequestId: key + send + codec + readable + buildable = @json(untagged)
-    IntId(i64)
-    | StrId(String)
+pub type RequestId: key + send + codec + readable + buildable = IntId(i64) | StrId(String)
 
-pub type ProgressToken: key + send + codec + readable + buildable = @json(untagged)
-    IntToken(i64)
-    | StrToken(String)
+pub type ProgressToken: key + send + codec + readable + buildable = IntToken(i64) | StrToken(String)
 
 pub type JsonObject: send = Map[String, json_value.JsonValue]
 

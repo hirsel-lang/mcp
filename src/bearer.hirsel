@@ -10,9 +10,9 @@
 /// (custom claims are in `claims.json`), and may wait: an `App` that holds `Tasks`, `Net` or a
 /// channel to a policy task can ask a policy service before it answers.
 pub type Bearer[App: send, Ctx: send]: send {
-    grant: jwtbind.PublicGrant,
+    grant: runner.jwtbind.PublicGrant,
     app: App,
-    admit: fn(jwtbind.Verified, App) -> Option[Ctx] waits
+    admit: fn(runner.jwtbind.Verified, App) -> Option[Ctx] waits
 }
 
 pub type BearerError: send = Resource | Route(std.router.AddError)
@@ -29,7 +29,7 @@ type Protected {
     metadata_url: String
 }
 
-fn protected(grant: jwtbind.PublicGrant) -> Result[Protected, BearerError] {
+fn protected(grant: runner.jwtbind.PublicGrant) -> Result[Protected, BearerError] {
     let seed = latest.read(grant.seed)
     let identifier = string.from(seed.issuer.aud)
     let Some(scheme_end) = string.find(identifier, 0u64, "://") else {
@@ -87,7 +87,7 @@ pub fn bearer[App: send, Ctx: send](
     }
     let Ok(
         verified,
-    ) = jwtbind.verify_public(site.grant, std.http.copy_bytes(string.as_bytes(raw))) else {
+    ) = runner.jwtbind.verify_public(site.grant, std.http.copy_bytes(string.as_bytes(raw))) else {
         return None
     }
     let mut principal: Bytes = list.with_capacity(1u64 + list.len(verified.caller.subject))
@@ -107,7 +107,7 @@ pub fn bearer[App: send, Ctx: send](
 pub fn mount_bearer[S: send](
     mut routes: std.router.Builder[S],
     mut state: Server,
-    grant: jwtbind.PublicGrant,
+    grant: runner.jwtbind.PublicGrant,
     body_max: u64,
     stream_bytes: u64,
     handler: fn(

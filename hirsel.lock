@@ -58,7 +58,7 @@ pkg_v1.Lock(
                 version: "2.0.4",
                 dir: ".",
             ),
-            edges: ["hirsel.ai/bitpack@1", "hirsel.ai/json_value@1", "jwtbind@1", "runner@1", "std@1", "store@1"],
+            edges: ["hirsel.ai/bitpack@1", "hirsel.ai/json_value@1", "runner@1", "std@1", "store@1"],
         )),
         ("hirsel.ai/multipath@1", LockRow(
             kind: Published(
@@ -99,10 +99,6 @@ pkg_v1.Lock(
                 source: Via("hirsel.ai/s3@2"),
             ),
             edges: [],
-        )),
-        ("jwtbind@1", LockRow(
-            kind: Toolchain,
-            edges: ["runner@1", "std@1", "store@1"],
         )),
         ("local/hirsel_mcp_conformance@0", LockRow(
             kind: Member(
