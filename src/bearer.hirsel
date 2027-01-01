@@ -12,7 +12,7 @@
 pub type Bearer[App: send, Ctx: send]: send {
     grant: runner.jwtbind.PublicGrant,
     app: App,
-    admit: fn(runner.jwtbind.Verified, App) -> Option[Ctx] waits
+    admit: fn(runner.jwtbind.Verified, App) -> Option[Ctx]
 }
 
 pub type BearerError: send = Resource | Route(std.router.AddError)

@@ -9,14 +9,14 @@ pub type Handler[
     A: codec + send,
     Ctx: send,
 ]: send =
-    Streamed(fn(String, A, mut Call, Clock, Caller[Ctx]) -> Step waits)
-    | Immediate(fn(String, A, Caller[Ctx]) -> ToolReply waits)
+    Streamed(fn(String, A, mut Call, Clock, Caller[Ctx]) -> Step)
+    | Immediate(fn(String, A, Caller[Ctx]) -> ToolReply)
 
 type Prepared[
     Ctx: send,
 ]: send =
-    StreamedCall(own[send] fn(mut Call, Clock, Caller[Ctx]) -> Step waits)
-    | ImmediateCall(own[send] fn(Caller[Ctx]) -> ToolReply waits)
+    StreamedCall(own[send] fn(mut Call, Clock, Caller[Ctx]) -> Step)
+    | ImmediateCall(own[send] fn(Caller[Ctx]) -> ToolReply)
 
 /// A tool with no progress events can reply with JSON and set request refusals
 /// before committing the HTTP response headers.
@@ -92,7 +92,7 @@ pub type Resource: codec + readable + shareable + send {
 
 pub type TextResourceHandler: shareable + send {
     info: Resource,
-    read: fn() -> Result[String, String] waits
+    read: fn() -> Result[String, String]
 }
 
 /// A shared catalog: `load` builds the same tools for every caller from the file at `path`.
@@ -101,10 +101,10 @@ pub type Watched[Ctx: send]: shareable + send {
     path: String,
     /// How often a `subscriptions/listen` stream asks the catalog for a change.
     poll_ms: u64,
-    load: fn(Dir, String) -> List[Tool[Ctx]] waits
+    load: fn(Dir, String) -> List[Tool[Ctx]]
 }
 
-type Loader[Ctx: send] = fn(Caller[Ctx]) -> List[Tool[Ctx]] waits
+type Loader[Ctx: send] = fn(Caller[Ctx]) -> List[Tool[Ctx]]
 
 type ToolSource[
     Ctx: send,
@@ -150,7 +150,7 @@ pub opaque type Endpoint[App: send, Ctx: send]: send {
     tools: Tools[Ctx],
     handoff: Sender[Invocation[Ctx]],
     app: App,
-    verify: fn(Option[String], App) -> Option[Admitted[Ctx]] waits
+    verify: fn(Option[String], App) -> Option[Admitted[Ctx]]
 }
 
 /// The server's one tool catalog, from `catalog`. `tools/call`, `tools/list` and every

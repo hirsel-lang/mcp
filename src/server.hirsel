@@ -5,7 +5,7 @@
 pub type ToolHandler = own[send] fn(
     Map[String, json_value.JsonValue],
     mut RequestContext,
-) -> Result[types.CallToolResult, errors.ProtocolError] waits
+) -> Result[types.CallToolResult, errors.ProtocolError]
 
 pub type ResourceHandler = own[send] fn(
     String,
