@@ -1508,7 +1508,7 @@ fn run_http_server(take job: ServeJob) {
     let make: scoped[view] fn() -> std.http.ConnectionPlan[
         RouteState,
         Receiver[LiveStream],
-    ] = fn() -> std.http.ConnectionPlan[RouteState, Receiver[LiveStream]] {
+    ] nowait = fn() -> std.http.ConnectionPlan[RouteState, Receiver[LiveStream]] nowait {
         let (to, from): (Sender[LiveStream], Receiver[LiveStream]) = channel.new(1)
         std.http.ConnectionPlan(
             state: RouteState(tx: channel.sender(actor_tx), max_body: max_body, handoff: take to),

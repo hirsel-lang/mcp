@@ -486,7 +486,7 @@ fn serve_ingress[App: send, Ctx: send](
     take source: Catalog[Ctx],
     take registry: sessions.Registry,
     connection_bytes: u64,
-    make_app: scoped[view] fn() -> App,
+    make_app: scoped[view] fn() -> App nowait,
     verify: fn(Option[String], App) -> Option[Admitted[Ctx]],
     take stop: Option[Receiver[u64]],
 ) -> Result[(), std.http.ServeError] {
@@ -498,7 +498,7 @@ fn serve_ingress[App: send, Ctx: send](
     let make: scoped[view] fn() -> std.http.ConnectionPlan[
         Endpoint[App, Ctx],
         Receiver[Invocation[Ctx]],
-    ] = fn() -> std.http.ConnectionPlan[Endpoint[App, Ctx], Receiver[Invocation[Ctx]]] {
+    ] nowait = fn() -> std.http.ConnectionPlan[Endpoint[App, Ctx], Receiver[Invocation[Ctx]]] nowait {
         connection(shared, registry, tools, make_app(), verify)
     }
     let promotion: std.http.PromotionConfig[
@@ -537,7 +537,7 @@ pub fn serve[App: send, Ctx: send](
     take source: Catalog[Ctx],
     take registry: sessions.Registry,
     connection_bytes: u64,
-    make_app: scoped[view] fn() -> App,
+    make_app: scoped[view] fn() -> App nowait,
     verify: fn(Option[String], App) -> Option[Admitted[Ctx]],
     take stop: Option[Receiver[u64]],
 ) -> Result[(), std.http.ServeError] {
@@ -631,7 +631,7 @@ pub fn serve_unix[App: send, Ctx: send](
     take registry: sessions.Registry,
     connection_bytes: u64,
     verifier: local_auth.Verifier,
-    make_app: scoped[view] fn() -> App,
+    make_app: scoped[view] fn() -> App nowait,
     admit: fn(local_auth.Verified, App) -> Option[Ctx],
     take stop: Option[Receiver[u64]],
 ) -> Result[(), std.http.ServeError] {
@@ -656,7 +656,7 @@ pub fn serve_unix[App: send, Ctx: send](
         take source,
         take registry,
         connection_bytes,
-        fn() -> Local[App, Ctx] {
+        fn() -> Local[App, Ctx] nowait {
             Local(verifier: local_auth.share_verifier(verifier), app: make_app(), admit)
         },
         refuse_local_bearer,
@@ -677,7 +677,7 @@ pub fn serve_https[App: send, Ctx: send](
     take source: Catalog[Ctx],
     take registry: sessions.Registry,
     connection_bytes: u64,
-    make_app: scoped[view] fn() -> App,
+    make_app: scoped[view] fn() -> App nowait,
     verify: fn(Option[String], App) -> Option[Admitted[Ctx]],
     take tls: std.https.Server,
     take stop: Option[Receiver[u64]],

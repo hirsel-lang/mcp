@@ -16,7 +16,7 @@ type LocalUnixJob[App: send, Ctx: send]: send {
     registry: sessions.Registry,
     verifier: local_auth.Verifier,
     app: App,
-    share_app: fn(App) -> App,
+    share_app: fn(App) -> App nowait,
     admit: fn(local_auth.Verified, App) -> Option[Ctx],
     load: fn() -> List[server.Tool[Ctx]],
     stop: Receiver[u64],
@@ -79,7 +79,7 @@ fn serve_local_unix_endpoint[App: send, Ctx: send](take job: LocalUnixJob[App, C
         take registry,
         4096,
         verifier,
-        fn() -> App {
+        fn() -> App nowait {
             share_app(app)
         },
         admit,

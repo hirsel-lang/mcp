@@ -554,7 +554,7 @@ fn weather_tools[Ctx: send](
 fn serve_weather_with[App: send, Ctx: send](
     take job: LiveServer,
     tools: fn() -> List[server.Tool[Ctx]],
-    make: scoped[view] fn() -> App,
+    make: scoped[view] fn() -> App nowait,
     verify: fn(Option[String], App) -> Option[server.Admitted[Ctx]],
 ) {
     let LiveServer(
