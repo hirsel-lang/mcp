@@ -93,7 +93,7 @@ fn engine_request(
     session: String,
     take cursor: Option[String],
     body: String,
-) -> streamable_http.HttpResponseData waits {
+) -> streamable_http.HttpResponseData {
     let take named = if session == "" {
         None
     } else {
@@ -116,7 +116,7 @@ fn engine_request(
     )
 }
 
-fn open_engine_session(mut eng: streamable_http.StreamableHttpEngine) -> String waits {
+fn open_engine_session(mut eng: streamable_http.StreamableHttpEngine) -> String {
     let opened = engine_request(
         mut eng,
         "POST",
@@ -135,7 +135,7 @@ fn sized_ping(
     mut eng: streamable_http.StreamableHttpEngine,
     session: String,
     size: u64,
-) -> String waits {
+) -> String {
     let mut body = string.from("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"")
     std.string.push_repeat(mut body, "x", size)
     string.push(mut body, "\"}")
@@ -153,7 +153,7 @@ fn sized_ping(
 fn a_cursor_replays_everything_after_it_or_is_refused(
     clock_cap: Clock,
     rand_cap: Random,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut cfg = streamable_http.default_server_config()
     cfg.enable_resumability = true
     cfg.max_session_event_bytes = 6000
@@ -198,7 +198,7 @@ fn a_cursor_replays_everything_after_it_or_is_refused(
 fn a_busy_session_gives_up_its_own_events(
     clock_cap: Clock,
     rand_cap: Random,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut cfg = streamable_http.default_server_config()
     cfg.enable_resumability = true
     cfg.max_event_bytes = 12000
@@ -241,7 +241,7 @@ fn a_busy_session_gives_up_its_own_events(
 /// returns another client's reply.
 /// oracle: no reply carries an id to resume from, and no GET returns a reply.
 @test
-fn a_stateless_server_keeps_no_events(clock_cap: Clock, rand_cap: Random) -> Result[(), ()] waits {
+fn a_stateless_server_keeps_no_events(clock_cap: Clock, rand_cap: Random) -> Result[(), ()] {
     let mut cfg = streamable_http.default_server_config()
     cfg.stateful = false
     cfg.enable_resumability = true
@@ -551,7 +551,7 @@ fn test_live_streamable_http_sse_and_json_modes(
     clock_cap: Clock,
     tasks_cap: Tasks,
     rand_cap: Random,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     // Part A: SSE mode (default)
     let mut cfg_sse = streamable_http.default_server_config()
     cfg_sse.enable_json_response = false

@@ -807,7 +807,7 @@ fn handle_call_tool(
     mut link: Link,
     mut deferred: List[types.JsonRpcMessage],
     mut cancelled: bool,
-) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] waits {
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
     if srv.capabilities.tools == None {
         return Error(errors.protocol_error(MethodNotFound, "Method not found"))
     }
@@ -1182,7 +1182,7 @@ fn dispatch_notification(mut srv: McpServer, notif: types.JsonRpcNotification) {
 pub fn handle_message(
     mut srv: McpServer,
     msg: types.JsonRpcMessage,
-) -> Option[types.JsonRpcMessage] waits {
+) -> Option[types.JsonRpcMessage] {
     let mut link = Detached
     let mut deferred: List[types.JsonRpcMessage] = list.new()
     handle_message_with(mut srv, msg, mut link, mut deferred)
@@ -1197,7 +1197,7 @@ pub fn handle_message_with(
     msg: types.JsonRpcMessage,
     mut link: Link,
     mut deferred: List[types.JsonRpcMessage],
-) -> Option[types.JsonRpcMessage] waits {
+) -> Option[types.JsonRpcMessage] {
     match msg {
         Request(r) => {
             let req_id = types.clone_request_id(r.id)
@@ -1231,7 +1231,7 @@ pub fn handle_message_with(
 
 // Serves an McpServer over a link until it closes, handling messages a tool handler deferred
 // before reading new ones.
-fn serve_link(mut srv: McpServer, mut link: Link) -> Result[(), errors.ProtocolError] waits {
+fn serve_link(mut srv: McpServer, mut link: Link) -> Result[(), errors.ProtocolError] {
     let mut pending: List[types.JsonRpcMessage] = list.new()
     loop {
         let msg = if list.len(pending) > 0 {
@@ -1260,7 +1260,7 @@ fn serve_link(mut srv: McpServer, mut link: Link) -> Result[(), errors.ProtocolE
 }
 
 // Serves an McpServer over a TransportChannel until the transport closes.
-pub fn serve_transport(mut srv: McpServer, take tr: transport.TransportChannel) waits {
+pub fn serve_transport(mut srv: McpServer, take tr: transport.TransportChannel) {
     let mut link = Channel(take tr)
     let _ = serve_link(mut srv, mut link)
     if let Channel(take ch) = take link {
@@ -1273,7 +1273,7 @@ pub fn serve_stdio(
     mut srv: McpServer,
     input: Stdin,
     output: Stdout,
-) -> Result[(), errors.ProtocolError] waits {
+) -> Result[(), errors.ProtocolError] {
     let mut link = Stdio(input: input, output: output, read_buf: stdio.read_buffer_new())
     serve_link(mut srv, mut link)
 }
@@ -1329,7 +1329,7 @@ pub fn cancelled(ctx: RequestContext) -> bool {
 
 /// Ends a primed, resumable HTTP POST stream. The handler keeps running and its remaining
 /// events, including the response, are available by GET with Last-Event-ID.
-pub fn close_sse_stream(ctx: RequestContext) -> Result[(), errors.ProtocolError] waits {
+pub fn close_sse_stream(ctx: RequestContext) -> Result[(), errors.ProtocolError] {
     let HttpStream(outbound: tx, can_close: true, ..) = view ctx.link else {
         return Error(errors.protocol_error(InternalError, "Request has no resumable SSE stream"))
     }
@@ -1343,7 +1343,7 @@ pub fn close_sse_stream(ctx: RequestContext) -> Result[(), errors.ProtocolError]
 pub fn send_notification(
     mut ctx: RequestContext,
     take msg: types.JsonRpcMessage,
-) -> Result[(), errors.ProtocolError] waits {
+) -> Result[(), errors.ProtocolError] {
     link_send(mut ctx.link, take msg)
 }
 
@@ -1353,7 +1353,7 @@ pub fn log(
     level: types.LoggingLevel,
     logger: Option[String],
     take data: json_value.JsonValue,
-) -> Result[(), errors.ProtocolError] waits {
+) -> Result[(), errors.ProtocolError] {
     if let Some(min_lvl) = ctx.min_log_level {
         if types.logging_level_severity(level) < types.logging_level_severity(min_lvl) {
             return Ok(())
@@ -1381,7 +1381,7 @@ pub fn report_progress(
     value: f64,
     total: Option[f64],
     message: Option[String],
-) -> Result[(), errors.ProtocolError] waits {
+) -> Result[(), errors.ProtocolError] {
     let token: types.ProgressToken = match ctx.progress_token {
         Some(t) => clone(t),
         None => return Ok(()),
@@ -1410,7 +1410,7 @@ pub fn send_request(
     mut ctx: RequestContext,
     method: String,
     take params: Map[String, json_value.JsonValue],
-) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] waits {
+) -> Result[Map[String, json_value.JsonValue], errors.ProtocolError] {
     let id = ctx.next_id
     ctx.next_id = id + 1
     link_send(
@@ -1486,7 +1486,7 @@ pub fn send_request(
 pub fn create_message(
     mut ctx: RequestContext,
     params: types.CreateMessageParams,
-) -> Result[types.CreateMessageResult, errors.ProtocolError] waits {
+) -> Result[types.CreateMessageResult, errors.ProtocolError] {
     let supported = match ctx.client_capabilities {
         Some(c) => match c.sampling {
             Some(_) => true,
@@ -1528,7 +1528,7 @@ pub fn create_message(
 pub fn elicit(
     mut ctx: RequestContext,
     params: types.ElicitRequestParams,
-) -> Result[types.ElicitResult, errors.ProtocolError] waits {
+) -> Result[types.ElicitResult, errors.ProtocolError] {
     let supported = match ctx.client_capabilities {
         Some(c) => match c.elicitation {
             Some(e) => match params {
@@ -1597,7 +1597,7 @@ fn progress_token_of(params: Map[String, json_value.JsonValue]) -> Option[types.
 pub fn link_send(
     mut link: Link,
     take msg: types.JsonRpcMessage,
-) -> Result[(), errors.ProtocolError] waits {
+) -> Result[(), errors.ProtocolError] {
     let sent = match link {
         // With no client link, notifications are dropped (as the TS SDK does in JSON-response
         // mode) and requests fail.
@@ -1629,7 +1629,7 @@ pub fn link_send(
 fn link_receive(
     mut link: Link,
     until: Until,
-) -> Result[Option[types.JsonRpcMessage], errors.ProtocolError] waits {
+) -> Result[Option[types.JsonRpcMessage], errors.ProtocolError] {
     match link {
         Detached => Error(errors.protocol_error(InternalError, "Request has no client link")),
         Channel(ch) => match transport.receive_until(ch, until) {

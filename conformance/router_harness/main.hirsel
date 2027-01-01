@@ -34,7 +34,7 @@ fn progress(
     mut call: mcp.server.Call,
     clock: Clock,
     _caller: mcp.server.Caller[Net],
-) -> mcp.server.Step waits {
+) -> mcp.server.Step {
     if list.len(call.scratch) == 0 {
         list.push(mut call.scratch, 1u8)
         return Progress(1, Some(2), Some(string.from("started")))
@@ -51,7 +51,7 @@ fn dial(
     mut _call: mcp.server.Call,
     clock: Clock,
     caller: mcp.server.Caller[Net],
-) -> mcp.server.Step waits {
+) -> mcp.server.Step {
     let Ok(ip) = std.net.parse_ip(arguments.ip) else {
         return ToolError("bad address")
     }
@@ -80,7 +80,7 @@ fn added(
     ToolError("missing text")
 }
 
-fn loader(directory: Dir, marker: String) -> List[mcp.server.Tool[Net]] waits {
+fn loader(directory: Dir, marker: String) -> List[mcp.server.Tool[Net]] {
     let mut tools: List[mcp.server.Tool[Net]] = list.new()
     let echo_format: std.json.Format[EchoInput] = result.unwrap(std.json.interop(IgnoreUnknown))
     let progress_format: std.json.Format[
@@ -187,7 +187,7 @@ fn serve(
     dir: Dir,
     out: Stdout,
     errors: Stderr,
-) waits {
+) {
     let (listener, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
     let mut listeners: List[Listener] = list.new()
     list.push(mut listeners, take listener)
@@ -264,7 +264,7 @@ fn invoke(
     method: String,
     input: String,
     notice: scoped fn(mcp.streamable_http.Notice) -> bool,
-) -> Result[String, mcp.streamable_http.Error] waits {
+) -> Result[String, mcp.streamable_http.Error] {
     let id = option.unwrap(mcp.rpc.id_value("1"))
     let reply = mcp.streamable_http.call(
         n,
@@ -298,7 +298,7 @@ fn expect_content(result_body: String, key: String, expected: String) {
     }
 }
 
-fn check_sdk(n: Net, c: Clock, authority: String, port: u16) waits {
+fn check_sdk(n: Net, c: Clock, authority: String, port: u16) {
     let peer = mcp.streamable_http.Endpoint(
         address: std.net.localhost(port),
         authority: string.from(authority),
@@ -499,7 +499,7 @@ pub fn main(
     out: Stdout,
     errors: Stderr,
     argv: Args,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let Some(action) = args.get(argv, 0) else {
         return Error(Exit(status: 2))
     }

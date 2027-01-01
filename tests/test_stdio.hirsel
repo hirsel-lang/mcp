@@ -64,7 +64,7 @@ fn test_read_buffer_basic_and_newline() -> Result[(), String] {
 fn test_read_buffer_non_json_filtering_and_schema_error() -> Result[(), String] {
     let mut rb = stdio.read_buffer_new()
     let data =
-        "\nDebug: Starting server\n{incomplete\n{invalidJson: true}\n  {\"jsonrpc\":\"2.0\",\"method\":\"m1\"}  \nDebug 2\n{\"jsonrpc\":\"2.0\",\"method\":\"m2\"}\n"
+        "\nDebug: Starting server\n{incomplete\n{invalidJson: true}\n {\"jsonrpc\":\"2.0\",\"method\":\"m1\"}  \nDebug 2\n{\"jsonrpc\":\"2.0\",\"method\":\"m2\"}\n"
     let _ = result.unwrap(stdio.read_buffer_append(mut rb, string.as_bytes(data)))
     match stdio.read_buffer_read_message(mut rb) {
         Ok(Some(Notification(n))) => {

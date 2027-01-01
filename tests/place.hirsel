@@ -52,7 +52,7 @@ fn place_front_binds_streamed_tools(
     tasks: Tasks,
     n: Net,
     trace: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let (take sessions, session_owner) = result.unwrap(sessions.start(tasks, c, r, 4, 60000))
     let source = result
         .unwrap(server.fixed(

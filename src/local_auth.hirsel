@@ -161,7 +161,7 @@ fn within_skew(now_ms: u64, timestamp_ms: u64, max_skew_ms: u64) -> bool noalloc
     diff <= max_skew_ms
 }
 
-fn run_replay(take table: ReplayTable) waits {
+fn run_replay(take table: ReplayTable) {
     let mut seen: Map[String, u64] = map.new()
     map.reserve(mut seen, table.limit)
     let mut high_water_ms = host.wall_ms(table.clock)
@@ -245,7 +245,7 @@ fn check_replay(
     id: String,
     nonce: String,
     timestamp_ms: u64,
-) -> Result[ReplayVerdict, ()] waits {
+) -> Result[ReplayVerdict, ()] {
     let (to, from): (Sender[ReplayVerdict], Receiver[ReplayVerdict]) = channel.new(1)
     if let Error(
         _,
@@ -487,7 +487,7 @@ pub fn finish_unix_verify(
     verifier: Verifier,
     take pre: Prechecked,
     fields: CanonicalFields,
-) -> VerifyOutcome waits {
+) -> VerifyOutcome {
     let Prechecked(parsed: take parsed, key_index) = take pre
     let Parsed(id: take id, timestamp_ms, nonce: take nonce, tag: take tag) = take parsed
     if !within_skew(host.wall_ms(verifier.clock), timestamp_ms, verifier.max_skew_ms) {

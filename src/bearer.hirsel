@@ -81,7 +81,7 @@ fn protected(grant: runner.jwtbind.PublicGrant) -> Result[Protected, BearerError
 pub fn bearer[App: send, Ctx: send](
     token: Option[String],
     site: Bearer[App, Ctx],
-) -> Option[Admitted[Ctx]] waits {
+) -> Option[Admitted[Ctx]] {
     let Some(raw) = view token else {
         return None
     }
@@ -115,13 +115,13 @@ pub fn mount_bearer[S: send](
         Region,
         mut std.http.Responder,
         S,
-    ) -> Result[std.http.Outcome, std.http.HandlerError] waits,
+    ) -> Result[std.http.Outcome, std.http.HandlerError],
     metadata: fn(
         std.http.Request,
         Region,
         mut std.http.Responder,
         S,
-    ) -> Result[std.http.Outcome, std.http.HandlerError] waits,
+    ) -> Result[std.http.Outcome, std.http.HandlerError],
 ) -> Result[(), BearerError] {
     let place = protected(grant)?
     if let Error(e) = mount(mut routes, place.path, body_max, stream_bytes, handler) {

@@ -21,7 +21,7 @@ fn schema() -> Map[String, json_value.JsonValue] {
     clone(option.unwrap(json_value.as_object(parsed)))
 }
 
-pub fn main(input: Stdin, output: Stdout) -> Result[(), String] waits {
+pub fn main(input: Stdin, output: Stdout) -> Result[(), String] {
     let mut srv = mcp
         .server
         .new(mcp.types.Implementation(

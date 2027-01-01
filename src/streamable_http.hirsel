@@ -600,7 +600,7 @@ fn next_stream(mut eng: StreamableHttpEngine) -> u64 {
     stream
 }
 
-fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) -> Handled waits {
+fn handle_post(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) -> Handled {
     // Must accept both application/json and text/event-stream
     let accept_ok = match view req.accept {
         Some(a) => {
@@ -756,7 +756,7 @@ fn respond(
     messages: List[types.JsonRpcMessage],
     is_batch: bool,
     client_pv: String,
-) -> HttpResponseData waits {
+) -> HttpResponseData {
     let mut has_requests = false
     for m in messages {
         if types.is_request(m) {
@@ -901,14 +901,14 @@ fn handle_delete(mut eng: StreamableHttpEngine, req: HttpRequestData) -> HttpRes
 pub fn handle_http_request(
     mut eng: StreamableHttpEngine,
     req: HttpRequestData,
-) -> HttpResponseData waits {
+) -> HttpResponseData {
     match handle(mut eng, req, false) {
         Done(take resp) => take resp,
         Live(_) => json_error_response(500, -32603, "Internal error", list.new()),
     }
 }
 
-fn handle(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) -> Handled waits {
+fn handle(mut eng: StreamableHttpEngine, req: HttpRequestData, live: bool) -> Handled {
     if let Some(take dns_err) = validate_dns_rebinding(eng.config, req) {
         return Done(take dns_err)
     }
@@ -972,7 +972,7 @@ const RELAY_BYTES: u64 = 1048576
 
 const LIVE_EVENTS: u64 = 64
 
-fn run_engine_actor(take job: ActorJob) waits {
+fn run_engine_actor(take job: ActorJob) {
     let ActorJob(
         engine: take eng,
         rx: take rx,
@@ -1047,7 +1047,7 @@ fn actor_http(
     mut workers: List[(String, Task[()])],
     take req: HttpRequestData,
     take reply: Sender[EngineReply],
-) waits {
+) {
     let busy_sid = match view req.session_id {
         Some(id) => if map.contains(actor.busy, id) {
             Some(string.from(id))
@@ -1183,7 +1183,7 @@ type RelayJob: send {
 /// Runs a live POST's messages against the lent session. Its handlers reach the client through a
 /// link: what they send is relayed onto the POST's SSE stream (and recorded for
 /// resumption), and client replies arrive on the inbox the actor fills.
-fn run_live(take job: LiveJob) waits {
+fn run_live(take job: LiveJob) {
     let LiveJob(
         sid: take sid,
         session: take sess,
@@ -1269,7 +1269,7 @@ fn run_live(take job: LiveJob) waits {
     )
 }
 
-fn run_relay(take job: RelayJob) -> EventStore waits {
+fn run_relay(take job: RelayJob) -> EventStore {
     let RelayJob(
         outbound: take outbound,
         events: take events_tx,
@@ -1334,7 +1334,7 @@ fn mcp_http_handler(
     _scratch: Region,
     mut body_reader: std.http.Responder,
     state: RouteState,
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let raw = std.http.method(req)
     let method = match string.view_utf8(raw) {
         Some(text) => string.from(text),
@@ -1443,18 +1443,18 @@ fn promote_events(handoff: Option[Receiver[LiveStream]]) -> Option[LiveStream] {
     }
 }
 
-fn next_event_bytes(mut events: Receiver[Bytes]) -> Result[Option[Bytes], ()] waits {
+fn next_event_bytes(mut events: Receiver[Bytes]) -> Result[Option[Bytes], ()] {
     match channel.receive(events) {
         Ok(take chunk) => Ok(Some(take chunk)),
         Error(_) => Ok(None),
     }
 }
 
-fn produce_events(take seed: std.stream.Seed, _clock: Clock, take events: Receiver[Bytes]) waits {
+fn produce_events(take seed: std.stream.Seed, _clock: Clock, take events: Receiver[Bytes]) {
     std.stream.produce_owned(take seed, take events, next_event_bytes)
 }
 
-fn drive_events(take work: std.stream.Work, take stream: LiveStream) waits {
+fn drive_events(take work: std.stream.Work, take stream: LiveStream) {
     let LiveStream(events: take events, open: take open) = take stream
     std.stream.drive_contextual(take work, take events, produce_events)
     drop(take open)
@@ -1479,7 +1479,7 @@ const STREAM_LEASE_MS: u64 = 3600000
 
 const HEARTBEAT_MS: u64 = 15000
 
-fn run_http_server(take job: ServeJob) waits {
+fn run_http_server(take job: ServeJob) {
     let ServeJob(
         listener: take listener,
         clock: c,
@@ -1561,7 +1561,7 @@ pub fn start_server(
     rand_cap: Random,
     take factory: ServerFactory,
     take config: HttpServerConfig,
-) -> Result[RunningHttpServer, NetError] waits {
+) -> Result[RunningHttpServer, NetError] {
     let (take listener, addr) = host.listen(net_cap, bind_addr, 32)?
     let path = string.from(config.path)
     let max_body = config.max_request_body_size
@@ -1611,7 +1611,7 @@ pub fn start_server(
     ))
 }
 
-pub fn stop_server(take srv: RunningHttpServer) waits {
+pub fn stop_server(take srv: RunningHttpServer) {
     let RunningHttpServer(
         addr: _,
         stop_tx: take stop_tx,
@@ -1754,7 +1754,7 @@ fn open_exchange(
 ) -> Result[
     (u16, Option[String], Option[String], std.http_client.Connection),
     errors.McpError,
-] waits {
+] {
     let target = post_target(cl, cl.timeout_ms)
     open_endpoint(mut cl.kept, target, method, headers, body)
 }
@@ -1763,7 +1763,7 @@ fn open_exchange(
 fn finish_exchange(
     mut cl: StreamableHttpClient,
     take opened: std.http_client.Connection,
-) -> Result[Bytes, errors.McpError] waits {
+) -> Result[Bytes, errors.McpError] {
     let mut conn = take opened
     let body = read_to_end(mut conn)?
     let used = endpoint_reach(post_target(cl, cl.timeout_ms))
@@ -1817,7 +1817,7 @@ fn open_endpoint(
 ) -> Result[
     (u16, Option[String], Option[String], std.http_client.Connection),
     errors.McpError,
-] waits {
+] {
     let deadline = clock.deadline_after_ms(host.mono_ns(cl.clock_cap), cl.timeout_ms)
     let mut req_headers: List[std.http_client.Header] = list.new()
     for (hk, hv) in headers {
@@ -1866,7 +1866,7 @@ fn open_endpoint(
 }
 
 /// Reads the rest of a response body.
-fn read_to_end(mut c: std.http_client.Connection) -> Result[Bytes, errors.McpError] waits {
+fn read_to_end(mut c: std.http_client.Connection) -> Result[Bytes, errors.McpError] {
     let mut resp_body: Bytes = list.new()
     let mut chunk: Bytes = list.with_capacity(8192)
     loop {
@@ -1885,7 +1885,7 @@ pub fn http_client_raw_exchange(
     method: String,
     headers: List[(String, String)],
     body: Bytes,
-) -> Result[(u16, Option[String], Option[String], Bytes), errors.McpError] waits {
+) -> Result[(u16, Option[String], Option[String], Bytes), errors.McpError] {
     let (status, take ct, take sid, take conn) = open_exchange(mut cl, method, headers, body)?
     let resp_body = finish_exchange(mut cl, take conn)?
     Ok((status, take ct, take sid, take resp_body))
@@ -1918,7 +1918,7 @@ fn deliver(
     mut cl: StreamableHttpClient,
     m: types.JsonRpcMessage,
     id: types.RequestId,
-) -> Option[Result[Map[String, json_value.JsonValue], errors.McpError]] waits {
+) -> Option[Result[Map[String, json_value.JsonValue], errors.McpError]] {
     match m {
         Notification(n) => {
             let np: Option[Map[String, json_value.JsonValue]] = clone(n.params)
@@ -2003,7 +2003,7 @@ fn read_sse_reply(
     mut cl: StreamableHttpClient,
     mut conn: std.http_client.Connection,
     id: types.RequestId,
-) -> Result[SseOutcome, errors.McpError] waits {
+) -> Result[SseOutcome, errors.McpError] {
     let mut dec = std.sse.decoder(16777216)
     let mut chunk: Bytes = list.with_capacity(8192)
     loop {
@@ -2053,7 +2053,7 @@ fn resume_sse_reply(
     take first_end: SseOutcome,
     id: types.RequestId,
     deadline: u64,
-) -> Result[Map[String, json_value.JsonValue], errors.McpError] waits {
+) -> Result[Map[String, json_value.JsonValue], errors.McpError] {
     let mut last_id: Option[String] = None
     let mut retry: Option[u64] = None
     let mut outcome = take first_end
@@ -2197,7 +2197,7 @@ fn plain_reply(req: types.JsonRpcRequest) -> types.JsonRpcMessage {
 }
 
 /// A refused answer leaves the server's request to its own timeout.
-fn post_answer(ep: PostTarget, headers: List[(String, String)], reply: types.JsonRpcMessage) waits {
+fn post_answer(ep: PostTarget, headers: List[(String, String)], reply: types.JsonRpcMessage) {
     let body = string.into_bytes(types.encode_message(reply))
     let mut unshared: Option[Kept] = None
     if let Ok((_, _, _, take opened)) = open_endpoint(mut unshared, ep, "POST", headers, body) {
@@ -2206,7 +2206,7 @@ fn post_answer(ep: PostTarget, headers: List[(String, String)], reply: types.Jso
     }
 }
 
-fn run_responder(take job: ResponderJob) -> client.ElicitationHandler waits {
+fn run_responder(take job: ResponderJob) -> client.ElicitationHandler {
     let ResponderJob(
         endpoint: ep,
         headers: hdrs,
@@ -2230,7 +2230,7 @@ fn run_responder(take job: ResponderJob) -> client.ElicitationHandler waits {
     take handler
 }
 
-fn run_listener(take job: ListenerJob) waits {
+fn run_listener(take job: ListenerJob) {
     let ListenerJob(conn: take opened, requests: take rq, notifications: take nt) = take job
     let mut conn = take opened
     let mut dec = std.sse.decoder(16777216)
@@ -2285,7 +2285,7 @@ fn session_headers(cl: StreamableHttpClient, accept: String) -> List[(String, St
 /// (Streamable HTTP, "Listening for Messages from the Server"). The GET is answered before
 /// this returns, so the server holds the stream before the client's first request. A server
 /// that refuses the GET leaves the client with no standalone stream.
-fn start_responder(mut cl: StreamableHttpClient) -> Result[(), errors.McpError] waits {
+fn start_responder(mut cl: StreamableHttpClient) -> Result[(), errors.McpError] {
     let Some((tasks, take handler)) = replace(mut cl.elicitation, None) else {
         return Ok(())
     }
@@ -2375,7 +2375,7 @@ fn drain_standalone(mut cl: StreamableHttpClient) {
 
 /// Closes the standalone stream, then lets the responder answer what it holds and end. The
 /// handler goes back to the client for its next connect.
-fn stop_responder(mut cl: StreamableHttpClient) waits {
+fn stop_responder(mut cl: StreamableHttpClient) {
     let Some(take resp) = replace(mut cl.responder, None) else {
         return
     }
@@ -2399,7 +2399,7 @@ pub fn http_client_send_notification(
     mut cl: StreamableHttpClient,
     method: String,
     take params: Option[Map[String, json_value.JsonValue]],
-) -> Result[(), errors.McpError] waits {
+) -> Result[(), errors.McpError] {
     let msg: types.JsonRpcMessage = Notification(types.JsonRpcNotification(
         method: string.from(method),
         params: take params,
@@ -2433,7 +2433,7 @@ pub fn http_client_request_raw(
     mut cl: StreamableHttpClient,
     method: String,
     take params: Option[Map[String, json_value.JsonValue]],
-) -> Result[Map[String, json_value.JsonValue], errors.McpError] waits {
+) -> Result[Map[String, json_value.JsonValue], errors.McpError] {
     drain_standalone(mut cl)
     let id: types.RequestId = IntId(cl.next_id)
     cl.next_id += 1
@@ -2461,7 +2461,7 @@ fn request_reply(
     id: types.RequestId,
     method: String,
     take params: Option[Map[String, json_value.JsonValue]],
-) -> Result[Map[String, json_value.JsonValue], errors.McpError] waits {
+) -> Result[Map[String, json_value.JsonValue], errors.McpError] {
     let msg: types.JsonRpcMessage = Request(types.JsonRpcRequest(
         id: types.clone_request_id(id),
         method: string.from(method),
@@ -2528,7 +2528,7 @@ fn request_reply(
 
 pub fn http_client_connect(
     mut cl: StreamableHttpClient,
-) -> Result[types.InitializeResult, errors.McpError] waits {
+) -> Result[types.InitializeResult, errors.McpError] {
     stop_responder(mut cl)
     cl.session_id = None
     cl.protocol_version = None
@@ -2570,7 +2570,7 @@ pub fn http_client_connect(
     Ok(take init_res)
 }
 
-pub fn http_client_ping(mut cl: StreamableHttpClient) -> Result[(), errors.McpError] waits {
+pub fn http_client_ping(mut cl: StreamableHttpClient) -> Result[(), errors.McpError] {
     let _ = http_client_request_raw(mut cl, "ping", None)?
     Ok(())
 }
@@ -2578,7 +2578,7 @@ pub fn http_client_ping(mut cl: StreamableHttpClient) -> Result[(), errors.McpEr
 pub fn http_client_list_tools(
     mut cl: StreamableHttpClient,
     cursor: Option[String],
-) -> Result[types.ListToolsResult, errors.McpError] waits {
+) -> Result[types.ListToolsResult, errors.McpError] {
     let params = match cursor {
         Some(c) => {
             let mut m: Map[String, json_value.JsonValue] = map.new()
@@ -2598,7 +2598,7 @@ pub fn http_client_call_tool(
     mut cl: StreamableHttpClient,
     name: String,
     take arguments: Option[Map[String, json_value.JsonValue]],
-) -> Result[types.CallToolResult, errors.McpError] waits {
+) -> Result[types.CallToolResult, errors.McpError] {
     let params = types
         .call_tool_params_to_json(types.CallToolParams(
         name: string.from(name),
@@ -2618,7 +2618,7 @@ pub fn http_client_call_tool(
 pub fn http_client_list_resources(
     mut cl: StreamableHttpClient,
     cursor: Option[String],
-) -> Result[types.ListResourcesResult, errors.McpError] waits {
+) -> Result[types.ListResourcesResult, errors.McpError] {
     let params = match cursor {
         Some(c) => {
             let mut m: Map[String, json_value.JsonValue] = map.new()
@@ -2637,7 +2637,7 @@ pub fn http_client_list_resources(
 pub fn http_client_read_resource(
     mut cl: StreamableHttpClient,
     uri: String,
-) -> Result[types.ReadResourceResult, errors.McpError] waits {
+) -> Result[types.ReadResourceResult, errors.McpError] {
     let mut p: Map[String, json_value.JsonValue] = map.new()
     json_value.obj_set_str(mut p, "uri", uri)
     let raw = http_client_request_raw(mut cl, "resources/read", Some(take p))?
@@ -2650,7 +2650,7 @@ pub fn http_client_read_resource(
 pub fn http_client_list_prompts(
     mut cl: StreamableHttpClient,
     cursor: Option[String],
-) -> Result[types.ListPromptsResult, errors.McpError] waits {
+) -> Result[types.ListPromptsResult, errors.McpError] {
     let params = match cursor {
         Some(c) => {
             let mut m: Map[String, json_value.JsonValue] = map.new()
@@ -2670,7 +2670,7 @@ pub fn http_client_get_prompt(
     mut cl: StreamableHttpClient,
     name: String,
     arguments: Option[Map[String, String]],
-) -> Result[types.GetPromptResult, errors.McpError] waits {
+) -> Result[types.GetPromptResult, errors.McpError] {
     let mut p: Map[String, json_value.JsonValue] = map.new()
     json_value.obj_set_str(mut p, "name", name)
     if let Some(args) = view arguments {
@@ -2689,7 +2689,7 @@ pub fn http_client_get_prompt(
 
 pub fn http_client_terminate_session(
     mut cl: StreamableHttpClient,
-) -> Result[(), errors.McpError] waits {
+) -> Result[(), errors.McpError] {
     stop_responder(mut cl)
     let mut hdrs: List[(String, String)] = list.new()
     for (k, v) in cl.custom_headers {

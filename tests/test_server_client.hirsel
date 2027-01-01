@@ -5,7 +5,7 @@ type ServerTaskJob: send {
     tr: transport.TransportChannel,
 }
 
-fn run_server_job(take job: ServerTaskJob) waits {
+fn run_server_job(take job: ServerTaskJob) {
     let ServerTaskJob(srv: take srv_init, tr: take tr) = take job
     let mut srv = take srv_init
     server.serve_transport(mut srv, take tr)
@@ -236,7 +236,7 @@ fn build_demo_server() -> server.McpServer {
 }
 
 @test
-fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] waits {
+fn test_full_client_server_roundtrip(tasks: Tasks) -> Result[(), String] {
     let srv = build_demo_server()
     let (take client_tr, take server_tr) = transport.in_memory_pair(64)
     let srv_task = task.spawn(
@@ -528,7 +528,7 @@ type BidirServerJob: send {
     tr: transport.TransportChannel,
 }
 
-fn run_bidir_peer(take job: BidirServerJob) -> bool waits {
+fn run_bidir_peer(take job: BidirServerJob) -> bool {
     let BidirServerJob(tr: take tr) = take job
     let mut srv = server.new(types.implementation("bidir-server", "1.0.0"))
     // Handle initialize + initialized first
@@ -639,7 +639,7 @@ fn run_bidir_peer(take job: BidirServerJob) -> bool waits {
 }
 
 @test
-fn test_bidirectional_roots_sampling_elicitation(tasks: Tasks) -> Result[(), String] waits {
+fn test_bidirectional_roots_sampling_elicitation(tasks: Tasks) -> Result[(), String] {
     let (take client_tr, take server_tr) = transport.in_memory_pair(64)
     let peer = task.spawn(tasks, bytes 16777216, BidirServerJob(tr: take server_tr), run_bidir_peer)
     let mut cl = client.new(types.implementation("bidir-client", "1.0.0"), client.default_options())
@@ -689,7 +689,7 @@ fn test_bidirectional_roots_sampling_elicitation(tasks: Tasks) -> Result[(), Str
 }
 
 @test
-fn test_pagination_and_strict_capabilities(tasks: Tasks) -> Result[(), String] waits {
+fn test_pagination_and_strict_capabilities(tasks: Tasks) -> Result[(), String] {
     let mut opts = server.default_options()
     opts.page_size = Some(2)
     let mut srv = server.with_options(types.implementation("paged-srv", "1.0.0"), take opts)
@@ -765,7 +765,7 @@ fn test_pagination_and_strict_capabilities(tasks: Tasks) -> Result[(), String] w
 }
 
 // Answers the handshake, then the next request with `reply` as its result.
-fn run_raw_result_peer(take job: (transport.TransportChannel, String)) -> bool waits {
+fn run_raw_result_peer(take job: (transport.TransportChannel, String)) -> bool {
     let (take tr, take reply) = take job
     let mut srv = server.new(types.implementation("raw-server", "1.0.0"))
     let Ok(take init) = transport.receive(tr) else {
@@ -798,7 +798,7 @@ fn run_raw_result_peer(take job: (transport.TransportChannel, String)) -> bool w
 // `resultType` and `cacheScope` got their meaning in 2026-07-28. In a 2025-11-25 session they are
 // unknown members, which the schema lets any result carry.
 @test
-fn a_session_result_may_carry_members_of_a_later_revision(tasks: Tasks) -> Result[(), ()] waits {
+fn a_session_result_may_carry_members_of_a_later_revision(tasks: Tasks) -> Result[(), ()] {
     let reply = "{\"tools\":[],\"resultType\":\"partial\",\"cacheScope\":7,\"example.com/a\":[1]}"
     let (take client_tr, take server_tr) = transport.in_memory_pair(8)
     let peer = task.spawn(

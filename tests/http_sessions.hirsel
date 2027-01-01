@@ -80,7 +80,7 @@ fn session_server() -> server.McpServer {
         fn(
             _args: Map[String, json_value.JsonValue],
             mut ctx: server.RequestContext,
-        ) -> Result[types.CallToolResult, errors.ProtocolError] waits {
+        ) -> Result[types.CallToolResult, errors.ProtocolError] {
             let _ = server.send_request(mut ctx, "roots/list", map.new())
             Ok(types.call_tool_text("asked"))
         },
@@ -92,7 +92,7 @@ fn session_server() -> server.McpServer {
         fn(
             _args: Map[String, json_value.JsonValue],
             mut ctx: server.RequestContext,
-        ) -> Result[types.CallToolResult, errors.ProtocolError] waits {
+        ) -> Result[types.CallToolResult, errors.ProtocolError] {
             for size in [10u64, 1500000u64] {
                 let mut text = string.new()
                 std.string.push_repeat(mut text, "x", size)
@@ -109,7 +109,7 @@ fn session_server() -> server.McpServer {
 /// oracle: 2025-11-25 "Session Management" (a server MAY end a session at any time and MUST
 /// then answer its id with 404), and hand-kept times of last use.
 @test
-fn a_full_engine_ends_the_session_idle_longest(random: Random) -> Result[(), ()] waits {
+fn a_full_engine_ends_the_session_idle_longest(random: Random) -> Result[(), ()] {
     let (c, take hand) = provide.clock(0, 0)
     let mut time = take hand
     let mut cfg = default_server_config()
@@ -144,7 +144,7 @@ fn a_full_engine_ends_the_session_idle_longest(random: Random) -> Result[(), ()]
     Ok(())
 }
 
-fn ask_actor(to: Sender[EngineCommand], take req: HttpRequestData) -> EngineReply waits {
+fn ask_actor(to: Sender[EngineCommand], take req: HttpRequestData) -> EngineReply {
     let (reply, answer): (Sender[EngineReply], Receiver[EngineReply]) = channel.new(1)
     if let Error(_) = channel.send(to, Http(req: take req, reply: take reply)) {
         fail("the engine stopped")
@@ -155,14 +155,14 @@ fn ask_actor(to: Sender[EngineCommand], take req: HttpRequestData) -> EngineRepl
     take got
 }
 
-fn whole_answer(to: Sender[EngineCommand], take req: HttpRequestData) -> HttpResponseData waits {
+fn whole_answer(to: Sender[EngineCommand], take req: HttpRequestData) -> HttpResponseData {
     let Whole(take answer) = ask_actor(to, take req) else {
         fail("expected a finished response")
     }
     take answer
 }
 
-fn live_call(to: Sender[EngineCommand], session: String, tool: String) -> LiveStream waits {
+fn live_call(to: Sender[EngineCommand], session: String, tool: String) -> LiveStream {
     let req = session_request("POST", Some(string.from(session)), None, call_of(tool))
     let Streamed(stream: take stream, ..) = ask_actor(to, take req) else {
         fail("the call did not stream")
@@ -171,7 +171,7 @@ fn live_call(to: Sender[EngineCommand], session: String, tool: String) -> LiveSt
 }
 
 /// Everything the call sends. Returns once the call has ended.
-fn drain_events(events: Receiver[Bytes]) -> String waits {
+fn drain_events(events: Receiver[Bytes]) -> String {
     let mut out: Bytes = list.new()
     while let Ok(take event) = channel.receive(events) {
         list.append(mut out, event)
@@ -202,7 +202,7 @@ fn start_actor(
 /// A session out on a call also must not free its place.
 /// oracle: the times at which this law ends the call and the stream.
 @test
-fn a_full_engine_keeps_a_session_in_use(tasks: Tasks, random: Random) -> Result[(), ()] waits {
+fn a_full_engine_keeps_a_session_in_use(tasks: Tasks, random: Random) -> Result[(), ()] {
     let (c, take hand) = provide.clock(0, 0)
     let mut time = take hand
     let mut cfg = default_server_config()
@@ -301,7 +301,7 @@ fn event_ids_stay_unique_after_a_relay_dies(
     c: Clock,
     tasks: Tasks,
     random: Random,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut cfg = default_server_config()
     cfg.enable_resumability = true
     cfg.max_session_event_bytes = 4096

@@ -17,8 +17,8 @@ type LocalUnixJob[App: send, Ctx: send]: send {
     verifier: local_auth.Verifier,
     app: App,
     share_app: fn(App) -> App,
-    admit: fn(local_auth.Verified, App) -> Option[Ctx] waits,
-    load: fn() -> List[server.Tool[Ctx]] waits,
+    admit: fn(local_auth.Verified, App) -> Option[Ctx],
+    load: fn() -> List[server.Tool[Ctx]],
     stop: Receiver[u64],
 }
 
@@ -29,7 +29,7 @@ fn local_admit(verified: local_auth.Verified, _app: ()) -> Option[String] {
     Some(string.from(verified.id))
 }
 
-fn serve_local_unix_endpoint[App: send, Ctx: send](take job: LocalUnixJob[App, Ctx]) waits {
+fn serve_local_unix_endpoint[App: send, Ctx: send](take job: LocalUnixJob[App, Ctx]) {
     let LocalUnixJob(
         listener: take listener,
         clock,
@@ -96,7 +96,7 @@ type LocalTcpDowngradeJob: send {
     stop: Receiver[u64],
 }
 
-fn serve_local_on_tcp_for_downgrade_check(take job: LocalTcpDowngradeJob) waits {
+fn serve_local_on_tcp_for_downgrade_check(take job: LocalTcpDowngradeJob) {
     let LocalTcpDowngradeJob(
         listener: take listener,
         clock,
@@ -163,7 +163,7 @@ fn unix_raw_exchange(
     path: String,
     raw_request: Bytes,
     deadline: u64,
-) -> (u16, Option[String], String) waits {
+) -> (u16, Option[String], String) {
     let socket = result.unwrap(host.connect_unix(n, root, path, At(c, deadline)))
     let (take in0, take out0) = net.split(take socket)
     let mut input = take in0
@@ -266,7 +266,7 @@ fn tcp_raw_exchange(
     address: Addr,
     raw_request: Bytes,
     deadline: u64,
-) -> (u16, Option[String]) waits {
+) -> (u16, Option[String]) {
     let socket = result.unwrap(host.connect(n, address, At(c, deadline)))
     let (take in0, take out0) = net.split(take socket)
     let mut input = take in0
@@ -336,7 +336,7 @@ fn serve_unix_same_host_authenticated_round_trip(
     c: Clock,
     r: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     // 0. Constructor validation: invalid ids, non-verify secrets, duplicates, bad skew/limit.
     let tls_only_secret = result
@@ -695,7 +695,7 @@ fn serve_unix_refuses_tampering_replay_skew_and_tcp_downgrade(
     c: Clock,
     r: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let (auth_clock, take auth_hand0) = provide.clock(0u64, 1767225600000u64)
     let mut auth_hand = take auth_hand0
@@ -911,7 +911,7 @@ fn plain_tcp_still_refuses_mac_and_tls_secrets(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let (
@@ -1023,7 +1023,7 @@ fn build_raw_post_with_fields(
     string.into_bytes(take wire)
 }
 
-fn send_all_unix(mut output: WriteHalf, data: Bytes, c: Clock, deadline: u64) waits {
+fn send_all_unix(mut output: WriteHalf, data: Bytes, c: Clock, deadline: u64) {
     let empty: Bytes = list.new()
     let mut sent = 0u64
     while sent < list.len(data) {
@@ -1036,7 +1036,7 @@ fn send_all_unix(mut output: WriteHalf, data: Bytes, c: Clock, deadline: u64) wa
     }
 }
 
-fn read_status_unix(mut input: ReadHalf, c: Clock, deadline: u64) -> u16 waits {
+fn read_status_unix(mut input: ReadHalf, c: Clock, deadline: u64) -> u16 {
     let mut reader = result.unwrap(std.http_client.reader())
     let mut wire: Bytes = list.with_capacity(8192)
     loop {
@@ -1118,7 +1118,7 @@ fn serve_unix_refuses_slow_body_replay_rollback_header_presence_and_sweep_oom(
     c: Clock,
     r: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 10000)
     let (auth_clock, take auth_hand0) = provide.clock(0u64, 1767225600000u64)
     let mut auth_hand = take auth_hand0
@@ -1174,7 +1174,7 @@ fn serve_unix_refuses_slow_body_replay_rollback_header_presence_and_sweep_oom(
     )
     let path = "mcp-local-4548r.sock"
     let first = recorded_local_wire(alice_mac, auth_clock, r, "first", None)
-    {
+   {
         // Observe the tool effect before dropping the connection without reading its reply.
         let socket = result.unwrap(host.connect_unix(n, "mcp", path, At(c, end)))
         let (take input, take out) = net.split(take socket)

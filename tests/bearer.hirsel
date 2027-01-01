@@ -95,7 +95,7 @@ type ObservedCaller: send {
 fn admit_bearer(
     verified: runner.jwtbind.Verified,
     app: BearerFixture,
-) -> Option[ObservedCaller] waits {
+) -> Option[ObservedCaller] {
     if let Asks(policy) = view app.policy {
         let Ok(claims) = rpc.object(verified.claims.json) else {
             return None
@@ -118,7 +118,7 @@ fn admit_bearer(
 
 // The stub policy service: "g-allowed" is granted, every other grant is revoked. Ends when every
 // connection has dropped its sender.
-fn policy_service(take asks: Receiver[PolicyAsk]) waits {
+fn policy_service(take asks: Receiver[PolicyAsk]) {
     while let Ok(take ask) = channel.receive(asks) {
         let PolicyAsk(grant_id: take grant_id, reply: take reply) = take ask
         let _ = channel.send(reply, grant_id == "g-allowed")
@@ -175,7 +175,7 @@ fn whoami_tools(caller: server.Caller[ObservedCaller]) -> List[server.Tool[Obser
     take tools
 }
 
-fn serve_bearer(take job: (LiveServer, runner.jwtbind.PublicGrant, BearerFixture)) waits {
+fn serve_bearer(take job: (LiveServer, runner.jwtbind.PublicGrant, BearerFixture)) {
     let (take live, take grant, take fixture) = take job
     let LiveServer(
         listener: take listener,
@@ -285,7 +285,7 @@ fn assert_no_tool_calls(seen: Receiver[String]) {
 }
 
 @test
-fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (seed_clock, take hand) = provide.clock(0u64, BEFORE_E_MS)
     let issuer = runner.jwtbind.issuer_defaults(
         string.from(BEARER_ISS),
@@ -438,7 +438,7 @@ fn bearer_admission(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
 // challenge. Each refusal of a valid token comes from the policy's answer or the missing claim,
 // not from runner.jwtbind.
 @test
-fn bearer_admit_waits_on_claim_policy(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn bearer_admit_waits_on_claim_policy(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (seed_clock, take hand) = provide.clock(0u64, BEFORE_E_MS)
     let issuer = runner.jwtbind.issuer_defaults(
         string.from(BEARER_ISS),

@@ -40,7 +40,7 @@ fn with_id(body: String, id: Option[rpc.Id]) -> String {
 
 /// Answers one connection per entry and returns, for each, the HTTP method, the JSON-RPC
 /// method (or the id a result answers) and the session it named.
-fn play(take job: Script) -> String waits {
+fn play(take job: Script) -> String {
     let Script(listener: take site, clock, deadline, answers) = take job
     let until = At(clock, deadline)
     let mut listener = take site
@@ -136,7 +136,7 @@ fn failed_with[T](outcome: Result[T, errors.McpError], code: errors.SdkErrorCode
 /// InitializeResult response), "Ping" (the receiver MUST respond), "Version Negotiation" (the
 /// client SHOULD disconnect), and the SSE rule that an event's type picks its listener.
 @test
-fn session_client_follows_its_peer(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn session_client_follows_its_peer(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let mut assigned = string.from(JSON_FIELDS)
     string.push(mut assigned, "Mcp-Session-Id: first\r\n")
@@ -188,7 +188,7 @@ fn session_client_follows_its_peer(n: Net, c: Clock, tasks: Tasks) -> Result[(),
 /// bug: a stream that ends early names a long `retry`, and the request outlives its timeout.
 /// oracle: "Timeouts": the sender stops waiting once its timeout passes.
 @test
-fn resumption_keeps_the_request_deadline(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn resumption_keeps_the_request_deadline(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let peer = task.spawn(
         tasks,
@@ -218,7 +218,7 @@ fn redirects_keep_session_and_bearer_at_their_peer(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let (mut elsewhere, other) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let mut moved = string.from("Location: http://127.0.0.1:")
@@ -292,7 +292,7 @@ type Hangup: send {
 
 /// Answers a request and closes the idle connection. On the next connection it answers a request,
 /// then reads another and closes without an answer. Returns the requests each connection carried.
-fn hang_up(take job: Hangup) -> String waits {
+fn hang_up(take job: Hangup) -> String {
     let Hangup(listener: take site, clock, deadline, idle_closed) = take job
     let mut listener = take site
     let until = At(clock, deadline)
@@ -354,7 +354,7 @@ fn a_kept_connection_sends_each_request_once(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let end = host.mono_ns(c) + 20000000000
     let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let (closing, closed): (Sender[()], Receiver[()]) = channel.new(1)
@@ -419,7 +419,7 @@ fn ping_session(
     endpoint: streamable_http.Endpoint,
     mut session: streamable_http.Session,
     end: u64,
-) -> Result[streamable_http.Reply, streamable_http.Error] waits {
+) -> Result[streamable_http.Reply, streamable_http.Error] {
     streamable_http.call(
         n,
         c,
@@ -443,7 +443,7 @@ type Held: send {
     session: Sender[String],
 }
 
-fn call_hold(take job: Held) waits {
+fn call_hold(take job: Held) {
     let mut cl = scripted_client(job.net, job.clock, job.address)
     if let Ok(_) = streamable_http.http_client_connect(mut cl) {
         let _ = channel.send(job.session, option.unwrap(clone(cl.session_id)))
@@ -470,7 +470,7 @@ fn holding_server() -> server.McpServer {
         fn(
             _args: Map[String, json_value.JsonValue],
             mut _ctx: server.RequestContext,
-        ) -> Result[types.CallToolResult, errors.ProtocolError] waits {
+        ) -> Result[types.CallToolResult, errors.ProtocolError] {
             let (open, never): (Sender[u64], Receiver[u64]) = channel.new(1)
             let _ = channel.receive(never)
             drop(take open)
@@ -484,7 +484,7 @@ fn holding_server() -> server.McpServer {
 /// session is served.
 /// oracle: "Multiple Connections": a refused message is answered, here with 503.
 @test
-fn a_full_inbox_is_refused(n: Net, c: Clock, tasks: Tasks, random: Random) -> Result[(), ()] waits {
+fn a_full_inbox_is_refused(n: Net, c: Clock, tasks: Tasks, random: Random) -> Result[(), ()] {
     let (quiet, _) = provide.stderr(bytes 0, None)
     let running = result
         .unwrap(streamable_http.start_server(
@@ -540,7 +540,7 @@ type Refuser: send {
     end: transport.TransportChannel,
 }
 
-fn refuse_version(take job: Refuser) -> bool waits {
+fn refuse_version(take job: Refuser) -> bool {
     let Ok(Request(req)) = transport.receive(job.end) else {
         return false
     }
@@ -560,7 +560,7 @@ fn refuse_version(take job: Refuser) -> bool waits {
 /// waits for it forever.
 /// oracle: "Version Negotiation": the client SHOULD disconnect.
 @test
-fn a_refused_version_closes_the_transport(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn a_refused_version_closes_the_transport(c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (take near, take far) = transport.in_memory_pair(4)
     let peer = task.spawn(tasks, bytes 1048576, Refuser(clock: c, end: take far), refuse_version)
     let mut cl = client.new(types.implementation("scripted", "1"), client.default_options())
@@ -572,7 +572,7 @@ fn a_refused_version_closes_the_transport(c: Clock, tasks: Tasks) -> Result[(), 
     Ok(())
 }
 
-fn flood(take job: Script) -> bool waits {
+fn flood(take job: Script) -> bool {
     let Script(listener: take site, clock, deadline, ..) = take job
     let until = At(clock, deadline)
     let mut listener = take site
@@ -623,7 +623,7 @@ fn flood(take job: Script) -> bool waits {
 /// client connected in the middle of it.
 /// oracle: the framing rule that messages are delimited by newlines, and the buffer's limit.
 @test
-fn an_oversized_line_closes_the_pipe(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn an_oversized_line_closes_the_pipe(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 1))
     let end = host.mono_ns(c) + 30000000000
     let peer = task.spawn(

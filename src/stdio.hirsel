@@ -122,7 +122,7 @@ pub fn read_buffer_read_message(
 pub fn write_stdout_message(
     out: Stdout,
     msg: types.JsonRpcMessage,
-) -> Result[(), StdioError] waits {
+) -> Result[(), StdioError] {
     let line = serialize_message(msg)
     match stdout.write(out, line) {
         Ok(()) => Ok(()),
@@ -136,7 +136,7 @@ pub fn read_stdin_message(
     input: Stdin,
     mut rb: ReadBuffer,
     until: Until,
-) -> Result[Option[types.JsonRpcMessage], StdioError] waits {
+) -> Result[Option[types.JsonRpcMessage], StdioError] {
     loop {
         if let Some(take msg) = read_buffer_read_message(mut rb)? {
             return Ok(Some(take msg))
@@ -157,7 +157,7 @@ pub fn read_stdin_message(
 pub fn write_pipe_message(
     mut writer: WriteHalf,
     msg: types.JsonRpcMessage,
-) -> Result[(), StdioError] waits {
+) -> Result[(), StdioError] {
     let line = serialize_message(msg)
     let data = string.as_bytes(line)
     let end = list.len(data)
@@ -180,7 +180,7 @@ pub fn read_pipe_message(
     mut reader: ReadHalf,
     mut rb: ReadBuffer,
     until: Until,
-) -> Result[Option[types.JsonRpcMessage], StdioError] waits {
+) -> Result[Option[types.JsonRpcMessage], StdioError] {
     loop {
         if let Some(take msg) = read_buffer_read_message(mut rb)? {
             return Ok(Some(take msg))

@@ -355,7 +355,7 @@ fn run_stdio_client_failures(
     out_cap: Stdout,
     err_cap: Stderr,
     clock_cap: Clock,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let mut cl = mcp.client.new(
         mcp.types.implementation("hirsel-failure-client", "0.1.0"),
         mcp.client.default_options(),
@@ -417,7 +417,7 @@ fn run_http_client_failures(
     out_cap: Stdout,
     net_cap: Net,
     clock_cap: Clock,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let parsed_port: Result[u16, ParseError] = int.parse(port_str)
     let Ok(port) = parsed_port else {
         return Error(Exit(status: 2))
@@ -462,7 +462,7 @@ fn run_http_client_failures(
     Ok(())
 }
 
-fn run_stdio_client(in_cap: Stdin, out_cap: Stdout, err_cap: Stderr) -> Result[(), Exit] waits {
+fn run_stdio_client(in_cap: Stdin, out_cap: Stdout, err_cap: Stderr) -> Result[(), Exit] {
     let mut cl = mcp.client.new(
         mcp.types.implementation("hirsel-conformance-client", "0.1.0"),
         mcp.client.default_options(),
@@ -588,7 +588,7 @@ fn run_http_server_mode(
     tasks_cap: Tasks,
     err_cap: Stderr,
     rand_cap: Random,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let parsed_port: Result[u16, ParseError] = int.parse(port_str)
     let port: u16 = match parsed_port {
         Ok(p) => p,
@@ -677,7 +677,7 @@ fn run_http_client_mode(
     out_cap: Stdout,
     net_cap: Net,
     clock_cap: Clock,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let parsed_port: Result[u16, ParseError] = int.parse(port_str)
     let Ok(port) = parsed_port else {
         return Error(Exit(status: 2))
@@ -1160,7 +1160,7 @@ fn oracle_handle_query(line: String) -> String {
     json_value.stringify_object(out)
 }
 
-fn run_oracle(in_cap: Stdin, out_cap: Stdout) -> Result[(), Exit] waits {
+fn run_oracle(in_cap: Stdin, out_cap: Stdout) -> Result[(), Exit] {
     let mut buf: Bytes = list.new()
     loop {
         let mut chunk: Bytes = list.with_capacity(4096)
@@ -1216,7 +1216,7 @@ fn run_conformance_client(
     clock_cap: Clock,
     tasks_cap: Tasks,
     out_cap: Stdout,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let Some(rest) = string.strip_prefix(url, "http://") else {
         return Error(Exit(status: 2))
     }
@@ -1311,7 +1311,7 @@ pub fn main(
     clock_cap: Clock,
     tasks_cap: Tasks,
     rand_cap: Random,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let Some(cmd) = args.get(argv, 0) else {
         let _ = stderr.write(
             err_cap,
@@ -1426,7 +1426,7 @@ fn parsed_object(text: String) -> Map[String, json_value.JsonValue] {
 fn log_info(
     mut ctx: mcp.server.RequestContext,
     text: String,
-) -> Result[(), mcp.errors.ProtocolError] waits {
+) -> Result[(), mcp.errors.ProtocolError] {
     mcp.server.log(mut ctx, Info, None, json_value.from_str(text))
 }
 
@@ -1437,7 +1437,7 @@ fn elicit_report(
     message: String,
     schema: String,
     prefix: String,
-) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
     let params: mcp.types.ElicitRequestParams = FormElicit(
         message: string.from(message),
         requested_schema: parsed_object(schema),
@@ -1472,7 +1472,7 @@ fn register_context_tools(mut srv: mcp.server.McpServer) {
         fn(
             _args: Map[String, json_value.JsonValue],
             mut ctx: mcp.server.RequestContext,
-        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             mcp.server.close_sse_stream(ctx)?
             Ok(mcp.types.call_tool_text("Reconnection test completed successfully."))
         },
@@ -1488,7 +1488,7 @@ fn register_context_tools(mut srv: mcp.server.McpServer) {
         fn(
             _args: Map[String, json_value.JsonValue],
             mut ctx: mcp.server.RequestContext,
-        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             log_info(mut ctx, "Tool execution started")?
             log_info(mut ctx, "Tool processing data")?
             log_info(mut ctx, "Tool execution completed")?
@@ -1506,7 +1506,7 @@ fn register_context_tools(mut srv: mcp.server.McpServer) {
         fn(
             _args: Map[String, json_value.JsonValue],
             mut ctx: mcp.server.RequestContext,
-        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             mcp.server.report_progress(mut ctx, 0.0, Some(100.0), Some("Completed step 0 of 100"))?
             mcp.server.report_progress(
                 mut ctx,
@@ -1534,7 +1534,7 @@ fn register_context_tools(mut srv: mcp.server.McpServer) {
         fn(
             args: Map[String, json_value.JsonValue],
             mut ctx: mcp.server.RequestContext,
-        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             let prompt = match json_value.obj_get_str(args, "prompt") {
                 Some(take p) => take p,
                 None => string.from(""),
@@ -1570,7 +1570,7 @@ fn register_context_tools(mut srv: mcp.server.McpServer) {
         fn(
             args: Map[String, json_value.JsonValue],
             mut ctx: mcp.server.RequestContext,
-        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             let message = match json_value.obj_get_str(args, "message") {
                 Some(take m) => take m,
                 None => string.from(""),
@@ -1589,7 +1589,7 @@ fn register_context_tools(mut srv: mcp.server.McpServer) {
         fn(
             _args: Map[String, json_value.JsonValue],
             mut ctx: mcp.server.RequestContext,
-        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             elicit_report(
                 mut ctx,
                 "Please review and update the form fields with defaults",
@@ -1609,7 +1609,7 @@ fn register_context_tools(mut srv: mcp.server.McpServer) {
         fn(
             _args: Map[String, json_value.JsonValue],
             mut ctx: mcp.server.RequestContext,
-        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] waits {
+        ) -> Result[mcp.types.CallToolResult, mcp.errors.ProtocolError] {
             elicit_report(
                 mut ctx,
                 "Please select options from the enum fields",

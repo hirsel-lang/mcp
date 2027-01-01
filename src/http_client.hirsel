@@ -108,7 +108,7 @@ type Kept: send {
 
 /// Takes the kept connection if it reaches the same peer and the server has neither closed it
 /// nor sent anything since its last response. Otherwise closes it.
-fn checkout(mut kept: Option[Kept], wanted: Reach) -> Option[std.http_client.Connection] waits {
+fn checkout(mut kept: Option[Kept], wanted: Reach) -> Option[std.http_client.Connection] {
     let Some(Kept(reach: take held, connection: take idle)) = replace(mut kept, None) else {
         return None
     }
@@ -198,7 +198,7 @@ fn open(
     target: Endpoint,
     request: std.http_client.Request,
     deadline: u64,
-) -> Result[std.http_client.Connection, Error] waits {
+) -> Result[std.http_client.Connection, Error] {
     if let Some(take idle) = checkout(mut kept, reach(target)) {
         let mut connection = take idle
         if let Error(e) = std.http_client.start(mut connection, request, deadline) {
@@ -278,7 +278,7 @@ fn response_media(head: std.http_client.ResponseHead, expected: String) -> bool 
 fn read_fragment(
     mut connection: std.http_client.Connection,
     mut input: Bytes,
-) -> Result[u64, Error] waits {
+) -> Result[u64, Error] {
     match std.http_client.read(mut connection, mut input) {
         Ok(n) => Ok(n),
         Error(e) => Error(Transport(e)),
@@ -359,8 +359,8 @@ fn read_events(
     stateless_result: bool,
     event_max: u64,
     on_notice: scoped fn(Notice) -> bool,
-    answer: scoped fn(String) waits,
-) -> Result[String, Error] waits {
+    answer: scoped fn(String),
+) -> Result[String, Error] {
     let mut decoder = std.sse.decoder(event_max)
     let mut asked: List[String] = list.new()
     let mut chunk: Bytes = list.with_capacity(8192)
@@ -455,7 +455,7 @@ fn post(
     event_max: u64,
     deadline: u64,
     on_notice: scoped fn(Notice) -> bool,
-) -> Result[Reply, Error] waits {
+) -> Result[Reply, Error] {
     let stateless_mode = session.version == rpc.REVISION
     let mut params = take params_fields
     if stateless_mode {
@@ -532,7 +532,7 @@ fn transmit(
     event_max: u64,
     deadline: u64,
     on_notice: scoped fn(Notice) -> bool,
-) -> Result[Reply, Error] waits {
+) -> Result[Reply, Error] {
     let stateless_mode = session.version == rpc.REVISION
     let answering = shared(bearer)
     let mut headers: List[std.http_client.Header] = list.new()
@@ -660,7 +660,7 @@ fn transmit(
             stateless_mode,
             event_max,
             on_notice,
-            scoped fn(reply: String) waits {
+            scoped fn(reply: String) {
                 let _ = transmit(
                     n,
                     clock,
@@ -773,7 +773,7 @@ fn initialize(
     body_max: u64,
     event_max: u64,
     deadline: u64,
-) -> Result[Session, Error] waits {
+) -> Result[Session, Error] {
     let mut opening = Session(
         identity: rpc.Identity(
             name: string.from(identity.name),
@@ -856,7 +856,7 @@ pub fn connect(
     body_max: u64,
     event_max: u64,
     deadline: u64,
-) -> Result[Session, Error] waits {
+) -> Result[Session, Error] {
     let mut probing = per_request(identity)
     let probe = post(
         n,
@@ -970,7 +970,7 @@ pub fn call(
     event_max: u64,
     deadline: u64,
     on_notice: scoped fn(Notice) -> bool,
-) -> Result[Reply, Error] waits {
+) -> Result[Reply, Error] {
     post(
         n,
         clock,
@@ -1005,7 +1005,7 @@ pub fn call_tool(
     event_max: u64,
     deadline: u64,
     on_notice: scoped fn(Notice) -> bool,
-) -> Result[Reply, Error] waits {
+) -> Result[Reply, Error] {
     if let Error(_) = rpc.object(arguments) {
         return Error(InvalidRequest)
     }

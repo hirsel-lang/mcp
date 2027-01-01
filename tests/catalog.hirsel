@@ -19,14 +19,14 @@ fn answer(name: String, _arguments: NoArguments, _caller: server.Caller[()]) -> 
 }
 
 // Lists `first`, and `second` once the tool file names it.
-fn counted_tools(directory: Dir, path: String) -> List[server.Tool[()]] waits {
+fn counted_tools(directory: Dir, path: String) -> List[server.Tool[()]] {
     let mut loads = result.unwrap(std.file.open(directory, loads_file(path), Append))
     result.unwrap(std.file.write_all(mut loads, b"."))
     result.unwrap(std.file.close(take loads))
     let mut names = string.new()
     result.unwrap(std.file.read_string(directory, mut names, path))
     let mut tools: List[server.Tool[()]] = list.new()
-    let handler: fn(String, NoArguments, server.Caller[()]) -> server.ToolReply waits = answer
+    let handler: fn(String, NoArguments, server.Caller[()]) -> server.ToolReply = answer
     let first: std.json.Format[NoArguments] = result.unwrap(std.json.interop(IgnoreUnknown))
     list.push(
         mut tools,
@@ -56,20 +56,20 @@ fn counted_tools(directory: Dir, path: String) -> List[server.Tool[()]] waits {
     take tools
 }
 
-fn write_catalog(directory: Dir, path: String, text: String) waits {
+fn write_catalog(directory: Dir, path: String, text: String) {
     let mut file = result.unwrap(std.file.open(directory, path, Write))
     result.unwrap(std.file.write_all(mut file, string.as_bytes(text)))
     result.unwrap(std.file.close(take file))
 }
 
-fn load_count(directory: Dir, path: String) -> u64 waits {
+fn load_count(directory: Dir, path: String) -> u64 {
     match std.dir.stat(directory, loads_file(path)) {
         Ok(stat) => stat.size,
         Error(_) => 0,
     }
 }
 
-fn serve_catalog(take job: (LiveServer, server.Catalog[()])) waits {
+fn serve_catalog(take job: (LiveServer, server.Catalog[()])) {
     let (take live, take source) = take job
     let LiveServer(
         listener: take listener,
@@ -114,7 +114,7 @@ fn serve_catalog(take job: (LiveServer, server.Catalog[()])) waits {
 }
 
 // Rewrites the tool file once the subscription is acknowledged.
-fn rewrite_on_ack(take job: (Dir, Receiver[()])) waits {
+fn rewrite_on_ack(take job: (Dir, Receiver[()])) {
     let (directory, take ready) = take job
     if let Ok(()) = channel.receive(ready) {
         write_catalog(directory, CATALOG_FILE, "first second")
@@ -128,7 +128,7 @@ fn catalog_call(
     mut session: streamable_http.Session,
     method: String,
     input: String,
-) -> String waits {
+) -> String {
     let reply = result
         .unwrap(streamable_http.call(
         n,
@@ -177,7 +177,7 @@ fn start_catalog(
     c: Clock,
     tasks: Tasks,
     take config: server.Catalog[()],
-) -> (streamable_http.Endpoint, streamable_http.Session, Sender[u64], Task[()], Task[()]) waits {
+) -> (streamable_http.Endpoint, streamable_http.Session, Sender[u64], Task[()], Task[()]) {
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let mut authority = string.from("127.0.0.1:")
     string.push(mut authority, "\(address.port)")
@@ -222,7 +222,7 @@ fn dynamic_catalog_reloads_only_on_change(
     c: Clock,
     tasks: Tasks,
     directory: Dir,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     write_catalog(directory, loads_file(CATALOG_FILE), "")
     write_catalog(directory, CATALOG_FILE, "first")
     let (
@@ -311,7 +311,7 @@ fn dynamic_catalog_reloads_only_on_change(
     Ok(())
 }
 
-fn serve_catalog_disk(take mount: (Clock, Served[DirOp])) waits {
+fn serve_catalog_disk(take mount: (Clock, Served[DirOp])) {
     let (frozen, take port) = take mount
     let mut image = std.sim.fs.new()
     let mut plan = std.sim.world.plan(0)
@@ -324,14 +324,14 @@ fn fixed_catalog_builds_once(
     c: Clock,
     tasks: Tasks,
     directory: Dir,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     write_catalog(directory, loads_file(FIXED_FILE), "")
     write_catalog(directory, FIXED_FILE, "first")
     let fixed = result
         .unwrap(server.fixed(
         CATALOG_MEMORY,
         CATALOG_MEMORY,
-        fn() -> List[server.Tool[()]] waits {
+        fn() -> List[server.Tool[()]] {
             counted_tools(directory, FIXED_FILE)
         },
     ))
@@ -358,7 +358,7 @@ fn catalog_reloads_after_same_size_and_mtime_rename(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let (directory, take port) = provide.dir(bytes 65536)
     let (frozen, _hand) = provide.clock(1000, 0)
     let _disk = task.spawn(tasks, bytes 1048576, (frozen, take port), serve_catalog_disk)

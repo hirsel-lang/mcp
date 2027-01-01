@@ -147,7 +147,7 @@ fn sim_receive(
     until: Until,
     mut wire: Bytes,
     mut h: std.http1.Head,
-) -> Option[String] waits {
+) -> Option[String] {
     loop {
         match std.http1.request(wire, mut h) {
             Complete => break,
@@ -186,7 +186,7 @@ fn sim_receive(
     Some(take body)
 }
 
-fn sim_send(mut output: WriteHalf, response: Bytes, until: Until) -> bool waits {
+fn sim_send(mut output: WriteHalf, response: Bytes, until: Until) -> bool {
     let mut sent: u64 = 0
     while sent < list.len(response) {
         let Ok(
@@ -212,7 +212,7 @@ fn sim_exchange(
     until: Until,
     mut phase: u8,
     mut log: String,
-) -> bool waits {
+) -> bool {
     let Ok((sock, _)) = host.accept(mut listener, until) else {
         return false
     }
@@ -238,7 +238,7 @@ fn sim_exchange(
     sim_send(mut output, response, until)
 }
 
-fn sim_serve(take job: Sim) -> String waits {
+fn sim_serve(take job: Sim) -> String {
     let Sim(listener: take site, clock, deadline) = take job
     let until = At(clock, deadline)
     let mut listener = take site
@@ -262,7 +262,7 @@ fn sim_notice(notice: streamable_http.Notice) -> bool {
 // server enforces them; the 2026-07-28 x-mcp-header rule that a number-typed
 // parameter makes the definition invalid.
 @test
-fn legacy_session_handshake(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn legacy_session_handshake(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let end = host.mono_ns(c) + 5000000000
     let server = task.spawn(
@@ -430,7 +430,7 @@ type FixtureContext: send {
     path: String,
 }
 
-fn read_fixture(ctx: FixtureContext) -> Result[String, ()] waits {
+fn read_fixture(ctx: FixtureContext) -> Result[String, ()] {
     let mut input = std.file.open(ctx.directory, ctx.path, Read) ?=> |_| ()
     let mut buffer: Bytes = list.with_capacity(128)
     loop {
@@ -452,7 +452,7 @@ fn fixture_weather(
     mut call: server.Call,
     c: Clock,
     caller: server.Caller[FixtureContext],
-) -> server.Step waits {
+) -> server.Step {
     if list.len(call.scratch) == 0 {
         list.push(mut call.scratch, 1u8)
         return Progress(1, Some(2), None)
@@ -463,7 +463,7 @@ fn fixture_weather(
     }
 }
 
-fn serve_fixture(take job: (LiveServer, Dir)) waits {
+fn serve_fixture(take job: (LiveServer, Dir)) {
     let (take live, directory) = take job
     serve_weather_with(
         take live,
@@ -494,7 +494,7 @@ fn live_config() -> std.http.Config {
     take cfg
 }
 
-fn serve_weather(take job: LiveServer) waits {
+fn serve_weather(take job: LiveServer) {
     serve_weather_with(
         take job,
         fn() -> List[server.Tool[()]] {
@@ -514,7 +514,7 @@ fn weather_tools[Ctx: send](
         mut server.Call,
         Clock,
         server.Caller[Ctx],
-    ) -> server.Step waits,
+    ) -> server.Step,
 ) -> List[server.Tool[Ctx]] {
     let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop(IgnoreUnknown))
     let refusal_format: std.json.Format[
@@ -524,7 +524,7 @@ fn weather_tools[Ctx: send](
         String,
         WeatherInput,
         server.Caller[Ctx],
-    ) -> server.ToolReply waits = refused_weather
+    ) -> server.ToolReply = refused_weather
     let mut tools: List[server.Tool[Ctx]] = list.new()
     list.push(
         mut tools,
@@ -555,8 +555,8 @@ fn serve_weather_with[App: send, Ctx: send](
     take job: LiveServer,
     tools: fn() -> List[server.Tool[Ctx]],
     make: scoped[view] fn() -> App,
-    verify: fn(Option[String], App) -> Option[server.Admitted[Ctx]] waits,
-) waits {
+    verify: fn(Option[String], App) -> Option[server.Admitted[Ctx]],
+) {
     let LiveServer(
         listener: take listener,
         clock,
@@ -631,7 +631,7 @@ fn wire_request(
     version: Option[String],
     session: Option[String],
     modern: bool,
-) -> WireReply waits {
+) -> WireReply {
     let mut headers: List[std.http_client.Header] = list.new()
     wire_header(mut headers, "Connection", "close")
     wire_header(mut headers, "Accept", "application/json, text/event-stream")
@@ -707,7 +707,7 @@ fn wire_request(
     )
 }
 
-fn open_weather_session(peer: WirePeer, request: String, expected_version: String) -> String waits {
+fn open_weather_session(peer: WirePeer, request: String, expected_version: String) -> String {
     let opened = wire_request(peer, "POST", request, None, None, false)
     if opened.status != 200 || opened.media != Some("application/json") {
         fail("initialize did not return a JSON HTTP 200")
@@ -814,7 +814,7 @@ fn expect_tool_text(reply: WireReply, modern: bool, expected: String, progress: 
 // Oracle: 2025-06-18 Initialization, 2025-11-25 Streamable HTTP Session Management,
 // and the New York tools/call examples in both 2025-06-18 and 2026-07-28.
 @test
-fn server_session_and_per_request(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn server_session_and_per_request(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let mut authority = string.from("127.0.0.1:")
@@ -915,7 +915,7 @@ fn tool_context_reads_fixture(
     c: Clock,
     tasks: Tasks,
     directory: Dir,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let expected = "Weather from the test directory\n"
     let mut file = result.unwrap(std.file.open(directory, "weather.txt", Write))
     result.unwrap(std.file.write_all(mut file, string.as_bytes(expected)))

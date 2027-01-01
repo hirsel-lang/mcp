@@ -55,7 +55,7 @@ fn mcp_route(
     scratch: Region,
     mut resp: std.http.Responder,
     app: AppConnection,
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     server.handle(req, scratch, mut resp, app.mcp)
 }
 
@@ -68,7 +68,7 @@ fn app_route(
     Ok(Reply(std.http.response(200, std.http.copy_bytes(string.as_bytes(app.title)), false)?))
 }
 
-fn accept_socket(take socket: std.upgrade.Taken) waits {
+fn accept_socket(take socket: std.upgrade.Taken) {
     let started: Result[
         std.upgrade.Started[()],
         std.upgrade.StartError,
@@ -111,7 +111,7 @@ fn app_tools() -> List[server.Tool[DocumentContext]] {
     take tools
 }
 
-fn serve_app(take job: (LiveServer, Sender[(Principal, u32)])) waits {
+fn serve_app(take job: (LiveServer, Sender[(Principal, u32)])) {
     let (take live, take calls) = take job
     let LiveServer(
         listener: take listener,
@@ -185,7 +185,7 @@ fn serve_app(take job: (LiveServer, Sender[(Principal, u32)])) waits {
     ))
 }
 
-fn expect_upgrade(peer: WirePeer) waits {
+fn expect_upgrade(peer: WirePeer) {
     let until = At(peer.clock, peer.deadline)
     let (
         take read_half,
@@ -231,7 +231,7 @@ fn expect_upgrade(peer: WirePeer) waits {
 }
 
 @test
-fn principals_share_one_listener(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn principals_share_one_listener(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let mut authority = string.from("127.0.0.1:")

@@ -59,12 +59,12 @@ pub fn tool[A: codec + buildable + send, Ctx: send](
             Streamed(
                 step,
             ) => Ok(StreamedCall(
-                fn(mut call: Call, clock: Clock, caller: Caller[Ctx]) -> Step waits {
+                fn(mut call: Call, clock: Clock, caller: Caller[Ctx]) -> Step {
                     step(dispatched, arguments, mut call, clock, caller)
                 },
             )),
             Immediate(run) => Ok(ImmediateCall(
-                fn(caller: Caller[Ctx]) -> ToolReply waits {
+                fn(caller: Caller[Ctx]) -> ToolReply {
                     run(dispatched, arguments, caller)
                 },
             )),
@@ -195,8 +195,8 @@ type Shelf[Ctx: send]: send {
 pub fn fixed[Ctx: send](
     catalog_bytes: u64,
     arguments_bytes: u64,
-    load: scoped[view] fn() -> List[Tool[Ctx]] waits,
-) -> Result[Catalog[Ctx], Capacity] waits {
+    load: scoped[view] fn() -> List[Tool[Ctx]],
+) -> Result[Catalog[Ctx], Capacity] {
     let built = bound bytes catalog_bytes {
         snapshot(load())
     }?
@@ -254,7 +254,7 @@ fn loaded_snapshot[Ctx: send](
 }
 
 // Reloads the catalog when the tool file's stat differs from the last load's.
-fn refresh[Ctx: send](mut shelf: Shelf[Ctx], source: Watched[Ctx], catalog_bytes: u64) waits {
+fn refresh[Ctx: send](mut shelf: Shelf[Ctx], source: Watched[Ctx], catalog_bytes: u64) {
     let seen = match std.dir.stat(source.directory, source.path) {
         Ok(stat) => Some((stat.size, stat.modified_ns, stat.inode)),
         Error(_) => None,
@@ -327,7 +327,7 @@ fn lookup_of[Ctx: send](take result: Result[Prepared[Ctx], std.json.TypedError])
     }
 }
 
-fn keep[Ctx: send](take job: (Receiver[Ask[Ctx]], Catalog[Ctx])) waits {
+fn keep[Ctx: send](take job: (Receiver[Ask[Ctx]], Catalog[Ctx])) {
     let (take asks, take config) = take job
     let Catalog(source: take source, catalog_bytes, arguments_bytes) = take config
     let mut held: Shelf[Ctx] = Shelf(snapshot: None, loaded: false, stamp: None, generation: 0)
@@ -390,7 +390,7 @@ fn ask_decode[Ctx: send](
     name: String,
     arguments: String,
     take caller: Caller[Ctx],
-) -> Result[(Lookup[Ctx], Caller[Ctx]), ()] waits {
+) -> Result[(Lookup[Ctx], Caller[Ctx]), ()] {
     let (
         to,
         from,
@@ -413,7 +413,7 @@ fn ask_decode[Ctx: send](
 fn ask_listing[Ctx: send](
     owner: Sender[Ask[Ctx]],
     take caller: Caller[Ctx],
-) -> Result[Option[String], ()] waits {
+) -> Result[Option[String], ()] {
     let (to, from): (Sender[Option[String]], Receiver[Option[String]]) = channel.new(1)
     if let Error(_) = channel.send(owner, Listing(take caller, take to)) {
         return Error(())
@@ -424,7 +424,7 @@ fn ask_listing[Ctx: send](
     }
 }
 
-fn ask_generation[Ctx: send](owner: Sender[Ask[Ctx]]) -> Option[u64] waits {
+fn ask_generation[Ctx: send](owner: Sender[Ask[Ctx]]) -> Option[u64] {
     let (to, from): (Sender[u64], Receiver[u64]) = channel.new(1)
     if let Error(_) = channel.send(owner, Generation(take to)) {
         return None
@@ -451,7 +451,7 @@ pub fn connection[App: send, Ctx: send](
     registry: sessions.Registry,
     tools: Tools[Ctx],
     take app: App,
-    verify: fn(Option[String], App) -> Option[Admitted[Ctx]] waits,
+    verify: fn(Option[String], App) -> Option[Admitted[Ctx]],
 ) -> std.http.ConnectionPlan[Endpoint[App, Ctx], Receiver[Invocation[Ctx]]] {
     let (to, from): (Sender[Invocation[Ctx]], Receiver[Invocation[Ctx]]) = channel.new(1)
     let endpoint = Endpoint(
@@ -487,9 +487,9 @@ fn serve_ingress[App: send, Ctx: send](
     take registry: sessions.Registry,
     connection_bytes: u64,
     make_app: scoped[view] fn() -> App,
-    verify: fn(Option[String], App) -> Option[Admitted[Ctx]] waits,
+    verify: fn(Option[String], App) -> Option[Admitted[Ctx]],
     take stop: Option[Receiver[u64]],
-) -> Result[(), std.http.ServeError] waits {
+) -> Result[(), std.http.ServeError] {
     let (take tools, _owner) = match catalog(tasks, take source) {
         Ok(take started) => take started,
         Error(e) => return Error(Capacity(e)),
@@ -538,9 +538,9 @@ pub fn serve[App: send, Ctx: send](
     take registry: sessions.Registry,
     connection_bytes: u64,
     make_app: scoped[view] fn() -> App,
-    verify: fn(Option[String], App) -> Option[Admitted[Ctx]] waits,
+    verify: fn(Option[String], App) -> Option[Admitted[Ctx]],
     take stop: Option[Receiver[u64]],
-) -> Result[(), std.http.ServeError] waits {
+) -> Result[(), std.http.ServeError] {
     serve_ingress(
         Listeners(take listeners, None),
         clock,
@@ -564,7 +564,7 @@ pub fn serve[App: send, Ctx: send](
 pub type Local[App: send, Ctx: send]: send {
     verifier: local_auth.Verifier,
     app: App,
-    admit: fn(local_auth.Verified, App) -> Option[Ctx] waits,
+    admit: fn(local_auth.Verified, App) -> Option[Ctx],
 }
 
 fn unix_source(
@@ -600,7 +600,7 @@ pub fn mount_local[S: send](
         Region,
         mut std.http.Responder,
         S,
-    ) -> Result[std.http.Outcome, std.http.HandlerError] waits,
+    ) -> Result[std.http.Outcome, std.http.HandlerError],
 ) -> Result[(), std.router.AddError] {
     let mut post_route = std.router.raw(handler)
     post_route.body_max = Some(body_max)
@@ -632,9 +632,9 @@ pub fn serve_unix[App: send, Ctx: send](
     connection_bytes: u64,
     verifier: local_auth.Verifier,
     make_app: scoped[view] fn() -> App,
-    admit: fn(local_auth.Verified, App) -> Option[Ctx] waits,
+    admit: fn(local_auth.Verified, App) -> Option[Ctx],
     take stop: Option[Receiver[u64]],
-) -> Result[(), std.http.ServeError] waits {
+) -> Result[(), std.http.ServeError] {
     let mut local_state = take state
     if local_state.challenge == "" || local_state.challenge == "Bearer" {
         local_state.challenge = string.from(local_auth.CHALLENGE)
@@ -678,10 +678,10 @@ pub fn serve_https[App: send, Ctx: send](
     take registry: sessions.Registry,
     connection_bytes: u64,
     make_app: scoped[view] fn() -> App,
-    verify: fn(Option[String], App) -> Option[Admitted[Ctx]] waits,
+    verify: fn(Option[String], App) -> Option[Admitted[Ctx]],
     take tls: std.https.Server,
     take stop: Option[Receiver[u64]],
-) -> Result[(), std.http.ServeError] waits {
+) -> Result[(), std.http.ServeError] {
     serve_ingress(
         TlsListeners(take listeners, std.https.terminator(take tls), None),
         clock,
@@ -945,8 +945,8 @@ fn immediate_tool[Ctx: send](
     state: Server,
     id: rpc.Id,
     caller: Caller[Ctx],
-    handler: own[send] fn(Caller[Ctx]) -> ToolReply waits,
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+    handler: own[send] fn(Caller[Ctx]) -> ToolReply,
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let answered = bound steps state.producer_steps {
         bound bytes state.event_max {
             match handler(caller) {
@@ -994,7 +994,7 @@ type Job[Ctx: send]: send = Calling(ToolCall[Ctx]) | Listening(Watch[Ctx])
 type ToolCall[Ctx: send]: send {
     caller: Caller[Ctx],
     call: Call,
-    handler: own[send] fn(mut Call, Clock, Caller[Ctx]) -> Step waits,
+    handler: own[send] fn(mut Call, Clock, Caller[Ctx]) -> Step,
     id: rpc.Id,
     token: String,
     info: String
@@ -1007,7 +1007,7 @@ type ToolRun[Ctx: send]: send {
     last: Option[u64]
 }
 
-fn next_tool[Ctx: send](mut job: ToolRun[Ctx]) -> Result[Option[Bytes], std.sse.SseError] waits {
+fn next_tool[Ctx: send](mut job: ToolRun[Ctx]) -> Result[Option[Bytes], std.sse.SseError] {
     if job.done {
         return Ok(None)
     }
@@ -1057,7 +1057,7 @@ fn stream_source[Ctx: send](
     take seed: std.stream.Seed,
     clock: Clock,
     take invocation: Invocation[Ctx],
-) waits {
+) {
     let Invocation(job: take job) = take invocation
     match take job {
         Calling(take call) => {
@@ -1072,7 +1072,7 @@ fn stream_source[Ctx: send](
     }
 }
 
-pub fn drive[Ctx: send](take work: std.stream.Work, take invocation: Invocation[Ctx]) waits {
+pub fn drive[Ctx: send](take work: std.stream.Work, take invocation: Invocation[Ctx]) {
     std.stream.drive_contextual(take work, take invocation, stream_source)
 }
 
@@ -1138,7 +1138,7 @@ fn call_tool[Ctx: send](
     params: rpc.Fields,
     take caller: Caller[Ctx],
     offer: OfferInvocation[Ctx],
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let Some(take name) = rpc.field_text(params, "name") else {
         return failure(400, id, -32602, "Invalid tool name")
     }
@@ -1213,14 +1213,14 @@ type Watch[Ctx: send]: send {
     pending: bool
 }
 
-fn generation_now[Ctx: send](cursor: Watch[Ctx]) -> Option[u64] waits {
+fn generation_now[Ctx: send](cursor: Watch[Ctx]) -> Option[u64] {
     let Some(owner) = view cursor.owner else {
         return None
     }
     ask_generation(owner)
 }
 
-fn next_change[Ctx: send](mut cursor: Watch[Ctx]) -> Result[Option[Bytes], std.sse.SseError] waits {
+fn next_change[Ctx: send](mut cursor: Watch[Ctx]) -> Result[Option[Bytes], std.sse.SseError] {
     let enabled = match cursor.owner {
         Some(_) => true,
         None => false,
@@ -1315,7 +1315,7 @@ fn dispatch[Ctx: send](
     params: rpc.Fields,
     take caller: Caller[Ctx],
     offer: OfferInvocation[Ctx],
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let mut body: rpc.Fields = map.new()
     rpc.put(mut body, "_meta", server_info(state))
     match method {
@@ -1394,7 +1394,7 @@ fn initialize(
     id: rpc.Id,
     params: rpc.Fields,
     principal: Bytes,
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let Some(take requested) = rpc.field_text(params, "protocolVersion") else {
         return failure(400, id, -32602, "Missing protocol version")
     }
@@ -1441,7 +1441,7 @@ fn session_access(
     raw_id: Bytes,
     principal: Bytes,
     action: sessions.Action,
-) -> Result[(), u16] waits {
+) -> Result[(), u16] {
     if let Some(_) = std.http.field_at(req, b"mcp-session-id", 1) {
         return Error(400)
     }
@@ -1519,7 +1519,7 @@ pub fn handle_local[App: send, Ctx: send](
     _scratch: Region,
     mut responder: std.http.Responder,
     site: Endpoint[Local[App, Ctx], Ctx],
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     if std.http.transport_peer(req) != UnixPeer {
         return unauthorized(site.state)
     }
@@ -1628,7 +1628,7 @@ pub fn handle[App: send, Ctx: send](
     scratch: Region,
     mut responder: std.http.Responder,
     site: Endpoint[App, Ctx],
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     if !ok_headers(req, site.state) {
         return std.http.empty_reply(403, false)
     }
@@ -1658,7 +1658,7 @@ fn handle_admitted[Ctx: send](
     tools: Tools[Ctx],
     take admitted: Admitted[Ctx],
     offer: OfferInvocation[Ctx],
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     handle_admitted_body(req, mut responder, state, registry, tools, take admitted, None, offer)
 }
 
@@ -1671,7 +1671,7 @@ fn handle_admitted_body[Ctx: send](
     take admitted: Admitted[Ctx],
     take prefetched_body: Option[Bytes],
     offer: OfferInvocation[Ctx],
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let Admitted(principal: take principal, value: take value) = take admitted
     if std.http.method(req) != b"POST" {
         return other_method(req, registry, principal)
@@ -1749,7 +1749,7 @@ fn other_method(
     req: std.http.Request,
     registry: sessions.Registry,
     principal: Bytes,
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let mut allow = "POST"
     if let Some(id) = std.http.field(req, b"mcp-session-id") {
         let deleting = std.http.method(req) == b"DELETE"
@@ -1781,7 +1781,7 @@ pub fn mount[S: send](
         Region,
         mut std.http.Responder,
         S,
-    ) -> Result[std.http.Outcome, std.http.HandlerError] waits,
+    ) -> Result[std.http.Outcome, std.http.HandlerError],
 ) -> Result[(), std.router.AddError] {
     let mut route = std.router.raw(handler)
     route.body_max = Some(body_max)
@@ -1826,7 +1826,7 @@ fn connect_place(seed: PlaceEndpoint) -> PlaceEndpoint {
     ))
 }
 
-fn drive_place(take work: std.stream.Work, take state: PlaceEndpoint) waits {
+fn drive_place(take work: std.stream.Work, take state: PlaceEndpoint) {
     let Running(take invocation) = take state else {
         fail("MCP producer state")
     }
@@ -1838,7 +1838,7 @@ fn handle_place(
     _scratch: Region,
     mut responder: std.http.Responder,
     conn: runner.HttpConnection[(), (), PlaceEndpoint],
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let app = runner.http_app(conn)
     let PlaceConnection(site) = view app else {
         fail("MCP connection state")

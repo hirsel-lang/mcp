@@ -1,14 +1,14 @@
 fn dummy_tool_handler(
     _args: Map[String, json_value.JsonValue],
     mut _ctx: RequestContext,
-) -> Result[types.CallToolResult, errors.ProtocolError] waits {
+) -> Result[types.CallToolResult, errors.ProtocolError] {
     Ok(types.call_tool_text("ok"))
 }
 
 fn assert_list_tools_parity(
     mut srv: McpServer,
     req: types.JsonRpcRequest,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let fast = encode_list_tools_line(srv, req)
     let Some(take reply) = handle_message(mut srv, Request(clone(req))) else {
         return Error(string.from("handle_message returned None for tools/list"))
@@ -25,7 +25,7 @@ fn assert_list_tools_parity(
 }
 
 @test
-fn list_tools_direct_encoding_matches_json_value_path() -> Result[(), String] waits {
+fn list_tools_direct_encoding_matches_json_value_path() -> Result[(), String] {
     // 1. No tools capability -> MethodNotFound error response parity.
     let mut no_caps = new(types.implementation("s", "1"))
     assert_list_tools_parity(

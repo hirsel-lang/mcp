@@ -32,14 +32,14 @@ pub fn in_memory_pair(capacity: u64) -> (TransportChannel, TransportChannel) {
 pub fn send(
     tr: TransportChannel,
     take msg: types.JsonRpcMessage,
-) -> Result[(), TransportError] waits {
+) -> Result[(), TransportError] {
     match channel.send(tr.tx, take msg) {
         Ok(()) => Ok(()),
         Error(_) => Error(Closed),
     }
 }
 
-pub fn receive(tr: TransportChannel) -> Result[types.JsonRpcMessage, TransportError] waits {
+pub fn receive(tr: TransportChannel) -> Result[types.JsonRpcMessage, TransportError] {
     match channel.receive(tr.rx) {
         Ok(take msg) => Ok(take msg),
         Error(_) => Error(Closed),
@@ -49,7 +49,7 @@ pub fn receive(tr: TransportChannel) -> Result[types.JsonRpcMessage, TransportEr
 pub fn receive_until(
     tr: TransportChannel,
     until: Until,
-) -> Result[types.JsonRpcMessage, TransportError] waits {
+) -> Result[types.JsonRpcMessage, TransportError] {
     match channel.receive_until(tr.rx, until) {
         Ok(take msg) => Ok(take msg),
         Error(Empty) => Error(Timeout),

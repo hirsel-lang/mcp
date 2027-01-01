@@ -95,7 +95,7 @@ fn make_https_fixture() -> (Bytes, std.https.Server) {
     (take roots, take tls)
 }
 
-fn serve_https_endpoint(take job: (LiveServer, std.https.Server)) waits {
+fn serve_https_endpoint(take job: (LiveServer, std.https.Server)) {
     let (take live, take tls) = take job
     let LiveServer(
         listener: take listener,
@@ -151,7 +151,7 @@ fn plain_verify_spy(token: Option[String], seen: Sender[bool]) -> Option[server.
     }
 }
 
-fn serve_plain_spy(take job: (LiveServer, Sender[bool])) waits {
+fn serve_plain_spy(take job: (LiveServer, Sender[bool])) {
     let (take live, take seen) = take job
     let LiveServer(
         listener: take listener,
@@ -203,7 +203,7 @@ fn serve_plain_spy(take job: (LiveServer, Sender[bool])) waits {
 }
 
 @test
-fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn serve_https_secret_bearer_round_trip(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (take roots, take tls) = make_https_fixture()
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 8))
@@ -462,7 +462,7 @@ fn streamable_http_refuses_secret_bearer_over_plain_http(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let (
