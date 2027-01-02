@@ -5,10 +5,7 @@ fn dummy_tool_handler(
     Ok(types.call_tool_text("ok"))
 }
 
-fn assert_list_tools_parity(
-    mut srv: McpServer,
-    req: types.JsonRpcRequest,
-) -> Result[(), String] {
+fn assert_list_tools_parity(mut srv: McpServer, req: types.JsonRpcRequest) -> Result[(), String] {
     let fast = encode_list_tools_line(srv, req)
     let Some(take reply) = handle_message(mut srv, Request(clone(req))) else {
         return Error(string.from("handle_message returned None for tools/list"))

@@ -319,12 +319,7 @@ fn serve_catalog_disk(take mount: (Clock, Served[DirOp])) {
 }
 
 @test
-fn fixed_catalog_builds_once(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-    directory: Dir,
-) -> Result[(), ()] {
+fn fixed_catalog_builds_once(n: Net, c: Clock, tasks: Tasks, directory: Dir) -> Result[(), ()] {
     write_catalog(directory, loads_file(FIXED_FILE), "")
     write_catalog(directory, FIXED_FILE, "first")
     let fixed = result

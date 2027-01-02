@@ -106,27 +106,6 @@ pub fn validate_tool_name(name: String) -> ToolNameValidationResult {
     ToolNameValidationResult(is_valid: true, warnings: take warnings)
 }
 
-fn trim_ascii_whitespace(s: String) -> String {
-    let raw = string.as_bytes(s)
-    let len = list.len(raw)
-    let mut lo: u64 = 0
-    while lo < len
-        && (raw[lo] == b' ' || raw[lo] == b'\t' || raw[lo] == b'\r' || raw[lo] == b'\n') {
-        lo += 1
-    }
-    let mut hi: u64 = len
-    while hi > lo
-        && (
-            raw[hi - 1] == b' '
-                || raw[hi - 1] == b'\t'
-                || raw[hi - 1] == b'\r'
-                || raw[hi - 1] == b'\n'
-        ) {
-        hi -= 1
-    }
-    string.from(string.slice(s, lo, hi))
-}
-
 fn is_valid_media_essence(s: String) -> bool {
     let raw = string.as_bytes(s)
     let len = list.len(raw)
@@ -159,10 +138,10 @@ pub fn media_type_essence(header: String) -> Option[String] {
         return None
     }
     let head_part = match std.string.split_once(header, ";") {
-        Some((before, _)) => string.from(before),
-        None => string.from(header),
+        Some((before, _)) => before,
+        None => view header,
     }
-    let mut essence = trim_ascii_whitespace(head_part)
+    let mut essence = string.from(std.string.trim_ascii(head_part))
     string.make_ascii_lower(mut essence)
     if !is_valid_media_essence(essence) {
         return None

@@ -498,7 +498,10 @@ fn serve_ingress[App: send, Ctx: send](
     let make: scoped[view] fn() -> std.http.ConnectionPlan[
         Endpoint[App, Ctx],
         Receiver[Invocation[Ctx]],
-    ] nowait = fn() -> std.http.ConnectionPlan[Endpoint[App, Ctx], Receiver[Invocation[Ctx]]] nowait {
+    ] nowait = fn() -> std.http.ConnectionPlan[
+        Endpoint[App, Ctx],
+        Receiver[Invocation[Ctx]],
+    ] nowait {
         connection(shared, registry, tools, make_app(), verify)
     }
     let promotion: std.http.PromotionConfig[

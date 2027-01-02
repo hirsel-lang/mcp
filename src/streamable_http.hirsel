@@ -1751,10 +1751,7 @@ fn open_exchange(
     method: String,
     headers: List[(String, String)],
     body: Bytes,
-) -> Result[
-    (u16, Option[String], Option[String], std.http_client.Connection),
-    errors.McpError,
-] {
+) -> Result[(u16, Option[String], Option[String], std.http_client.Connection), errors.McpError] {
     let target = post_target(cl, cl.timeout_ms)
     open_endpoint(mut cl.kept, target, method, headers, body)
 }
@@ -1814,10 +1811,7 @@ fn open_endpoint(
     method: String,
     headers: List[(String, String)],
     body: Bytes,
-) -> Result[
-    (u16, Option[String], Option[String], std.http_client.Connection),
-    errors.McpError,
-] {
+) -> Result[(u16, Option[String], Option[String], std.http_client.Connection), errors.McpError] {
     let deadline = clock.deadline_after_ms(host.mono_ns(cl.clock_cap), cl.timeout_ms)
     let mut req_headers: List[std.http_client.Header] = list.new()
     for (hk, hv) in headers {
@@ -2687,9 +2681,7 @@ pub fn http_client_get_prompt(
     }
 }
 
-pub fn http_client_terminate_session(
-    mut cl: StreamableHttpClient,
-) -> Result[(), errors.McpError] {
+pub fn http_client_terminate_session(mut cl: StreamableHttpClient) -> Result[(), errors.McpError] {
     stop_responder(mut cl)
     let mut hdrs: List[(String, String)] = list.new()
     for (k, v) in cl.custom_headers {

@@ -29,10 +29,7 @@ pub fn in_memory_pair(capacity: u64) -> (TransportChannel, TransportChannel) {
     (take client_end, take server_end)
 }
 
-pub fn send(
-    tr: TransportChannel,
-    take msg: types.JsonRpcMessage,
-) -> Result[(), TransportError] {
+pub fn send(tr: TransportChannel, take msg: types.JsonRpcMessage) -> Result[(), TransportError] {
     match channel.send(tr.tx, take msg) {
         Ok(()) => Ok(()),
         Error(_) => Error(Closed),

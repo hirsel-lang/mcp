@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@7fbceed651772e4141ac75a70dead862bcbb3f34
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@07e61be25204fc951da2026d97851feec3e843e3
     with:
       seed: bootstrap-de549aea
       seed-sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
@@ -26,7 +26,7 @@ jobs:
         conformance/hirsel_harness
         conformance/router_harness
       tests: |
-        . --grant Fs --grant Clock --grant Random --grant Tasks --grant Net --grant Telemetry
+        .
       required: |
         hirsel.ai/mcp@2/laws/server_session_and_per_request
         hirsel.ai/mcp@2/laws/serve_https_secret_bearer_round_trip
@@ -84,4 +84,4 @@ jobs:
         hirsel.ai/mcp@2/tests/test_uri_template_expansions
         hirsel.ai/mcp@2/tests/test_uri_template_is_template
         hirsel.ai/mcp@2/tests/test_uri_template_matching
-      floors: '{". --grant Fs --grant Clock --grant Random --grant Tasks --grant Net --grant Telemetry": 48}'
+      floors: '{".": 56}'

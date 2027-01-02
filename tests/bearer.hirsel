@@ -92,10 +92,7 @@ type ObservedCaller: send {
 
 // The gateway shape: read the custom claim grant_id from the verified claims, wait for the policy
 // task's answer, and seat the caller only if it allows that grant.
-fn admit_bearer(
-    verified: runner.jwtbind.Verified,
-    app: BearerFixture,
-) -> Option[ObservedCaller] {
+fn admit_bearer(verified: runner.jwtbind.Verified, app: BearerFixture) -> Option[ObservedCaller] {
     if let Asks(policy) = view app.policy {
         let Ok(claims) = rpc.object(verified.claims.json) else {
             return None

@@ -907,11 +907,7 @@ fn serve_unix_refuses_tampering_replay_skew_and_tcp_downgrade(
 }
 
 @test
-fn plain_tcp_still_refuses_mac_and_tls_secrets(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), ()] {
+fn plain_tcp_still_refuses_mac_and_tls_secrets(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let end = std.clock.deadline_after_ms(host.mono_ns(c), 5000)
     let (
@@ -1174,7 +1170,7 @@ fn serve_unix_refuses_slow_body_replay_rollback_header_presence_and_sweep_oom(
     )
     let path = "mcp-local-4548r.sock"
     let first = recorded_local_wire(alice_mac, auth_clock, r, "first", None)
-   {
+    {
         // Observe the tool effect before dropping the connection without reading its reply.
         let socket = result.unwrap(host.connect_unix(n, "mcp", path, At(c, end)))
         let (take input, take out) = net.split(take socket)

@@ -34,7 +34,7 @@ fn mount_a_bearer_endpoint(c: Clock, tasks: Tasks) -> Result[(), ()] {
     let issuer = runner.jwtbind.issuer_defaults(
         "https://auth.example",
         "https://mcp.example",
-        2u8,
+        9u8,
         std.jwt.allow(Es256),
     )
     let Ok(verifier) = runner.jwtbind.static_verifier(take issuer, EXAMPLE_JWKS, c) else {

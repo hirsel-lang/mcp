@@ -131,11 +131,7 @@ fn open_engine_session(mut eng: streamable_http.StreamableHttpEngine) -> String 
 }
 
 /// Sends a ping whose id is `size` bytes long, which sets the size of its reply.
-fn sized_ping(
-    mut eng: streamable_http.StreamableHttpEngine,
-    session: String,
-    size: u64,
-) -> String {
+fn sized_ping(mut eng: streamable_http.StreamableHttpEngine, session: String, size: u64) -> String {
     let mut body = string.from("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"")
     std.string.push_repeat(mut body, "x", size)
     string.push(mut body, "\"}")
@@ -195,10 +191,7 @@ fn a_cursor_replays_everything_after_it_or_is_refused(
 /// client's traffic costs another its events.
 /// oracle: the quiet session's own stream; the total allows about 20 of the 200 busy replies.
 @test
-fn a_busy_session_gives_up_its_own_events(
-    clock_cap: Clock,
-    rand_cap: Random,
-) -> Result[(), ()] {
+fn a_busy_session_gives_up_its_own_events(clock_cap: Clock, rand_cap: Random) -> Result[(), ()] {
     let mut cfg = streamable_http.default_server_config()
     cfg.enable_resumability = true
     cfg.max_event_bytes = 12000

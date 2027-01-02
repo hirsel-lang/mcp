@@ -350,11 +350,7 @@ const KEPT_LOG: String = "|answered |answered unanswered "
 /// oracle: RFC 9112 section 9.3.1: a client MUST NOT automatically retry a request with a
 /// non-idempotent method unless it knows the request was never applied; POST is not idempotent.
 @test
-fn a_kept_connection_sends_each_request_once(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), ()] {
+fn a_kept_connection_sends_each_request_once(n: Net, c: Clock, tasks: Tasks) -> Result[(), ()] {
     let end = host.mono_ns(c) + 20000000000
     let (site, address) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let (closing, closed): (Sender[()], Receiver[()]) = channel.new(1)

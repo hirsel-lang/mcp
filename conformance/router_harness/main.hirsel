@@ -179,15 +179,7 @@ fn config() -> std.http.Config {
     )
 }
 
-fn serve(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-    random: Random,
-    dir: Dir,
-    out: Stdout,
-    errors: Stderr,
-) {
+fn serve(n: Net, c: Clock, tasks: Tasks, random: Random, dir: Dir, out: Stdout, errors: Stderr) {
     let (listener, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
     let mut listeners: List[Listener] = list.new()
     list.push(mut listeners, take listener)

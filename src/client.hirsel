@@ -891,10 +891,7 @@ pub fn complete(
     }
 }
 
-pub fn set_logging_level(
-    mut cl: Client,
-    level: types.LoggingLevel,
-) -> Result[(), errors.McpError] {
+pub fn set_logging_level(mut cl: Client, level: types.LoggingLevel) -> Result[(), errors.McpError] {
     check_server_capability(cl, "logging/setLevel")?
     let mut p: Map[String, json_value.JsonValue] = map.new()
     json_value.obj_set_str(mut p, "level", types.logging_level_to_str(level))

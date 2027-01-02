@@ -207,12 +207,7 @@ fn sim_send(mut output: WriteHalf, response: Bytes, until: Until) -> bool {
     true
 }
 
-fn sim_exchange(
-    mut listener: Listener,
-    until: Until,
-    mut phase: u8,
-    mut log: String,
-) -> bool {
+fn sim_exchange(mut listener: Listener, until: Until, mut phase: u8, mut log: String) -> bool {
     let Ok((sock, _)) = host.accept(mut listener, until) else {
         return false
     }
@@ -508,23 +503,13 @@ fn serve_weather(take job: LiveServer) {
 }
 
 fn weather_tools[Ctx: send](
-    handler: fn(
-        String,
-        WeatherInput,
-        mut server.Call,
-        Clock,
-        server.Caller[Ctx],
-    ) -> server.Step,
+    handler: fn(String, WeatherInput, mut server.Call, Clock, server.Caller[Ctx]) -> server.Step,
 ) -> List[server.Tool[Ctx]] {
     let format: std.json.Format[WeatherInput] = result.unwrap(std.json.interop(IgnoreUnknown))
     let refusal_format: std.json.Format[
         WeatherInput,
     ] = result.unwrap(std.json.interop(IgnoreUnknown))
-    let refusal: fn(
-        String,
-        WeatherInput,
-        server.Caller[Ctx],
-    ) -> server.ToolReply = refused_weather
+    let refusal: fn(String, WeatherInput, server.Caller[Ctx]) -> server.ToolReply = refused_weather
     let mut tools: List[server.Tool[Ctx]] = list.new()
     list.push(
         mut tools,
@@ -910,12 +895,7 @@ fn server_session_and_per_request(n: Net, c: Clock, tasks: Tasks) -> Result[(), 
 }
 
 @test
-fn tool_context_reads_fixture(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-    directory: Dir,
-) -> Result[(), ()] {
+fn tool_context_reads_fixture(n: Net, c: Clock, tasks: Tasks, directory: Dir) -> Result[(), ()] {
     let expected = "Weather from the test directory\n"
     let mut file = result.unwrap(std.file.open(directory, "weather.txt", Write))
     result.unwrap(std.file.write_all(mut file, string.as_bytes(expected)))
